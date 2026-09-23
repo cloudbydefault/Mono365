@@ -6,5 +6,5 @@ class ActionCenterView(EmptyStateView):
         super().__init__(
             "Action Center",
             "Future previews and explicitly approved operations will be staged "
-            "here. No actions are available in v0.1.",
+            "here. No actions are available in this development build.",
         )

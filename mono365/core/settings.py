@@ -3,24 +3,47 @@
 from __future__ import annotations
 
 import json
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 from typing import Any
+
+
+class ReportSourceMode(str, Enum):
+    """Supported filesystem report-source locations."""
+
+    LOCAL = "local"
+    EXTERNAL = "external"
 
 
 @dataclass(frozen=True, slots=True)
 class AppSettings:
     """User preferences that are safe to persist locally."""
 
-    report_source: str | None = None
+    report_source_mode: ReportSourceMode = ReportSourceMode.LOCAL
+    external_report_source: str | None = None
     confirm_destructive_actions: bool = True
 
     @classmethod
     def from_mapping(cls, values: dict[str, Any]) -> AppSettings:
-        """Load known values while ignoring fields from newer app versions."""
+        """Load known values and migrate the v0.1 ``report_source`` field."""
+
+        legacy_source = _optional_string(values.get("report_source"))
+        raw_mode = values.get("report_source_mode")
+        if raw_mode is None and legacy_source is not None:
+            mode = ReportSourceMode.EXTERNAL
+        else:
+            try:
+                mode = ReportSourceMode(raw_mode or ReportSourceMode.LOCAL.value)
+            except ValueError:
+                mode = ReportSourceMode.LOCAL
 
         return cls(
-            report_source=_optional_string(values.get("report_source")),
+            report_source_mode=mode,
+            external_report_source=(
+                _optional_string(values.get("external_report_source"))
+                or legacy_source
+            ),
             confirm_destructive_actions=_boolean(
                 values.get("confirm_destructive_actions"),
                 default=True,
@@ -50,8 +73,13 @@ class SettingsStore:
     def save(self, settings: AppSettings) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         temporary_path = self.path.with_suffix(f"{self.path.suffix}.tmp")
+        payload = {
+            "confirm_destructive_actions": settings.confirm_destructive_actions,
+            "external_report_source": settings.external_report_source,
+            "report_source_mode": settings.report_source_mode.value,
+        }
         temporary_path.write_text(
-            json.dumps(asdict(settings), indent=2, sort_keys=True) + "\n",
+            json.dumps(payload, indent=2, sort_keys=True) + "\n",
             encoding="utf-8",
         )
         temporary_path.replace(self.path)

@@ -2,16 +2,40 @@
 
 from __future__ import annotations
 
-from PyQt6.QtWidgets import QGridLayout, QLabel, QVBoxLayout, QWidget
+from datetime import datetime
 
+from PyQt6.QtCore import pyqtSignal
+from PyQt6.QtWidgets import (
+    QGridLayout,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from mono365.reports.models import (
+    CurrentSnapshotCatalog,
+    FreshnessState,
+    ReportSourceState,
+)
 from mono365.ui.widgets import StatusPanel
 
 
 class HomeView(QWidget):
+    refresh_requested = pyqtSignal()
+
     def __init__(self) -> None:
         super().__init__()
         heading = QLabel("Operations overview")
         heading.setObjectName("PageTitle")
+        self.refresh_button = QPushButton("Refresh reports")
+        self.refresh_button.clicked.connect(self.refresh_requested.emit)
+        heading_row = QHBoxLayout()
+        heading_row.addWidget(heading)
+        heading_row.addStretch()
+        heading_row.addWidget(self.refresh_button)
+
         subheading = QLabel(
             "Connect a tenant and report source to begin. "
             "No operational data is simulated."
@@ -30,32 +54,99 @@ class HomeView(QWidget):
             0,
             1,
         )
-        status_grid.addWidget(
-            StatusPanel("Report source", "Not configured", "Snapshots provide context only"),
-            1,
-            0,
+        self.report_source_panel = StatusPanel(
+            "Report source",
+            "Not configured",
+            "Snapshots provide context only",
         )
-        status_grid.addWidget(
-            StatusPanel("Report freshness", "Unavailable", "No compatible reports discovered"),
-            1,
-            1,
+        status_grid.addWidget(self.report_source_panel, 1, 0)
+        self.report_freshness_panel = StatusPanel(
+            "Report freshness",
+            "No data",
+            "No compatible snapshots found",
         )
+        status_grid.addWidget(self.report_freshness_panel, 1, 1)
         status_grid.addWidget(
             StatusPanel("Recent operations", "No operations", "Audit results will appear here"),
             2,
             0,
         )
         status_grid.addWidget(
-            StatusPanel("Quick actions", "Not available in v0.1", "Actions require live validation"),
+            StatusPanel(
+                "Quick actions",
+                "Not available",
+                "Actions require live validation",
+            ),
             2,
             1,
         )
+        self.catalog_summary = QLabel("Report catalog has not been refreshed.")
+        self.catalog_summary.setObjectName("Muted")
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(32, 30, 32, 30)
         layout.setSpacing(8)
-        layout.addWidget(heading)
+        layout.addLayout(heading_row)
         layout.addWidget(subheading)
         layout.addSpacing(14)
         layout.addLayout(status_grid)
+        layout.addWidget(self.catalog_summary)
         layout.addStretch()
+
+    def set_refreshing(self, refreshing: bool) -> None:
+        self.refresh_button.setEnabled(not refreshing)
+        self.refresh_button.setText("Refreshing…" if refreshing else "Refresh reports")
+
+    def update_catalog(self, catalog: CurrentSnapshotCatalog) -> None:
+        self.set_refreshing(False)
+        if catalog.source_state is ReportSourceState.NOT_CONFIGURED:
+            self.report_source_panel.set_content(
+                "Not configured",
+                "Choose a report folder in Settings.",
+            )
+            self.report_freshness_panel.set_content("No data", "Report source not configured")
+        elif catalog.source_state is ReportSourceState.UNAVAILABLE:
+            self.report_source_panel.set_content(
+                "Source unavailable",
+                str(catalog.source_directory or "Configured folder cannot be accessed"),
+            )
+            self.report_freshness_panel.set_content(
+                "Unavailable",
+                "The configured report folder cannot be scanned.",
+            )
+        else:
+            source_detail = (
+                str(catalog.source_directory)
+                if catalog.source_label == "Shared reports"
+                else f"{catalog.family_count} report families"
+            )
+            self.report_source_panel.set_content(catalog.source_label, source_detail)
+            freshness = catalog.freshness(now=catalog.scanned_at)
+            freshness_label = {
+                FreshnessState.NO_DATA: "No data",
+                FreshnessState.FRESH: "Fresh",
+                FreshnessState.AGING: "Aging",
+                FreshnessState.STALE: "Stale",
+            }[freshness]
+            newest = catalog.newest_snapshot_timestamp
+            freshness_detail = (
+                f"Newest snapshot: {_format_timestamp(newest)}"
+                if newest is not None
+                else "No compatible snapshots found"
+            )
+            self.report_freshness_panel.set_content(
+                freshness_label,
+                freshness_detail,
+            )
+
+        self.catalog_summary.setText(
+            f"{catalog.family_count} families · "
+            f"{catalog.total_compatible_snapshots} compatible snapshots · "
+            f"Last refresh {_format_timestamp(catalog.scanned_at)}"
+        )
+
+
+def _format_timestamp(value: datetime | None) -> str:
+    if value is None:
+        return "Unavailable"
+    return f"{value.day} {value.strftime('%b %Y · %H:%M')}"

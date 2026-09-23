@@ -23,7 +23,50 @@ The future action lifecycle is:
 6. Verify the outcome against live state.
 7. write a structured result and audit record.
 
-The v0.1 foundation defines action metadata only and performs no actions.
+The action foundation defines metadata only and performs no actions.
+
+## Current Snapshot Engine
+
+Mono365 v0.2 resolves one configured filesystem source: either the local
+application-data `reports/` directory or an external/shared directory selected
+by the administrator. External paths may be backed by local storage, OneDrive,
+SharePoint synchronization, or a network location; Mono365 interacts only with
+the filesystem.
+
+`FilesystemReportSource` scans top-level directory entries and parses compatible
+filenames. It does not recurse and does not open CSV contents. For each raw
+report family, `CurrentSnapshotCatalog` retains the artifact with the newest
+timestamp encoded in its filename. All other snapshots contribute only to scan
+diagnostics and counts; Mono365 does not expose history or comparisons.
+
+Equal family/timestamp artifacts are resolved deterministically by retaining the
+lexicographically first filename. Family names remain exactly as parsed.
+Diffasaurus aliases and historical comparison normalization are intentionally
+not imported.
+
+The catalog records source availability, current-family snapshots, compatible
+and skipped file counts, newest and oldest current timestamps, scan time, and
+warnings. A missing or disconnected external source produces an unavailable
+catalog rather than an application startup failure. An available empty folder
+produces a valid no-data catalog.
+
+`CurrentSnapshotService` owns source resolution and the latest immutable
+catalog. `ReportStateController` runs refreshes through Qt's thread pool and
+publishes one shared state via signals to the header, Home, Settings, and future
+workload views. UI components never scan directories directly.
+
+### Snapshot freshness
+
+Freshness is centralized in `FreshnessPolicy` and describes snapshot age only:
+
+- fresh: age less than or equal to 24 hours;
+- aging: over 24 hours and less than or equal to 72 hours;
+- stale: over 72 hours;
+- no data: no compatible snapshot.
+
+Compatible filenames do not encode a timezone. Capture timestamps are treated
+as local wall time and compared with local wall time. This limitation is
+explicit; Mono365 does not invent UTC semantics for existing artifacts.
 
 ## Integration boundaries
 
@@ -55,7 +98,8 @@ The root is `~/Library/Application Support/Mono365` on macOS and
 
 - `mono365.app`: application bootstrap and process lifecycle.
 - `mono365.core`: paths, settings persistence, and logging configuration.
-- `mono365.reports`: snapshot metadata and compatible filename parsing.
+- `mono365.reports`: source configuration, filename-only discovery, freshness,
+  current catalog state, and compatible filename parsing.
 - `mono365.actions`: typed action definitions and registration.
 - `mono365.graph`: future Graph authentication and REST adapters.
 - `mono365.powershell`: future workload-specific PowerShell adapters.
