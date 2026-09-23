@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import sys
-from collections.abc import Callable
 
+from PyQt6.QtCore import QTimer
 from PyQt6.QtGui import QKeySequence, QShortcut
 from PyQt6.QtWidgets import (
     QFrame,
@@ -17,8 +17,18 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from mono365 import __version__
+from mono365.core.paths import AppPaths, get_app_paths
+from mono365.core.settings import AppSettings, SettingsStore
+from mono365.reports.models import (
+    CurrentSnapshotCatalog,
+    FreshnessState,
+    ReportSourceState,
+)
+from mono365.reports.service import CurrentSnapshotService
 from mono365.ui.command_palette import CommandPalette
 from mono365.ui.commands import Command, CommandRegistry
+from mono365.ui.report_state import ReportStateController
 from mono365.ui.views.access import AccessView
 from mono365.ui.views.action_center import ActionCenterView
 from mono365.ui.views.activity import ActivityView
@@ -33,8 +43,24 @@ from mono365.ui.views.settings import SettingsView
 class MainWindow(QMainWindow):
     """Thin shell that coordinates independent section views."""
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        paths: AppPaths | None = None,
+        settings_store: SettingsStore | None = None,
+        settings: AppSettings | None = None,
+    ) -> None:
         super().__init__()
+        self._paths = paths or get_app_paths()
+        self._settings_store = settings_store or SettingsStore(
+            self._paths.settings_file
+        )
+        self._settings = settings or self._load_settings()
+        self._home_view = HomeView()
+        self._settings_view = SettingsView(self._paths, self._settings)
+        self._report_controller = ReportStateController(
+            CurrentSnapshotService(self._paths, self._settings)
+        )
+
         self.setWindowTitle("Mono365")
         self.setMinimumSize(1050, 700)
         self.resize(1220, 780)
@@ -60,7 +86,25 @@ class MainWindow(QMainWindow):
         self._palette_shortcut = QShortcut(QKeySequence(shortcut_sequence), self)
         self._palette_shortcut.activated.connect(self._palette.open)
 
+        self._home_view.refresh_requested.connect(self._report_controller.refresh)
+        self._settings_view.test_requested.connect(self._test_report_settings)
+        self._settings_view.save_requested.connect(self._save_report_settings)
+        self._report_controller.refresh_started.connect(
+            lambda: self._home_view.set_refreshing(True)
+        )
+        self._report_controller.catalog_changed.connect(self._update_report_catalog)
+        self._report_controller.refresh_failed.connect(self._report_refresh_failed)
+        self._commands.register(
+            Command(
+                command_id="reports.refresh",
+                label="Refresh report source",
+                handler=self._report_controller.refresh,
+                keywords=("reports", "snapshots", "scan"),
+            )
+        )
+
         self.navigate_to("home")
+        QTimer.singleShot(0, self._report_controller.refresh)
 
     def _build_sidebar(self) -> QWidget:
         sidebar = QWidget()
@@ -77,17 +121,17 @@ class MainWindow(QMainWindow):
         layout.addSpacing(20)
 
         primary = (
-            ("home", "Home", HomeView),
-            ("identities", "Identities", IdentitiesView),
-            ("groups", "Groups", GroupsView),
-            ("devices", "Devices", DevicesView),
-            ("access", "Access", AccessView),
-            ("exchange", "Exchange", ExchangeView),
+            ("home", "Home", self._home_view),
+            ("identities", "Identities", IdentitiesView()),
+            ("groups", "Groups", GroupsView()),
+            ("devices", "Devices", DevicesView()),
+            ("access", "Access", AccessView()),
+            ("exchange", "Exchange", ExchangeView()),
         )
         secondary = (
-            ("action_center", "Action Center", ActionCenterView),
-            ("activity", "Activity", ActivityView),
-            ("settings", "Settings", SettingsView),
+            ("action_center", "Action Center", ActionCenterView()),
+            ("activity", "Activity", ActivityView()),
+            ("settings", "Settings", self._settings_view),
         )
 
         for key, label, factory in primary:
@@ -104,7 +148,7 @@ class MainWindow(QMainWindow):
             layout.addWidget(self._add_section(key, label, factory))
 
         layout.addStretch()
-        version = QLabel("Foundation v0.1")
+        version = QLabel(f"Version {__version__}")
         version.setObjectName("Muted")
         layout.addWidget(version)
         return sidebar
@@ -113,9 +157,9 @@ class MainWindow(QMainWindow):
         self,
         key: str,
         label: str,
-        factory: Callable[[], QWidget],
+        view: QWidget,
     ) -> QPushButton:
-        index = self._stack.addWidget(factory())
+        index = self._stack.addWidget(view)
         self._view_indexes[key] = index
 
         button = QPushButton(label)
@@ -156,11 +200,14 @@ class MainWindow(QMainWindow):
         for text in (
             "Tenant: No tenant connected",
             "Graph: Disconnected",
-            "Reports: Not configured",
         ):
             status = QLabel(text)
             status.setObjectName("StatusText")
             layout.addWidget(status)
+
+        self._report_status = QLabel("Reports: Not configured")
+        self._report_status.setObjectName("StatusText")
+        layout.addWidget(self._report_status)
 
         palette_button = QPushButton("⌘K" if sys.platform == "darwin" else "Ctrl+K")
         palette_button.setToolTip("Open command palette")
@@ -179,3 +226,56 @@ class MainWindow(QMainWindow):
         for key, button in self._navigation_buttons.items():
             button.setChecked(key == section)
         self._title.setText(self._navigation_buttons[section].text())
+
+    def _load_settings(self) -> AppSettings:
+        try:
+            return self._settings_store.load()
+        except RuntimeError:
+            return AppSettings()
+
+    def _test_report_settings(self, settings: AppSettings) -> None:
+        self._report_controller.configure(settings)
+
+    def _save_report_settings(self, settings: AppSettings) -> None:
+        try:
+            self._settings_store.save(settings)
+        except OSError as error:
+            self._settings_view.show_catalog_result(
+                f"Could not save settings: {error}"
+            )
+            return
+        self._settings = settings
+        self._settings_view.set_settings(settings)
+        self._report_controller.configure(settings)
+
+    def _update_report_catalog(self, catalog: CurrentSnapshotCatalog) -> None:
+        self._home_view.update_catalog(catalog)
+        if catalog.source_state is ReportSourceState.NOT_CONFIGURED:
+            summary = "Reports: Not configured"
+        elif catalog.source_state is ReportSourceState.UNAVAILABLE:
+            summary = "Reports: Source unavailable"
+        elif catalog.family_count == 0:
+            summary = "Reports: No data"
+        else:
+            freshness = catalog.freshness(now=catalog.scanned_at)
+            freshness_label = {
+                FreshnessState.NO_DATA: "No data",
+                FreshnessState.FRESH: "Fresh",
+                FreshnessState.AGING: "Aging",
+                FreshnessState.STALE: "Stale",
+            }[freshness]
+            summary = f"Reports: {catalog.family_count} families · {freshness_label}"
+        self._report_status.setText(summary)
+
+        if catalog.source_state is ReportSourceState.AVAILABLE:
+            self._settings_view.show_catalog_result(
+                f"Refresh complete: {catalog.family_count} families, "
+                f"{catalog.total_compatible_snapshots} compatible snapshots."
+            )
+        elif catalog.warnings:
+            self._settings_view.show_catalog_result(catalog.warnings[0])
+
+    def _report_refresh_failed(self, message: str) -> None:
+        self._home_view.set_refreshing(False)
+        self._report_status.setText("Reports: Source unavailable")
+        self._settings_view.show_catalog_result(f"Refresh failed: {message}")

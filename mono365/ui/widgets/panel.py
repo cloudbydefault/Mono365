@@ -17,19 +17,23 @@ class StatusPanel(QFrame):
 
         title_label = QLabel(title.upper())
         title_label.setObjectName("PanelTitle")
-        value_label = QLabel(value)
-        value_label.setObjectName("PanelValue")
-        detail_label = QLabel(detail)
-        detail_label.setObjectName("Muted")
-        detail_label.setWordWrap(True)
+        self.value_label = QLabel(value)
+        self.value_label.setObjectName("PanelValue")
+        self.detail_label = QLabel(detail)
+        self.detail_label.setObjectName("Muted")
+        self.detail_label.setWordWrap(True)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 14, 16, 14)
         layout.setSpacing(7)
         layout.addWidget(title_label)
-        layout.addWidget(value_label)
-        layout.addWidget(detail_label)
+        layout.addWidget(self.value_label)
+        layout.addWidget(self.detail_label)
         layout.addStretch()
+
+    def set_content(self, value: str, detail: str) -> None:
+        self.value_label.setText(value)
+        self.detail_label.setText(detail)
 
 
 class EmptyStateView(QWidget):
