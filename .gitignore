@@ -28,32 +28,31 @@ dist/
 .DS_Store
 Thumbs.db
 
-# Mono365 runtime data (must remain outside the repository)
-config/
-cache/
-logs/
-reports/
-runtime/
-settings.json
+# Mono365 runtime data at repository root (not application source packages)
+/config/
+/cache/
+/logs/
+/reports/
+/runtime/
+/settings.json
+
+# Auth and sensitive runtime artifacts (anywhere in the tree)
 *.log
-*.csv
-*.json
-*.jsonl
 *.token
 *.tokens
 *token_cache*
 *auth_cache*
 *.msal_cache
 
-# PowerShell runtimes and downloaded modules
-.powershell/
-pwsh/
-modules/
-Modules/
+# PowerShell runtimes and downloaded modules (repository root)
+/.powershell/
+/pwsh/
+/modules/
+/Modules/
 
-# Generated installers and application artifacts
-artifacts/
-installer/
+# Generated installers and application artifacts (repository root)
+/artifacts/
+/installer/
 *.app/
 *.dmg
 *.msi
