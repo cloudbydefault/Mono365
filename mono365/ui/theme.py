@@ -1,0 +1,106 @@
+"""Central design tokens and application stylesheet."""
+
+from __future__ import annotations
+
+from PyQt6.QtWidgets import QApplication
+
+
+COLORS = {
+    "background": "#11151b",
+    "surface": "#181e27",
+    "surface_raised": "#202834",
+    "border": "#303b49",
+    "text": "#e8edf3",
+    "muted": "#8f9bab",
+    "accent": "#5aa7ff",
+    "accent_muted": "#203d5c",
+    "success": "#59c894",
+    "warning": "#e1b35b",
+}
+
+
+def apply_theme(application: QApplication) -> None:
+    """Apply the dark system-administration visual language."""
+
+    application.setStyle("Fusion")
+    application.setStyleSheet(
+        f"""
+        * {{
+            color: {COLORS["text"]};
+            font-family: "Inter", "Segoe UI", "SF Pro Text", sans-serif;
+            font-size: 13px;
+        }}
+        QMainWindow, QDialog, QWidget#AppRoot {{
+            background: {COLORS["background"]};
+        }}
+        QWidget#Sidebar {{
+            background: {COLORS["surface"]};
+            border-right: 1px solid {COLORS["border"]};
+        }}
+        QLabel#Brand {{
+            font-size: 18px;
+            font-weight: 700;
+        }}
+        QLabel#PageTitle {{
+            font-size: 20px;
+            font-weight: 650;
+        }}
+        QLabel#Muted, QLabel#StatusText {{
+            color: {COLORS["muted"]};
+        }}
+        QPushButton {{
+            background: {COLORS["surface_raised"]};
+            border: 1px solid {COLORS["border"]};
+            border-radius: 5px;
+            padding: 7px 10px;
+            text-align: left;
+        }}
+        QPushButton:hover {{
+            border-color: {COLORS["accent"]};
+        }}
+        QPushButton#NavigationButton {{
+            background: transparent;
+            border: none;
+            padding: 9px 12px;
+        }}
+        QPushButton#NavigationButton:hover {{
+            background: {COLORS["surface_raised"]};
+        }}
+        QPushButton#NavigationButton:checked {{
+            background: {COLORS["accent_muted"]};
+            color: {COLORS["accent"]};
+            border-left: 2px solid {COLORS["accent"]};
+        }}
+        QFrame#Panel {{
+            background: {COLORS["surface"]};
+            border: 1px solid {COLORS["border"]};
+            border-radius: 7px;
+        }}
+        QLabel#PanelTitle {{
+            color: {COLORS["muted"]};
+            font-size: 12px;
+            font-weight: 600;
+        }}
+        QLabel#PanelValue {{
+            font-size: 16px;
+            font-weight: 600;
+        }}
+        QLineEdit, QListWidget {{
+            background: {COLORS["surface"]};
+            border: 1px solid {COLORS["border"]};
+            border-radius: 5px;
+            padding: 8px;
+            selection-background-color: {COLORS["accent_muted"]};
+        }}
+        QListWidget::item {{
+            padding: 8px;
+        }}
+        QFrame#Header {{
+            border-bottom: 1px solid {COLORS["border"]};
+        }}
+        QFrame#NavSeparator {{
+            background: {COLORS["border"]};
+            max-height: 1px;
+        }}
+        """
+    )

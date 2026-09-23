@@ -1,0 +1,60 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Packaging
+build/
+dist/
+*.egg-info/
+*.egg
+*.whl
+
+# IDE and operating system
+.idea/
+.vscode/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# Mono365 runtime data (must remain outside the repository)
+config/
+cache/
+logs/
+reports/
+runtime/
+settings.json
+*.log
+*.csv
+*.json
+*.jsonl
+*.token
+*.tokens
+*token_cache*
+*auth_cache*
+*.msal_cache
+
+# PowerShell runtimes and downloaded modules
+.powershell/
+pwsh/
+modules/
+Modules/
+
+# Generated installers and application artifacts
+artifacts/
+installer/
+*.app/
+*.dmg
+*.msi
+*.exe
