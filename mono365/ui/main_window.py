@@ -25,6 +25,7 @@ from mono365.reports.models import (
     FreshnessState,
     ReportSourceState,
 )
+from mono365.reports.presentation import format_settings_scan_summary
 from mono365.reports.service import CurrentSnapshotService
 from mono365.ui.command_palette import CommandPalette
 from mono365.ui.commands import Command, CommandRegistry
@@ -87,13 +88,24 @@ class MainWindow(QMainWindow):
         self._palette_shortcut.activated.connect(self._palette.open)
 
         self._home_view.refresh_requested.connect(self._report_controller.refresh)
-        self._settings_view.test_requested.connect(self._test_report_settings)
+        self._settings_view.test_requested.connect(
+            self._report_controller.test_candidate
+        )
         self._settings_view.save_requested.connect(self._save_report_settings)
         self._report_controller.refresh_started.connect(
             lambda: self._home_view.set_refreshing(True)
         )
         self._report_controller.catalog_changed.connect(self._update_report_catalog)
         self._report_controller.refresh_failed.connect(self._report_refresh_failed)
+        self._report_controller.candidate_test_started.connect(
+            lambda: self._settings_view.set_candidate_testing(True)
+        )
+        self._report_controller.candidate_test_completed.connect(
+            self._on_candidate_test_completed
+        )
+        self._report_controller.candidate_test_failed.connect(
+            self._on_candidate_test_failed
+        )
         self._commands.register(
             Command(
                 command_id="reports.refresh",
@@ -233,9 +245,6 @@ class MainWindow(QMainWindow):
         except RuntimeError:
             return AppSettings()
 
-    def _test_report_settings(self, settings: AppSettings) -> None:
-        self._report_controller.configure(settings)
-
     def _save_report_settings(self, settings: AppSettings) -> None:
         try:
             self._settings_store.save(settings)
@@ -267,15 +276,19 @@ class MainWindow(QMainWindow):
             summary = f"Reports: {catalog.family_count} families · {freshness_label}"
         self._report_status.setText(summary)
 
-        if catalog.source_state is ReportSourceState.AVAILABLE:
-            self._settings_view.show_catalog_result(
-                f"Refresh complete: {catalog.family_count} families, "
-                f"{catalog.total_compatible_snapshots} compatible snapshots."
-            )
-        elif catalog.warnings:
-            self._settings_view.show_catalog_result(catalog.warnings[0])
+        self._settings_view.show_catalog_result(
+            f"Active source updated · {format_settings_scan_summary(catalog)}"
+        )
+
+    def _on_candidate_test_completed(self, catalog: CurrentSnapshotCatalog) -> None:
+        self._settings_view.set_candidate_testing(False)
+        self._settings_view.show_catalog_result(format_settings_scan_summary(catalog))
+
+    def _on_candidate_test_failed(self, message: str) -> None:
+        self._settings_view.set_candidate_testing(False)
+        self._settings_view.show_catalog_result(f"Test failed · {message}")
 
     def _report_refresh_failed(self, message: str) -> None:
         self._home_view.set_refreshing(False)
         self._report_status.setText("Reports: Source unavailable")
-        self._settings_view.show_catalog_result(f"Refresh failed: {message}")
+        self._settings_view.show_catalog_result(f"Active refresh failed · {message}")

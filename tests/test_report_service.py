@@ -49,6 +49,27 @@ def test_missing_source_returns_unavailable_catalog(tmp_path: Path) -> None:
     assert catalog.family_count == 0
 
 
+def test_scan_does_not_replace_active_catalog(tmp_path: Path) -> None:
+    active = tmp_path / "active"
+    other = tmp_path / "other"
+    active.mkdir()
+    other.mkdir()
+    (active / "Entra_Users_20260920-010000.csv").touch()
+    (other / "Intune_Devices_20260921-010000.csv").touch()
+    service = CurrentSnapshotService(
+        AppPaths(tmp_path / "app-data"),
+        _external_settings(active),
+        clock=lambda: NOW,
+    )
+    service.refresh()
+
+    scanned = service.scan(_external_settings(other))
+
+    assert service.catalog is not None
+    assert service.catalog.snapshot_for("Entra_Users") is not None
+    assert scanned.snapshot_for("Intune_Devices") is not None
+
+
 def test_source_change_updates_service_state(tmp_path: Path) -> None:
     first_source = tmp_path / "first"
     second_source = tmp_path / "second"

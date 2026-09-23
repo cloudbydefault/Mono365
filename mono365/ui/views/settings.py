@@ -94,6 +94,7 @@ class SettingsView(QWidget):
         self.browse_button.clicked.connect(self._browse)
         self.test_button.clicked.connect(self._test)
         self.save_button.clicked.connect(self._save)
+        self._candidate_testing = False
         self.set_settings(settings)
 
     def set_settings(self, settings: AppSettings) -> None:
@@ -109,6 +110,11 @@ class SettingsView(QWidget):
 
     def show_catalog_result(self, message: str) -> None:
         self.feedback.setText(message)
+
+    def set_candidate_testing(self, testing: bool) -> None:
+        self._candidate_testing = testing
+        self.test_button.setEnabled(not testing)
+        self.test_button.setText("Testing…" if testing else "Test / Refresh")
 
     def _update_enabled_state(self) -> None:
         external = self.external_radio.isChecked()
@@ -160,9 +166,11 @@ class SettingsView(QWidget):
         )
 
     def _test(self, _checked: bool = False) -> None:
+        if self._candidate_testing:
+            return
         candidate = self._candidate_settings()
         if candidate is not None:
-            self.feedback.setText("Folder is valid. Refreshing report catalog…")
+            self.feedback.setText("Testing candidate report source…")
             self.test_requested.emit(candidate)
 
     def _save(self, _checked: bool = False) -> None:

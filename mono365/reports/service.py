@@ -38,8 +38,17 @@ class CurrentSnapshotService:
     def update_settings(self, settings: AppSettings) -> None:
         self._settings = settings
 
-    def refresh(self) -> CurrentSnapshotCatalog:
-        resolved = resolve_report_source(self._settings, self._paths)
+    def scan(self, settings: AppSettings) -> CurrentSnapshotCatalog:
+        """Scan a specific configuration without changing active settings."""
+
+        resolved = resolve_report_source(settings, self._paths)
         source = FilesystemReportSource(resolved, clock=self._clock)
-        self._catalog = source.scan()
-        return self._catalog
+        return source.scan()
+
+    def apply_catalog(self, catalog: CurrentSnapshotCatalog) -> None:
+        self._catalog = catalog
+
+    def refresh(self) -> CurrentSnapshotCatalog:
+        catalog = self.scan(self._settings)
+        self._catalog = catalog
+        return catalog
