@@ -6,17 +6,17 @@ from enum import Enum
 
 
 class GraphAuthMode(str, Enum):
-    """How Mono365 obtains Microsoft Graph tokens for this process."""
+    """How Mono365 obtains Microsoft Graph access for this process."""
 
     DEPLOYMENT = "deployment"
-    DEVELOPMENT = "development"
+    POWERSHELL_TEST = "powershell_test"
 
 
 class AuthProvider(str, Enum):
     """Non-secret provenance for an established Graph session."""
 
     DEPLOYMENT = "deployment"
-    DEVELOPMENT = "development"
+    POWERSHELL_TEST = "powershell_test"
 
 
 def allows_production_actions(provider: AuthProvider) -> bool:

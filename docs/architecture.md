@@ -118,7 +118,12 @@ application client ID and allowed tenant ID. Operators sign in with the system
 browser only; the normal Settings UI does not expose GUID entry fields.
 Advanced deployment setup is restricted to administrators preparing an install.
 
-Mono365 v0.4 is a tenant-bound MSAL public client. It uses
+When deployment identity is absent, Mono365 offers Coco-compatible PowerShell
+test sign-in (`Connect-MgGraph` via `pwsh` and `Microsoft.Graph.Authentication`).
+That one-shot probe records account and tenant context only; it does not give the
+Python `GraphClient` a bearer token and does not enable live target validation.
+
+Mono365 v0.4 deployment mode is a tenant-bound MSAL public client. It uses
 `PublicClientApplication`, the system browser, `http://localhost`, and the
 configured tenant-specific authority. It has no client secret, certificate,
 ROPC flow, or embedded browser. MSAL token state remains in memory and is not

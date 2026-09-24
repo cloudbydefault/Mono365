@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PyQt6.QtCore import pyqtSignal
+from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import (
     QFileDialog,
     QFrame,
@@ -11,6 +11,7 @@ from PyQt6.QtWidgets import (
     QLineEdit,
     QPushButton,
     QRadioButton,
+    QScrollArea,
     QVBoxLayout,
     QWidget,
 )
@@ -35,6 +36,18 @@ class SettingsView(QWidget):
         super().__init__()
         self._paths = paths
         self._deployment: DeploymentConfig | None = None
+
+        self._scroll_area = QScrollArea()
+        self._scroll_area.setWidgetResizable(True)
+        self._scroll_area.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        self._scroll_area.setFrameShape(QFrame.Shape.NoFrame)
+
+        content = QWidget()
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(32, 30, 32, 30)
+        layout.setSpacing(8)
 
         heading = QLabel("Settings")
         heading.setObjectName("PageTitle")
@@ -91,14 +104,19 @@ class SettingsView(QWidget):
         graph_panel.setObjectName("Panel")
         graph_layout = QVBoxLayout(graph_panel)
         graph_layout.setContentsMargins(18, 16, 18, 18)
-        graph_layout.setSpacing(10)
+        graph_layout.setSpacing(8)
         graph_title = QLabel("MICROSOFT 365")
         graph_title.setObjectName("PanelTitle")
         graph_layout.addWidget(graph_title)
-        self.graph_status = QLabel("Development sign-in available")
+        self.graph_status = QLabel("PowerShell test sign-in available")
         self.graph_status.setObjectName("Muted")
         self.graph_status.setWordWrap(True)
         graph_layout.addWidget(self.graph_status)
+        self.graph_auth_note = QLabel()
+        self.graph_auth_note.setObjectName("Muted")
+        self.graph_auth_note.setWordWrap(True)
+        self.graph_auth_note.hide()
+        graph_layout.addWidget(self.graph_auth_note)
         graph_actions = QHBoxLayout()
         graph_actions.addStretch()
         self.graph_connect_button = QPushButton("Sign in with Microsoft")
@@ -109,15 +127,18 @@ class SettingsView(QWidget):
         graph_actions.addWidget(self.graph_sign_out_button)
         graph_layout.addLayout(graph_actions)
 
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(32, 30, 32, 30)
-        layout.setSpacing(8)
         layout.addWidget(heading)
         layout.addWidget(description)
         layout.addSpacing(14)
         layout.addWidget(panel)
         layout.addWidget(graph_panel)
         layout.addStretch()
+
+        self._scroll_area.setWidget(content)
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(self._scroll_area)
 
         self.local_radio.toggled.connect(self._update_enabled_state)
         self.external_radio.toggled.connect(self._update_enabled_state)
@@ -196,16 +217,16 @@ class SettingsView(QWidget):
             if connection is not None
             else GraphConnectionState.DISCONNECTED
         )
-        development = (
+        powershell_test = (
             connection is not None
-            and connection.auth_mode is GraphAuthMode.DEVELOPMENT
+            and connection.auth_mode is GraphAuthMode.POWERSHELL_TEST
         ) or deployment is None
-        org = (
+        mode_label = (
             organization_label(deployment)
             if deployment is not None
-            else "Development sign-in"
+            else "PowerShell test sign-in"
         )
-        connection_label = _connection_label(state, not development)
+        connection_label = _connection_label(state, not powershell_test)
         signed_in = "—"
         session = connection.session if connection is not None else None
         if session is not None and session.operator is not None:
@@ -214,27 +235,33 @@ class SettingsView(QWidget):
                 or session.operator.display_name
                 or "Unknown"
             )
-        lines = [f"Mode\n{org}", f"\nConnection\n{connection_label}"]
+        rows = [
+            f"Mode: {mode_label}",
+            f"Connection: {connection_label}",
+        ]
         if session is not None:
-            lines.append(f"\nTenant\n{session.tenant_id}")
+            rows.append(f"Tenant: {session.tenant_id}")
         if signed_in != "—":
-            lines.append(f"\nSigned in\n{signed_in}")
-        if session is not None:
+            rows.append(f"Signed in: {signed_in}")
+        if session is not None and not powershell_test:
             granted = {capability.value for capability in session.granted_capabilities}
-            lines.append(
-                "\nRead-only capabilities\n"
+            rows.append(
+                "Read-only capabilities: "
                 f"Users {'✓' if 'users_read' in granted else '✕'} · "
                 f"Entra devices {'✓' if 'entra_devices_read' in granted else '✕'} · "
                 f"Intune {'✓' if 'intune_managed_devices_read' in granted else '✕'} · "
                 f"Autopilot {'✓' if 'autopilot_devices_read' in granted else '✕'}"
             )
-        if development:
-            lines.append(
-                f"\n{_DEVELOPMENT_AUTH_NOTE}"
-            )
+        self.graph_status.setText("\n".join(rows))
+        if powershell_test:
+            self.graph_auth_note.setText(_POWERSHELL_TEST_AUTH_NOTE)
+            self.graph_auth_note.show()
+        else:
+            self.graph_auth_note.hide()
         if connection is not None and connection.safe_message:
-            lines.append(f"\n{connection.safe_message}")
-        self.graph_status.setText("\n".join(lines))
+            self.graph_status.setText(
+                self.graph_status.text() + f"\n{connection.safe_message}"
+            )
         self.graph_connect_button.setEnabled(
             state
             in {
@@ -316,9 +343,9 @@ class SettingsView(QWidget):
             self.feedback.setText("Report source saved. Refreshing catalog…")
 
 
-_DEVELOPMENT_AUTH_NOTE = (
-    "Development authentication is for testing only. Configure a Mono365 App "
-    "Registration before production use."
+_POWERSHELL_TEST_AUTH_NOTE = (
+    "PowerShell test sign-in proves account connectivity only. Configure a Mono365 "
+    "App Registration for deployment authentication and live target validation."
 )
 
 

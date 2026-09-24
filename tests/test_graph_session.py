@@ -153,7 +153,7 @@ def test_missing_configuration_and_signout() -> None:
     from mono365.graph.auth_mode import GraphAuthMode
 
     service = GraphSessionService(None)
-    assert service.auth_mode is GraphAuthMode.DEVELOPMENT
+    assert service.auth_mode is GraphAuthMode.POWERSHELL_TEST
     assert service.connection.state is GraphConnectionState.DISCONNECTED
 
     service.configure(GraphConfiguration(TENANT, CLIENT))
