@@ -129,3 +129,195 @@ def test_legacy_report_family_and_managed_email_are_supported() -> None:
     assert device is not None
     assert device.associated_upn == "owner@example.com"
     assert device.provenance.family == "Intune_iOS_Devices_Report"
+
+
+def test_same_serial_without_conflicting_identifiers_merges() -> None:
+    repository = CurrentDeviceRepository(
+        (
+            _table(
+                "Intune_ManagedDevices_Compliance",
+                [
+                    {
+                        "SerialNumber": "S1",
+                        "ManagedDeviceId": "I1",
+                        "DeviceName": "Managed PC",
+                    }
+                ],
+            ),
+            _table(
+                "Intune_Devices_Autopilot",
+                [{"SerialNumber": "S1", "AutopilotObjectId": "A1"}],
+            ),
+        )
+    )
+
+    assert len(repository.devices) == 1
+    assert repository.devices[0].intune_device_id == "I1"
+    assert repository.devices[0].autopilot_object_id == "A1"
+
+
+def test_same_serial_different_entra_ids_do_not_merge() -> None:
+    repository = CurrentDeviceRepository(
+        (
+            _table(
+                "Intune_ManagedDevices_Compliance",
+                [
+                    {
+                        "SerialNumber": "ABC123",
+                        "AzureADDeviceId": "ENTRA-1",
+                        "ManagedDeviceId": "INTUNE-1",
+                    }
+                ],
+            ),
+            _table(
+                "Intune_Devices_Autopilot",
+                [
+                    {
+                        "SerialNumber": "ABC123",
+                        "AzureADDeviceId": "ENTRA-2",
+                        "AutopilotObjectId": "AUTO-2",
+                    }
+                ],
+            ),
+        )
+    )
+
+    assert len(repository.devices) == 2
+    entra_ids = {device.entra_device_id for device in repository.devices}
+    assert entra_ids == {"ENTRA-1", "ENTRA-2"}
+
+
+def test_same_serial_different_intune_ids_do_not_merge() -> None:
+    repository = CurrentDeviceRepository(
+        (
+            _table(
+                "Intune_ManagedDevices_Compliance",
+                [{"SerialNumber": "S1", "ManagedDeviceId": "I1"}],
+            ),
+            _table(
+                "Intune_iOS_Devices",
+                [{"SerialNumber": "S1", "IntuneDeviceId": "I2", "DeviceName": "Other"}],
+            ),
+        )
+    )
+
+    assert len(repository.devices) == 2
+
+
+def test_same_entra_different_serials_do_not_merge() -> None:
+    repository = CurrentDeviceRepository(
+        (
+            _table(
+                "Intune_ManagedDevices_Compliance",
+                [
+                    {
+                        "AzureADDeviceId": "E1",
+                        "SerialNumber": "S1",
+                        "DeviceName": "A",
+                    }
+                ],
+            ),
+            _table(
+                "Intune_Devices_Autopilot",
+                [
+                    {
+                        "AzureADDeviceId": "E1",
+                        "SerialNumber": "S2",
+                        "DisplayName": "B",
+                    }
+                ],
+            ),
+        )
+    )
+
+    assert len(repository.devices) == 2
+
+
+def test_matching_entra_and_serial_merge() -> None:
+    repository = CurrentDeviceRepository(
+        (
+            _table(
+                "Intune_ManagedDevices_Compliance",
+                [
+                    {
+                        "AzureADDeviceId": "E1",
+                        "SerialNumber": "S1",
+                        "ComplianceState": "compliant",
+                    }
+                ],
+            ),
+            _table(
+                "Intune_Devices_Autopilot",
+                [
+                    {
+                        "AzureADDeviceId": "E1",
+                        "SerialNumber": "S1",
+                        "AutopilotObjectId": "AUTO-1",
+                    }
+                ],
+            ),
+        )
+    )
+
+    assert len(repository.devices) == 1
+    device = repository.devices[0]
+    assert device.compliance == "compliant"
+    assert device.autopilot_object_id == "AUTO-1"
+
+
+def test_conflict_rejected_records_remain_searchable() -> None:
+    repository = CurrentDeviceRepository(
+        (
+            _table(
+                "Intune_ManagedDevices_Compliance",
+                [
+                    {
+                        "SerialNumber": "ABC123",
+                        "AzureADDeviceId": "ENTRA-1",
+                        "DeviceName": "Managed-One",
+                    }
+                ],
+            ),
+            _table(
+                "Intune_Devices_Autopilot",
+                [
+                    {
+                        "SerialNumber": "ABC123",
+                        "AzureADDeviceId": "ENTRA-2",
+                        "DisplayName": "Autopilot-Two",
+                    }
+                ],
+            ),
+        )
+    )
+
+    names = {device.device_name for device in repository.search("ABC123")}
+    assert names == {"Managed-One", "Autopilot-Two"}
+
+
+def test_ambiguous_shared_serial_lookup_returns_none() -> None:
+    repository = CurrentDeviceRepository(
+        (
+            _table(
+                "Intune_ManagedDevices_Compliance",
+                [
+                    {
+                        "SerialNumber": "SHARED",
+                        "AzureADDeviceId": "ENTRA-1",
+                    }
+                ],
+            ),
+            _table(
+                "Intune_Devices_Autopilot",
+                [
+                    {
+                        "SerialNumber": "SHARED",
+                        "AzureADDeviceId": "ENTRA-2",
+                    }
+                ],
+            ),
+        )
+    )
+
+    assert repository.by_identifier("shared") is None
+    assert "shared" in repository.duplicate_identifiers

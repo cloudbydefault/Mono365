@@ -142,16 +142,38 @@ def _merge_cross_family_devices(
         }
         if len(matching) == 1:
             index = matching.pop()
-            devices[index] = _merge_device(devices[index], candidate)
-            for key in _device_keys(devices[index]):
-                key_to_indexes.setdefault(key, set()).add(index)
-            continue
+            existing = devices[index]
+            if not _identity_conflict(existing, candidate):
+                devices[index] = _merge_device(existing, candidate)
+                for key in _device_keys(devices[index]):
+                    key_to_indexes.setdefault(key, set()).add(index)
+                continue
 
         index = len(devices)
         devices.append(candidate)
         for key in keys:
             key_to_indexes.setdefault(key, set()).add(index)
     return tuple(devices)
+
+
+def _identity_conflict(left: DeviceSummary, right: DeviceSummary) -> bool:
+    """True when both records populate the same identity field with different values."""
+
+    for left_value, right_value in (
+        (left.intune_device_id, right.intune_device_id),
+        (left.entra_device_id, right.entra_device_id),
+        (left.autopilot_object_id, right.autopilot_object_id),
+        (left.serial_number, right.serial_number),
+    ):
+        normalized_left = adapters.normalize_identifier(left_value)
+        normalized_right = adapters.normalize_identifier(right_value)
+        if (
+            normalized_left is not None
+            and normalized_right is not None
+            and normalized_left != normalized_right
+        ):
+            return True
+    return False
 
 
 def _device_keys(device: DeviceSummary) -> tuple[str, ...]:
