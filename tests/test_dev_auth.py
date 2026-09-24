@@ -6,8 +6,10 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
+from azure.identity import AuthenticationRequiredError
+
 from mono365.graph.auth_mode import AuthProvider, GraphAuthMode
-from mono365.graph.capabilities import GraphCapability, OPTIONAL_VALIDATION_CAPABILITIES
+from mono365.graph.capabilities import GraphCapability
 from mono365.graph.dev_auth import DevelopmentAuthSession
 from mono365.graph.models import GraphConnectionState, GraphSession
 from mono365.graph.session import GraphSessionService
@@ -17,6 +19,13 @@ from mono365.targets.models import TargetIdentity, TargetType
 TENANT = "11111111-1111-4111-8111-111111111111"
 CLIENT = "22222222-2222-4222-8222-222222222222"
 NOW = datetime(2026, 9, 24, 12, 0)
+BASELINE_SCOPE = "https://graph.microsoft.com/User.Read"
+USERS_SCOPE = "https://graph.microsoft.com/User.Read.All"
+INTUNE_SCOPE = "https://graph.microsoft.com/DeviceManagementManagedDevices.Read.All"
+
+
+def _interaction_required(*scopes: str) -> AuthenticationRequiredError:
+    return AuthenticationRequiredError(list(scopes), "interaction required")
 
 
 @dataclass
@@ -51,7 +60,8 @@ class FakeCredential:
 
     def get_token(self, *scopes: str) -> FakeToken:
         self.get_token_calls.append(scopes)
-        return FakeToken(token="secret-token")
+        label = "|".join(scopes)
+        return FakeToken(token=f"token-for-{label}")
 
 
 class MeResponse:
@@ -83,7 +93,9 @@ def test_no_deployment_uses_development_mode_and_enables_sign_in_path() -> None:
     assert service.connection.auth_mode is GraphAuthMode.DEVELOPMENT
 
 
-def test_interactive_credential_has_no_explicit_client_id(monkeypatch) -> None:
+def test_default_interactive_credential_disables_automatic_authentication(
+    monkeypatch,
+) -> None:
     captured: dict[str, object] = {}
 
     class StubCredential:
@@ -98,11 +110,24 @@ def test_interactive_credential_has_no_explicit_client_id(monkeypatch) -> None:
         return StubCredential()
 
     monkeypatch.setattr(
-        "azure.identity.InteractiveBrowserCredential",
+        "mono365.graph.dev_auth.InteractiveBrowserCredential",
         factory,
     )
     DevelopmentAuthSession().connect()
-    assert captured == {}
+    assert captured == {"disable_automatic_authentication": True}
+
+
+def test_baseline_connect_calls_authenticate_exactly_once() -> None:
+    FakeCredential.instances.clear()
+    service = GraphSessionService(
+        None,
+        development_credential_factory=_credential_factory,
+        http=Http(),
+    )
+    service.connect()
+    credential = FakeCredential.instances[0]
+    assert len(credential.authenticate_calls) == 1
+    assert credential.authenticate_calls[0] == [BASELINE_SCOPE]
 
 
 def test_development_connect_uses_authentication_record_and_me() -> None:
@@ -116,7 +141,7 @@ def test_development_connect_uses_authentication_record_and_me() -> None:
     connection = service.connect()
 
     credential = FakeCredential.instances[0]
-    assert credential.authenticate_calls == [["https://graph.microsoft.com/User.Read"]]
+    assert credential.authenticate_calls == [[BASELINE_SCOPE]]
     assert connection.state in {
         GraphConnectionState.CONNECTED,
         GraphConnectionState.PERMISSION_LIMITED,
@@ -129,34 +154,142 @@ def test_development_connect_uses_authentication_record_and_me() -> None:
     assert session.auth_provider is AuthProvider.DEVELOPMENT
     assert session.operator is not None
     assert session.operator.user_principal_name == "admin@example.test"
-    assert "secret-token" not in repr(session)
-    assert "secret-token" not in str(connection)
+    assert "token-for-" not in repr(session)
+    assert "token-for-" not in str(connection)
 
 
-def test_optional_capabilities_missing_do_not_fail_baseline_connection() -> None:
-    class FailingOptionalCredential(FakeCredential):
+def test_optional_probe_auth_required_does_not_reauthenticate() -> None:
+    class ProbeCredential(FakeCredential):
         def get_token(self, *scopes: str) -> FakeToken:
             self.get_token_calls.append(scopes)
-            if scopes == ("https://graph.microsoft.com/User.Read",):
+            if scopes == (BASELINE_SCOPE,):
                 return FakeToken(token="baseline")
-            raise RuntimeError("consent required")
+            raise _interaction_required(*scopes)
 
-    def factory() -> FailingOptionalCredential:
-        return FailingOptionalCredential()
+    def factory() -> ProbeCredential:
+        return ProbeCredential()
 
+    FakeCredential.instances.clear()
     service = GraphSessionService(
         None,
         development_credential_factory=factory,
         http=Http(),
     )
     connection = service.connect()
+    credential = FakeCredential.instances[0]
+    assert len(credential.authenticate_calls) == 1
     assert connection.state is GraphConnectionState.PERMISSION_LIMITED
     assert connection.session is not None
     assert connection.session.has(GraphCapability.SIGN_IN)
     assert not connection.session.has(GraphCapability.USERS_READ)
 
 
-def test_development_sign_out_clears_graph_state_but_not_external_basket() -> None:
+def test_acquire_token_requests_exact_scopes_per_capability() -> None:
+    from dataclasses import replace
+
+    class ScopedCredential(FakeCredential):
+        granted_optional: set[str] = set()
+
+        def get_token(self, *scopes: str) -> FakeToken:
+            self.get_token_calls.append(scopes)
+            if scopes == (BASELINE_SCOPE,):
+                return FakeToken(token="baseline")
+            if scopes[0] in self.granted_optional:
+                return FakeToken(token=f"token-for-{scopes[0]}")
+            raise _interaction_required(*scopes)
+
+    credential = ScopedCredential()
+    credential.granted_optional = {INTUNE_SCOPE, USERS_SCOPE}
+    session = DevelopmentAuthSession(credential_factory=lambda: credential)
+    session.connect()
+    session.probe_capabilities({GraphCapability.INTUNE_MANAGED_DEVICES_READ})
+    assert session.public_session is not None
+    assert session.public_session.has(GraphCapability.INTUNE_MANAGED_DEVICES_READ)
+    session._session = replace(
+        session.public_session,
+        granted_capabilities=session.public_session.granted_capabilities
+        | {GraphCapability.USERS_READ},
+    )
+
+    users_token = session.acquire_access_token(
+        frozenset({GraphCapability.USERS_READ}),
+    )
+    assert users_token == f"token-for-{USERS_SCOPE}"
+    assert credential.get_token_calls[-1] == (USERS_SCOPE,)
+    assert users_token != f"token-for-{INTUNE_SCOPE}"
+
+
+def test_multiple_capabilities_request_all_scopes_in_enum_order() -> None:
+    from dataclasses import replace
+
+    credential = FakeCredential()
+    session = DevelopmentAuthSession(credential_factory=lambda: credential)
+    session.connect()
+    assert session.public_session is not None
+    session._session = replace(
+        session.public_session,
+        granted_capabilities=frozenset(
+            {
+                GraphCapability.SIGN_IN,
+                GraphCapability.USERS_READ,
+                GraphCapability.ENTRA_DEVICES_READ,
+            }
+        ),
+    )
+    token = session.acquire_access_token(
+        frozenset(
+            {
+                GraphCapability.USERS_READ,
+                GraphCapability.ENTRA_DEVICES_READ,
+            }
+        ),
+    )
+    assert credential.get_token_calls[-1] == (
+        USERS_SCOPE,
+        "https://graph.microsoft.com/Device.Read.All",
+    )
+    assert token.startswith("token-for-")
+
+
+def test_force_refresh_reacquires_without_authenticate() -> None:
+    credential = FakeCredential()
+    session = DevelopmentAuthSession(credential_factory=lambda: credential)
+    session.connect()
+    session.acquire_access_token(frozenset({GraphCapability.SIGN_IN}))
+    calls_before = len(credential.authenticate_calls)
+    session.acquire_access_token(
+        frozenset({GraphCapability.SIGN_IN}),
+        force_refresh=True,
+    )
+    assert len(credential.authenticate_calls) == calls_before
+    assert credential.get_token_calls[-1] == (BASELINE_SCOPE,)
+
+
+def test_force_refresh_auth_required_surfaces_expiration() -> None:
+    class RefreshCredential(FakeCredential):
+        def get_token(self, *scopes: str) -> FakeToken:
+            self.get_token_calls.append(scopes)
+            if scopes == (BASELINE_SCOPE,) and len(self.get_token_calls) == 1:
+                return FakeToken(token="baseline")
+            raise _interaction_required(*scopes)
+
+    credential = RefreshCredential()
+    session = DevelopmentAuthSession(credential_factory=lambda: credential)
+    session.connect()
+    try:
+        session.acquire_access_token(
+            frozenset({GraphCapability.SIGN_IN}),
+            force_refresh=True,
+        )
+        raised = False
+    except Exception as error:
+        raised = True
+        assert "expired" in str(error).casefold()
+    assert raised
+    assert len(credential.authenticate_calls) == 1
+
+
+def test_development_sign_out_clears_graph_state() -> None:
     service = GraphSessionService(
         None,
         development_credential_factory=_credential_factory,

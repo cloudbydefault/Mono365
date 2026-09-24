@@ -5,7 +5,9 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 from dataclasses import replace
 from datetime import datetime
-from typing import Any, Protocol
+from typing import Protocol
+
+from azure.identity import AuthenticationRequiredError, InteractiveBrowserCredential
 
 from mono365.graph.auth_mode import AuthProvider
 from mono365.graph.capabilities import (
@@ -50,7 +52,6 @@ class DevelopmentAuthSession:
         self._clock = clock or datetime.now
         self._credential: InteractiveBrowserCredentialLike | None = None
         self._record: AuthenticationRecordLike | None = None
-        self._access_token: str | None = None
         self._session: GraphSession | None = None
 
     @property
@@ -66,8 +67,12 @@ class DevelopmentAuthSession:
         except Exception as error:  # pragma: no cover - azure boundary
             raise GraphAuthError(f"Development sign-in failed: {error}") from error
         self._record = record
-        token = credential.get_token(baseline_scope)
-        self._access_token = token.token
+        try:
+            credential.get_token(baseline_scope)
+        except AuthenticationRequiredError as error:
+            raise GraphAuthError(
+                "Development sign-in did not establish a Graph token."
+            ) from error
         tenant_id = _canonical_tenant(record.tenant_id)
         self._session = GraphSession(
             tenant_id=tenant_id,
@@ -91,12 +96,7 @@ class DevelopmentAuthSession:
             if capability in granted or capability is GraphCapability.SIGN_IN:
                 continue
             scope = _graph_scope(capability)
-            try:
-                token = self._credential.get_token(scope)
-            except Exception:
-                continue
-            if token.token:
-                self._access_token = token.token
+            if _get_token_non_interactive(self._credential, scope) is not None:
                 granted.add(capability)
         self._session = replace(
             self._session,
@@ -110,23 +110,27 @@ class DevelopmentAuthSession:
         *,
         force_refresh: bool = False,
     ) -> str:
+        del force_refresh  # Re-fetch via get_token; no MSAL-style force_refresh API.
         if self._session is None or self._credential is None:
             raise GraphNotConnectedError("Not connected to Microsoft Graph.")
         if not capabilities <= self._session.granted_capabilities:
             raise GraphNotConnectedError(
                 "The app does not have permission for this Microsoft Graph request."
             )
-        scope = _graph_scope(next(iter(capabilities)))
-        if force_refresh or self._access_token is None:
-            token = self._credential.get_token(scope)
-            self._access_token = token.token
-        assert self._access_token is not None
-        return self._access_token
+        scopes = _graph_scopes_for_capabilities(capabilities)
+        if not scopes:
+            raise GraphNotConnectedError("Not connected to Microsoft Graph.")
+        try:
+            token = self._credential.get_token(*scopes)
+        except AuthenticationRequiredError as error:
+            raise GraphNotConnectedError(
+                "The Microsoft Graph session expired. Sign in again."
+            ) from error
+        return token.token
 
     def sign_out(self) -> None:
         self._credential = None
         self._record = None
-        self._access_token = None
         self._session = None
 
     def set_operator(self, operator: OperatorIdentity) -> GraphSession:
@@ -142,9 +146,27 @@ class DevelopmentAuthSession:
 
 
 def _default_credential_factory() -> InteractiveBrowserCredentialLike:
-    from azure.identity import InteractiveBrowserCredential
+    return InteractiveBrowserCredential(disable_automatic_authentication=True)
 
-    return InteractiveBrowserCredential()
+
+def _get_token_non_interactive(
+    credential: InteractiveBrowserCredentialLike,
+    *scopes: str,
+) -> str | None:
+    try:
+        return credential.get_token(*scopes).token
+    except AuthenticationRequiredError:
+        return None
+
+
+def _graph_scopes_for_capabilities(
+    capabilities: frozenset[GraphCapability],
+) -> tuple[str, ...]:
+    return tuple(
+        _graph_scope(capability)
+        for capability in GraphCapability
+        if capability in capabilities
+    )
 
 
 def _graph_scope(capability: GraphCapability) -> str:
