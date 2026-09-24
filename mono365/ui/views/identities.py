@@ -81,7 +81,7 @@ class IdentitiesView(QWidget):
         self.search_input = QLineEdit()
         self.search_input.setPlaceholderText("Search users by name, UPN, email, or ID…")
         self.selected_button = QPushButton("Selected: 0")
-        paste_button = QPushButton("Paste UPNs")
+        paste_button = QPushButton("Paste UPNs to Targets")
         refresh_button = QPushButton("Refresh")
         toolbar = QHBoxLayout()
         toolbar.addWidget(self.search_input, 1)
