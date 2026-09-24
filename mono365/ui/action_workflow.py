@@ -38,19 +38,24 @@ class ActionTargetChooserDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.addWidget(
             QLabel(
-                "Add live user targets by pasting UPNs, primary email addresses, "
-                "or Entra object IDs. Report snapshots are optional."
+                "Add users by UPN, email, Entra object ID, or exact display name. "
+                "Every target is verified against live Microsoft Graph before "
+                "execution."
             )
         )
         self._paste = QTextEdit()
-        self._paste.setPlaceholderText("user@contoso.com\n11111111-1111-4111-8111-111111111111")
+        self._paste.setPlaceholderText(
+            "user@contoso.com\n"
+            "Jonathan DUTHIL\n"
+            "11111111-1111-4111-8111-111111111111"
+        )
         layout.addWidget(self._paste)
 
         buttons = QHBoxLayout()
         use_basket = QPushButton(f"Use selected targets ({basket_count})")
         use_basket.setEnabled(basket_count > 0)
         use_basket.clicked.connect(self._choose_basket)
-        continue_button = QPushButton("Continue with pasted users")
+        continue_button = QPushButton("Resolve users")
         continue_button.clicked.connect(self._choose_paste)
         buttons.addWidget(use_basket)
         buttons.addStretch()

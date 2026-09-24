@@ -58,6 +58,27 @@ class GraphUsers:
             return ()
         return tuple(_live_user(item) for item in values if isinstance(item, dict))
 
+    def find_by_display_name(
+        self,
+        name: str,
+        *,
+        limit: int = 10,
+    ) -> tuple[LiveUser, ...]:
+        escaped = name.replace("'", "''")
+        payload = self._client.get(
+            "/users",
+            capability=GraphCapability.USERS_READ,
+            params={
+                "$filter": f"displayName eq '{escaped}'",
+                "$select": _SELECT,
+                "$top": str(limit),
+            },
+        )
+        values = payload.get("value")
+        if not isinstance(values, list):
+            return ()
+        return tuple(_live_user(item) for item in values if isinstance(item, dict))
+
 
 def _live_user(payload: dict[str, object]) -> LiveUser:
     object_id = payload.get("id")
