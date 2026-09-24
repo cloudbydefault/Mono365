@@ -124,6 +124,16 @@ prompt for them during baseline `User.Read` interactive login.
 Do not substitute broader permissions such as `Directory.ReadWrite.All` or
 `User.ReadWrite.All` when these scoped permissions are sufficient.
 
+Disable User also requires a supported Microsoft Entra administrator role in
+addition to the delegated Graph permissions above. Mono365 does not infer
+operator roles in v0.5; Graph `403` responses are shown as safe authorization
+failures.
+
+- For ordinary user accounts, **User Administrator** is the least-privileged
+  supported Entra role for disabling accounts.
+- For privileged administrator accounts, **Privileged Authentication
+  Administrator** is required, subject to Entra sensitive-action rules.
+
 ## Token and secret handling
 
 Access tokens, refresh tokens, and MSAL account caches stay in process memory

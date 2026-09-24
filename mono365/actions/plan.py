@@ -34,6 +34,7 @@ class TargetEligibility(str, Enum):
     BLOCKED_CONFLICT = "blocked_conflict"
     BLOCKED_AUTH = "blocked_auth"
     BLOCKED_TENANT = "blocked_tenant"
+    BLOCKED_EXTERNAL = "blocked_external"
 
 
 class VerificationState(str, Enum):

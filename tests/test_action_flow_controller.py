@@ -210,6 +210,24 @@ def test_audit_failure_preserves_execution_result(qapp) -> None:
         controller.execute()
 
 
+def test_unexpected_worker_failure_becomes_uncertain(qapp) -> None:
+    from mono365.actions.execution_bundle import BoundActionExecution
+
+    service = FakeGraphService()
+    pool = HoldPool()
+    controller = ActionFlowController(service, MagicMock(), thread_pool=pool)
+    controller._plan = _preview_plan()
+    controller.execute()
+    worker = pool.worker
+    assert worker is not None
+    controller._execution_error(worker, "unexpected")
+    assert controller.plan.status is ActionStatus.UNCERTAIN
+    assert controller.last_execution is not None
+    assert controller.busy is False
+    with pytest.raises(ValueError, match="already"):
+        controller.execute()
+
+
 def test_generation_change_blocks_graph_calls(qapp) -> None:
     service = FakeGraphService()
 

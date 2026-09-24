@@ -25,6 +25,7 @@ from mono365.actions.plan import (
 )
 from mono365.actions.registry import ActionRegistry
 from mono365.actions.resolution import resolve_manual_users
+from mono365.actions.user_policy import revoke_sessions_block_reason
 from mono365.actions.targets import ActionTarget, ActionTargetOrigin
 from mono365.graph.capabilities import GraphCapability
 from mono365.graph.models import GraphSession, LiveTargetResolution, ResolutionStatus
@@ -268,6 +269,61 @@ class ActionEngine:
         )
         return finished, execution
 
+    def uncertain_execution(
+        self,
+        plan: ActionPlan,
+        *,
+        reason: str,
+    ) -> tuple[ActionPlan, ActionExecutionResult]:
+        """Record a non-repeatable uncertain execution without further mutations."""
+
+        if plan.execution_started:
+            if plan.status is not ActionStatus.EXECUTING:
+                raise ValueError("This operation has already finished.")
+            running = plan
+        else:
+            running = plan.with_execution_started()
+        results: list[ActionTargetResult] = []
+        for item in running.targets:
+            if item.eligibility is TargetEligibility.NO_CHANGE:
+                results.append(
+                    ActionTargetResult(
+                        target=item.target,
+                        outcome=TargetOutcome.NO_CHANGE,
+                        verification=VerificationState.NOT_APPLICABLE,
+                        pre_state=item.current_state,
+                        requested_change=item.planned_change,
+                    )
+                )
+                continue
+            if item.eligibility is not TargetEligibility.ELIGIBLE:
+                results.append(
+                    ActionTargetResult(
+                        target=item.target,
+                        outcome=TargetOutcome.BLOCKED,
+                        verification=VerificationState.NOT_APPLICABLE,
+                        safe_error=item.block_reason,
+                    )
+                )
+                continue
+            results.append(
+                ActionTargetResult(
+                    target=item.target,
+                    outcome=TargetOutcome.UNCERTAIN,
+                    verification=VerificationState.UNCERTAIN,
+                    safe_error=reason,
+                )
+            )
+        finished = running.with_status(ActionStatus.UNCERTAIN)
+        execution = ActionExecutionResult(
+            operation_id=running.operation_id,
+            action_id=running.action_id,
+            status=ActionStatus.UNCERTAIN,
+            target_results=tuple(results),
+            completed_at=self._clock(),
+        )
+        return finished, execution
+
 
 def _merge_targets(
     existing: tuple[ActionPlanTarget, ...],
@@ -375,6 +431,20 @@ def _preview_targets(
                 )
             )
             continue
+        if plan.action_id == ACTION_REVOKE_SESSIONS:
+            external_reason = revoke_sessions_block_reason(target.live_user)
+            if external_reason:
+                preview.append(
+                    ActionPlanTarget(
+                        target=target,
+                        eligibility=TargetEligibility.BLOCKED_EXTERNAL,
+                        live_state=_live_state(target),
+                        current_state="Sessions active",
+                        planned_change=_planned_change(plan.action_id),
+                        block_reason=external_reason,
+                    )
+                )
+                continue
         if (
             plan.action_id == ACTION_DISABLE_USERS
             and target.object_id
@@ -412,7 +482,8 @@ def _preview_targets(
             and target.object_id.casefold() == operator_id.casefold()
         ):
             warnings = (
-                "This target is the signed-in operator; their sessions may be invalidated.",
+                "This target is the signed-in operator; the current Mono365 session "
+                "may be affected.",
             )
         preview.append(
             ActionPlanTarget(

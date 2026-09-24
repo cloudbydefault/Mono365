@@ -14,8 +14,8 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
 )
 
-from mono365.actions.definitions import ACTION_DISABLE_USERS
-from mono365.actions.plan import ActionPlan
+from mono365.actions.definitions import ACTION_DISABLE_USERS, ACTION_REVOKE_SESSIONS
+from mono365.actions.plan import ActionPlan, TargetEligibility
 from mono365.targets.models import TargetType
 from mono365.targets.selection import TargetSelectionStore
 
@@ -92,6 +92,11 @@ class ActionConfirmDialog(QDialog):
                 "This will change live Microsoft 365 state for the selected users."
             )
         )
+        warnings = _plan_warnings(plan)
+        if warnings:
+            warning_box = QLabel("\n".join(warnings))
+            warning_box.setWordWrap(True)
+            layout.addWidget(warning_box)
         self._typed: QLineEdit | None = None
         if plan.action_id == ACTION_DISABLE_USERS:
             layout.addWidget(QLabel("Type DISABLE to confirm:"))
@@ -113,6 +118,31 @@ class ActionConfirmDialog(QDialog):
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
+
+
+def _plan_warnings(plan: ActionPlan) -> tuple[str, ...]:
+    messages: list[str] = []
+    for item in plan.targets:
+        for warning in item.warnings:
+            label = item.target.user_principal_name or item.target.display_name or "Target"
+            messages.append(f"{label}: {warning}")
+    if plan.action_id == ACTION_REVOKE_SESSIONS and not any(
+        "Mono365 session" in message for message in messages
+    ):
+        operator_id = plan.operator.object_id
+        for item in plan.targets:
+            target_id = item.target.object_id
+            if (
+                target_id
+                and target_id.casefold() == operator_id.casefold()
+                and item.eligibility is TargetEligibility.ELIGIBLE
+            ):
+                messages.append(
+                    "The signed-in operator is included. The current Mono365 "
+                    "session may be affected."
+                )
+                break
+    return tuple(messages)
 
 
 def inform_action_blocked(parent, message: str) -> None:

@@ -9,7 +9,9 @@ from mono365.graph.client import GraphClient
 from mono365.graph.models import LiveUser
 
 
-_SELECT = "id,displayName,userPrincipalName,mail,accountEnabled,userType"
+_SELECT = (
+    "id,displayName,userPrincipalName,mail,accountEnabled,userType,externalUserState"
+)
 
 
 class GraphUsers:
@@ -72,6 +74,7 @@ def _live_user(payload: dict[str, object]) -> LiveUser:
             else None
         ),
         user_type=_text(payload.get("userType")),
+        external_user_state=_text(payload.get("externalUserState")),
     )
 
 

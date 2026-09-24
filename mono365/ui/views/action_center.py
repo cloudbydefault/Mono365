@@ -43,9 +43,9 @@ class ActionCenterView(QWidget):
         self._note.setWordWrap(True)
         self._status = QLabel()
         self._status.setObjectName("Muted")
-        self._table = QTableWidget(0, 6)
+        self._table = QTableWidget(0, 7)
         self._table.setHorizontalHeaderLabels(
-            ("User", "UPN", "Live", "Current", "Planned", "Eligibility")
+            ("User", "UPN", "Live", "Current", "Planned", "Eligibility", "Warnings")
         )
         self._results = QTableWidget(0, 6)
         self._results.setHorizontalHeaderLabels(
@@ -120,6 +120,9 @@ class ActionCenterView(QWidget):
             target = item.target
             name = target.display_name or target.input_token or "—"
             upn = target.user_principal_name or "—"
+            warning_text = " · ".join(item.warnings) if item.warnings else (
+                item.block_reason or "—"
+            )
             values = (
                 name,
                 upn,
@@ -127,6 +130,7 @@ class ActionCenterView(QWidget):
                 item.current_state,
                 item.planned_change,
                 item.eligibility.value,
+                warning_text,
             )
             for column, value in enumerate(values):
                 self._table.setItem(row, column, QTableWidgetItem(value))

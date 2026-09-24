@@ -26,9 +26,15 @@ from mono365.targets.models import TargetIdentity, TargetType
 
 logger = logging.getLogger(__name__)
 
-_UNEXPECTED_ACTION_ERROR = (
-    "The action could not be completed because of an unexpected internal error. "
-    "Review the application log before retrying."
+_BUSY_ACTION_MESSAGE = "Finish the current action before starting another one."
+
+_UNEXPECTED_EXECUTION_DETAIL = (
+    "The action ended unexpectedly and its final Microsoft 365 state is unknown. "
+    "Verify the target before retrying."
+)
+_UNEXPECTED_PREPARATION_ERROR = (
+    "Target preparation failed because of an unexpected internal error. "
+    "Review the application log and try again."
 )
 
 
@@ -58,7 +64,12 @@ class _ActionWorker(QRunnable):
             value = self._operation()
         except Exception:
             logger.exception("Action worker failed unexpectedly (%s)", self.kind)
-            self.signals.failed.emit(self, _UNEXPECTED_ACTION_ERROR)
+            message = (
+                _UNEXPECTED_EXECUTION_DETAIL
+                if self.kind == "execute"
+                else _UNEXPECTED_PREPARATION_ERROR
+            )
+            self.signals.failed.emit(self, message)
         else:
             self.signals.completed.emit(self, value)
 
@@ -115,9 +126,12 @@ class ActionFlowController(QObject):
         return self._busy
 
     def start_action(self, action_id: str) -> None:
+        if self._busy:
+            raise ValueError(_BUSY_ACTION_MESSAGE)
         session = self._graph.session
         if session is None:
             raise ValueError("Connect to Microsoft Graph before starting an action.")
+        self._preparation_token += 1
         self._last_execution = None
         self._plan = self._engine.create_plan(action_id, session)
         self._preflight = None
@@ -196,9 +210,17 @@ class ActionFlowController(QObject):
         self._pool.start(worker)
 
     def clear_plan(self) -> None:
+        if self._plan is not None and (
+            self._plan.status is ActionStatus.EXECUTING or self._plan.execution_started
+        ):
+            raise ValueError("An action is currently executing and cannot be cleared.")
+        if self._busy:
+            self._preparation_token += 1
         self._plan = None
         self._preflight = None
         self._last_execution = None
+        if self._busy:
+            self._set_busy(False)
         self.plan_changed.emit(None)
 
     def _prepare_manual(self, text: str) -> PreparationResult:
@@ -370,8 +392,20 @@ class ActionFlowController(QObject):
     @pyqtSlot(object, str)
     def _execution_error(self, worker: _ActionWorker, message: str) -> None:
         self._workers.discard(worker)
-        self._set_busy(False)
-        if self._plan is not None and self._plan.execution_started:
-            self.execution_failed.emit(message)
+        if self._plan is not None and self._plan.status is ActionStatus.EXECUTING:
+            finished, execution = self._engine.uncertain_execution(
+                self._plan,
+                reason=_UNEXPECTED_EXECUTION_DETAIL,
+            )
+            outcome = self._finalize_execution(finished, execution)
+            self._plan = outcome.plan
+            self._last_execution = outcome.execution
+            self._set_busy(False)
+            self.plan_changed.emit(outcome.plan)
+            self.execution_completed.emit(outcome)
+            if outcome.audit_warning:
+                self.audit_warning.emit(outcome.audit_warning)
+            self.execution_failed.emit(_UNEXPECTED_EXECUTION_DETAIL)
             return
+        self._set_busy(False)
         self.execution_failed.emit(message)
