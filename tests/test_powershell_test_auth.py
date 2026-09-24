@@ -14,8 +14,10 @@ from mono365.graph.models import GraphConnectionState, GraphSession
 from mono365.graph.session import GraphSessionService
 from mono365.powershell.test_sign_in import (
     MODULE_CHECK_SCRIPT,
+    RESULT_MARKER,
     SIGN_IN_SCRIPT,
     PowerShellSignInRunner,
+    _extract_json_payload,
     session_from_sign_in_result,
 )
 from mono365.targets.models import TargetIdentity, TargetType
@@ -43,6 +45,10 @@ def _json_result(**overrides: object) -> str:
     return json.dumps(payload, separators=(",", ":"))
 
 
+def _marked_stdout(*, prefix: str = "", suffix: str = "", **overrides: object) -> str:
+    return f"{prefix}{RESULT_MARKER}{_json_result(**overrides)}{suffix}"
+
+
 class FakeProcess:
     def __init__(self, returncode: int, stdout: str = "", stderr: str = "") -> None:
         self.returncode = returncode
@@ -54,7 +60,7 @@ def _runner(
     *,
     pwsh_available: bool = True,
     module_available: bool = True,
-    sign_in_stdout: str = _json_result(),
+    sign_in_stdout: str | None = None,
     sign_in_returncode: int = 0,
     sign_in_stderr: str = "",
 ) -> PowerShellSignInRunner:
@@ -64,9 +70,10 @@ def _runner(
         calls.append((command, stdin))
         if command and MODULE_CHECK_SCRIPT in command[-1]:
             return FakeProcess(0 if module_available else 1)
+        stdout = sign_in_stdout if sign_in_stdout is not None else _marked_stdout()
         return FakeProcess(
             sign_in_returncode,
-            stdout=sign_in_stdout,
+            stdout=stdout,
             stderr=sign_in_stderr,
         )
 
@@ -106,6 +113,60 @@ def test_graph_authentication_module_missing_shows_install_hint() -> None:
     assert "Install-Module Microsoft.Graph.Authentication" in connection.safe_message or ""
 
 
+def test_sign_in_script_emits_result_marker() -> None:
+    assert RESULT_MARKER in SIGN_IN_SCRIPT
+    assert f"'{RESULT_MARKER}'" in SIGN_IN_SCRIPT or RESULT_MARKER in SIGN_IN_SCRIPT
+
+
+def test_extract_json_payload_marker_only() -> None:
+    payload = _extract_json_payload(_marked_stdout())
+    assert payload["tenant_id"] == TENANT
+
+
+def test_extract_json_payload_text_before_marker() -> None:
+    payload = _extract_json_payload(
+        _marked_stdout(prefix="Loading modules...\nWelcome to pwsh\n")
+    )
+    assert payload["account"] == "admin@example.test"
+
+
+def test_extract_json_payload_ansi_before_marker() -> None:
+    payload = _extract_json_payload(
+        _marked_stdout(prefix="\x1b[?1h\x1b[?1l")
+    )
+    assert payload["user"]["id"] == "operator-1"
+
+
+def test_extract_json_payload_trailing_noise_after_json() -> None:
+    payload = _extract_json_payload(
+        _marked_stdout(suffix="\x1b[0m\r\nDisconnected.\n")
+    )
+    assert payload["tenant_id"] == TENANT
+
+
+def test_extract_json_payload_ignores_unmarked_json_before_marker() -> None:
+    stdout = (
+        '{"noise":"decoy"}\n'
+        f"{RESULT_MARKER}{_json_result()}"
+    )
+    payload = _extract_json_payload(stdout)
+    assert payload["tenant_id"] == TENANT
+
+
+def test_extract_json_payload_rejects_missing_marker() -> None:
+    import pytest
+
+    with pytest.raises(ValueError, match="marker"):
+        _extract_json_payload(_json_result())
+
+
+def test_extract_json_payload_rejects_malformed_json_after_marker() -> None:
+    import pytest
+
+    with pytest.raises(json.JSONDecodeError):
+        _extract_json_payload(f"{RESULT_MARKER}{{'tenant_id':")
+
+
 def test_sign_in_script_uses_connect_mggraph_without_client_or_tenant() -> None:
     lowered = SIGN_IN_SCRIPT.casefold()
     connect_line = next(
@@ -136,7 +197,7 @@ def test_successful_sign_in_parses_context_and_me() -> None:
 
 
 def test_token_fields_in_json_are_rejected() -> None:
-    runner = _runner(sign_in_stdout=_json_result(access_token="secret"))
+    runner = _runner(sign_in_stdout=_marked_stdout(access_token="secret"))
     service = GraphSessionService(None, powershell_runner=runner)
     connection = service.connect()
     assert connection.state is GraphConnectionState.ERROR

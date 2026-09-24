@@ -27,19 +27,22 @@ GRAPH_AUTH_MODULE_INSTALL_HINT = (
     "Install-Module Microsoft.Graph.Authentication -Scope CurrentUser"
 )
 
-SIGN_IN_SCRIPT = """\
+RESULT_MARKER = "__MONO365_RESULT__"
+
+SIGN_IN_SCRIPT = f"""\
 $ErrorActionPreference = 'Stop'
 Import-Module Microsoft.Graph.Authentication
 Connect-MgGraph -Scopes 'User.Read' -ContextScope Process -NoWelcome
 $context = Get-MgContext
 $me = Invoke-MgGraphRequest -Method GET -Uri 'https://graph.microsoft.com/v1.0/me?$select=id,displayName,userPrincipalName,mail'
-$result = @{
+$result = @{{
     tenant_id = [string]$context.TenantId
     account = [string]$context.Account
     scopes = @($context.Scopes)
     user = $me
-}
-$result | ConvertTo-Json -Depth 5 -Compress
+}}
+$Json = $result | ConvertTo-Json -Depth 5 -Compress
+[Console]::Out.WriteLine('{RESULT_MARKER}' + $Json)
 Disconnect-MgGraph | Out-Null
 """
 
@@ -113,8 +116,28 @@ class PowerShellSignInRunner:
             )
         try:
             payload = _extract_json_payload(completed.stdout)
-        except (json.JSONDecodeError, ValueError) as error:
-            logger.debug("PowerShell stdout: %s", completed.stdout)
+        except ValueError as error:
+            _log_sign_in_parse_diagnostics(
+                completed.stdout,
+                completed.stderr,
+                completed.returncode,
+                marker_present=RESULT_MARKER in completed.stdout,
+            )
+            if RESULT_MARKER not in completed.stdout:
+                raise GraphAuthError(
+                    "PowerShell sign-in completed but Mono365 could not read the "
+                    "structured result (marker missing)."
+                ) from error
+            raise GraphAuthError(
+                "PowerShell returned an invalid sign-in result."
+            ) from error
+        except json.JSONDecodeError as error:
+            _log_sign_in_parse_diagnostics(
+                completed.stdout,
+                completed.stderr,
+                completed.returncode,
+                marker_present=True,
+            )
             raise GraphAuthError(
                 "PowerShell returned an invalid sign-in result."
             ) from error
@@ -153,13 +176,33 @@ def _default_subprocess_runner(
 
 
 def _extract_json_payload(stdout: str) -> dict[str, Any]:
-    for line in reversed(stdout.splitlines()):
-        stripped = line.strip()
-        if stripped.startswith("{") and stripped.endswith("}"):
-            payload = json.loads(stripped)
-            if isinstance(payload, dict):
-                return payload
-    raise ValueError("No JSON object found in PowerShell output")
+    marker_index = stdout.rfind(RESULT_MARKER)
+    if marker_index < 0:
+        raise ValueError("PowerShell result marker is missing from stdout")
+    payload_start = marker_index + len(RESULT_MARKER)
+    fragment = stdout[payload_start:].lstrip()
+    decoder = json.JSONDecoder()
+    payload, _end = decoder.raw_decode(fragment)
+    if not isinstance(payload, dict):
+        raise ValueError("PowerShell result JSON must be an object")
+    return payload
+
+
+def _log_sign_in_parse_diagnostics(
+    stdout: str,
+    stderr: str,
+    returncode: int,
+    *,
+    marker_present: bool,
+) -> None:
+    logger.debug(
+        "PowerShell sign-in parse failed returncode=%s marker_present=%s "
+        "stdout_len=%s stderr_len=%s",
+        returncode,
+        marker_present,
+        len(stdout),
+        len(stderr),
+    )
 
 
 def _parse_sign_in_payload(payload: dict[str, Any]) -> PowerShellSignInResult:
