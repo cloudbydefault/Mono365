@@ -145,6 +145,11 @@ class SettingsView(QWidget):
         self.set_settings(settings)
 
     def set_settings(self, settings: AppSettings) -> None:
+        self.set_report_source(settings)
+        self.graph_tenant_id.setText(settings.graph_tenant_id or "")
+        self.graph_client_id.setText(settings.graph_client_id or "")
+
+    def set_report_source(self, settings: AppSettings) -> None:
         self._confirm_destructive_actions = settings.confirm_destructive_actions
         self.local_radio.setChecked(
             settings.report_source_mode is ReportSourceMode.LOCAL
@@ -153,8 +158,6 @@ class SettingsView(QWidget):
             settings.report_source_mode is ReportSourceMode.EXTERNAL
         )
         self.external_path.setText(settings.external_report_source or "")
-        self.graph_tenant_id.setText(settings.graph_tenant_id or "")
-        self.graph_client_id.setText(settings.graph_client_id or "")
         self._update_enabled_state()
 
     def show_catalog_result(self, message: str) -> None:
@@ -188,8 +191,6 @@ class SettingsView(QWidget):
                 report_source_mode=ReportSourceMode.LOCAL,
                 external_report_source=self.external_path.text().strip() or None,
                 confirm_destructive_actions=self._confirm_destructive_actions,
-                graph_tenant_id=self.graph_tenant_id.text().strip() or None,
-                graph_client_id=self.graph_client_id.text().strip() or None,
             )
 
         raw_path = self.external_path.text().strip()
@@ -214,8 +215,6 @@ class SettingsView(QWidget):
             report_source_mode=ReportSourceMode.EXTERNAL,
             external_report_source=str(directory),
             confirm_destructive_actions=self._confirm_destructive_actions,
-            graph_tenant_id=self.graph_tenant_id.text().strip() or None,
-            graph_client_id=self.graph_client_id.text().strip() or None,
         )
 
     def _test(self, _checked: bool = False) -> None:

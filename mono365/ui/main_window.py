@@ -327,7 +327,14 @@ class MainWindow(QMainWindow):
         except RuntimeError:
             return AppSettings()
 
-    def _save_report_settings(self, settings: AppSettings) -> None:
+    def _save_report_settings(self, candidate: AppSettings) -> None:
+        settings = AppSettings(
+            report_source_mode=candidate.report_source_mode,
+            external_report_source=candidate.external_report_source,
+            confirm_destructive_actions=self._settings.confirm_destructive_actions,
+            graph_tenant_id=self._settings.graph_tenant_id,
+            graph_client_id=self._settings.graph_client_id,
+        )
         try:
             self._settings_store.save(settings)
         except OSError as error:
@@ -336,7 +343,7 @@ class MainWindow(QMainWindow):
             )
             return
         self._settings = settings
-        self._settings_view.set_settings(settings)
+        self._settings_view.set_report_source(settings)
         self._report_controller.configure(settings)
 
     def _save_graph_settings(self, tenant_id: str, client_id: str) -> None:
