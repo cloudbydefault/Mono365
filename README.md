@@ -138,7 +138,10 @@ python -m pip install -r requirements-dev.txt
 python run.py
 ```
 
-Run the quality checks:
+Pull requests and pushes to `main` run the same compile and pytest steps through
+GitHub Actions (Python 3.11 and 3.14, offscreen Qt).
+
+Run the quality checks locally:
 
 ```shell
 python -m compileall mono365 tests run.py

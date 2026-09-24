@@ -1,10 +1,7 @@
 """v0.4.2 Graph authentication UX finalization."""
 
-import os
 from datetime import datetime
 from pathlib import Path
-
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
 from PyQt6.QtWidgets import QApplication, QScrollArea
@@ -21,11 +18,6 @@ from tests.test_powershell_test_auth import TENANT, _runner
 
 
 LONG_TENANT = "647e39e3-7a64-4278-9b2d-7d123b8fabcd"
-
-
-@pytest.fixture(scope="module")
-def qapp():
-    return QApplication.instance() or QApplication([])
 
 
 def test_compact_tenant_id_shortens_long_guids() -> None:
@@ -54,8 +46,12 @@ def test_graph_controls_reachable_at_reduced_window_height(
     paths = AppPaths(tmp_path / "app")
     paths.ensure_directories()
     window = MainWindow(paths, SettingsStore(paths.settings_file))
+    window.show()
     window.resize(1100, 420)
     window.navigate_to("settings")
+    content = window._settings_view._scroll_area.widget()
+    assert content is not None
+    content.setMinimumHeight(1600)
     qapp.processEvents()
     scroll = window._settings_view._scroll_area
     bar = scroll.verticalScrollBar()
