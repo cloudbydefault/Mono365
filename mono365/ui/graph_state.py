@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 
 from PyQt6.QtCore import QObject, QRunnable, Qt, QThreadPool, pyqtSignal, pyqtSlot
@@ -9,9 +10,14 @@ from PyQt6.QtCore import QObject, QRunnable, Qt, QThreadPool, pyqtSignal, pyqtSl
 from mono365.graph.auth_mode import GraphAuthMode
 from mono365.graph.batch import BatchTargetValidator
 from mono365.graph.models import GraphConfiguration, GraphConnection
-from mono365.graph.session import GraphSessionService
+from mono365.graph.session import (
+    UNEXPECTED_DEPLOYMENT_SIGN_IN_MESSAGE,
+    GraphSessionService,
+)
 from mono365.powershell.test_sign_in import LIVE_VALIDATION_REQUIRES_DEPLOYMENT_MESSAGE
 from mono365.targets.models import TargetIdentity
+
+logger = logging.getLogger(__name__)
 
 
 class _GraphSignals(QObject):
@@ -39,10 +45,17 @@ class _GraphWorker(QRunnable):
         try:
             value = self._operation()
         except Exception as error:  # pragma: no cover - defensive boundary
+            if self._name == "connect":
+                logger.exception(
+                    "Microsoft Graph connect worker failed unexpectedly"
+                )
+                message = UNEXPECTED_DEPLOYMENT_SIGN_IN_MESSAGE
+            else:
+                message = str(error)
             self.signals.failed.emit(
                 self,
                 self._name,
-                str(error),
+                message,
                 self._session_generation,
                 self._validation_token,
             )

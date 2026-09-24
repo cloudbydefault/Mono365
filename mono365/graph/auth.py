@@ -74,7 +74,6 @@ class GraphAuthSession:
         if not _has_tenant_evidence(result):
             result = app.acquire_token_interactive(
                 scopes=requested_scopes,
-                redirect_uri="http://localhost",
                 prompt="select_account",
             )
         return self._accept_result(result, establish_session=True)

@@ -54,6 +54,18 @@ class FakeMsalApp:
         self.removed = True
 
 
+class StrictMsalInteractiveApp(FakeMsalApp):
+    """Rejects explicit redirect_uri like current MSAL Python."""
+
+    def acquire_token_interactive(self, **kwargs):
+        if "redirect_uri" in kwargs:
+            raise TypeError(
+                "msal.oauth2cli.oidc.Client.obtain_token_by_browser() got "
+                "multiple values for keyword argument 'redirect_uri'"
+            )
+        return super().acquire_token_interactive(**kwargs)
+
+
 def _result(*, tenant: str = TENANT, scopes: str = "User.Read"):
     return {
         "access_token": "SECRET_ACCESS_TOKEN",
@@ -95,12 +107,22 @@ def test_interactive_sign_in_requests_only_user_read() -> None:
     fake = FakeMsalApp(_result())
     session = _auth(fake).connect()
 
-    assert fake.interactive_calls[0]["scopes"] == ["User.Read"]
-    assert fake.interactive_calls[0]["redirect_uri"] == "http://localhost"
+    call = fake.interactive_calls[0]
+    assert call["scopes"] == ["User.Read"]
+    assert call["prompt"] == "select_account"
+    assert "redirect_uri" not in call
     assert session.has(GraphCapability.SIGN_IN)
     assert not session.has(GraphCapability.USERS_READ)
     assert not hasattr(session, "access_token")
     assert "SECRET_ACCESS_TOKEN" not in repr(session)
+
+
+def test_interactive_sign_in_compatible_with_msal_redirect_handling() -> None:
+    fake = StrictMsalInteractiveApp(_result())
+    session = _auth(fake).connect()
+
+    assert fake.interactive_calls[0]["scopes"] == ["User.Read"]
+    assert session.has(GraphCapability.SIGN_IN)
 
 
 def test_baseline_sign_in_succeeds_when_optional_capabilities_unavailable() -> None:

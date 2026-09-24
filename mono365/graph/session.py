@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 from datetime import datetime
 
@@ -26,6 +27,12 @@ from mono365.graph.resolver import LiveTargetResolver
 from mono365.graph.store import LiveResolutionStore
 from mono365.graph.users import GraphUsers
 from mono365.powershell.test_sign_in import PowerShellSignInRunner, session_from_sign_in_result
+
+logger = logging.getLogger(__name__)
+
+UNEXPECTED_DEPLOYMENT_SIGN_IN_MESSAGE = (
+    "Microsoft sign-in failed unexpectedly. Check the application log."
+)
 
 
 class GraphSessionService:
@@ -193,11 +200,20 @@ class GraphSessionService:
                 auth_mode=mode,
             )
             return self.connection
-        except (GraphAuthError, RuntimeError, ValueError) as error:
+        except GraphAuthError as error:
             self.connection = GraphConnection(
                 GraphConnectionState.ERROR,
                 configured_tenant_id=tenant_id,
                 safe_message=str(error),
+                auth_mode=mode,
+            )
+            return self.connection
+        except Exception:
+            logger.exception("Deployment Microsoft Graph sign-in failed unexpectedly")
+            self.connection = GraphConnection(
+                GraphConnectionState.ERROR,
+                configured_tenant_id=tenant_id,
+                safe_message=UNEXPECTED_DEPLOYMENT_SIGN_IN_MESSAGE,
                 auth_mode=mode,
             )
             return self.connection
