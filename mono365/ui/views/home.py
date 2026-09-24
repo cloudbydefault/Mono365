@@ -114,7 +114,7 @@ class HomeView(QWidget):
             self.tenant_panel.set_content("Not connected", "Sign in with Microsoft")
             self.graph_panel.set_content(
                 "Disconnected",
-                "Coco-compatible test sign-in available",
+                "PowerShell test sign-in available",
             )
             return
         labels = {
@@ -149,7 +149,7 @@ class HomeView(QWidget):
             )
         else:
             detail = (
-                "Coco-compatible PowerShell test sign-in"
+                "PowerShell test sign-in"
                 if powershell_test
                 else "Tenant-bound deployment identity"
             )

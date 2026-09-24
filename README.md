@@ -5,7 +5,7 @@ administrators. It is a greenfield project focused on live administration and
 operational actions, with report snapshots used only for context and target
 discovery.
 
-> **Early development:** v0.4.0-dev adds tenant-bound, read-only Microsoft Graph
+> **Early development:** v0.4.2-dev adds tenant-bound, read-only Microsoft Graph
 > sign-in and live target validation. Mono365 does not perform tenant changes.
 
 ## Product boundaries
@@ -87,7 +87,9 @@ uses Coco-compatible **Connect-MgGraph** sign-in through PowerShell 7 and the
 `Microsoft.Graph.Authentication` module. The system browser opens for delegated
 `User.Read`; Mono365 records the authenticated account and tenant from
 `Get-MgContext` and `/me` only. This proves connectivity—it does not enable
-Python Graph REST live validation or production actions.
+Python Graph REST live validation or production actions. PowerShell test sign-in
+has been validated on a real tenant; v0.4 still has no mutation or action
+execution.
 
 **Production / deployment authentication:** Configure Mono365's own Entra app
 registration once through **Settings → Advanced deployment setup…** (see

@@ -101,6 +101,13 @@ def organization_label(deployment: DeploymentConfig | None) -> str:
     return "Configured"
 
 
+def compact_tenant_id(tenant_id: str, *, head: int = 8, tail: int = 4) -> str:
+    normalized = tenant_id.strip()
+    if len(normalized) <= head + tail + 1:
+        return normalized
+    return f"{normalized[:head]}…{normalized[-tail:]}"
+
+
 def tenant_header_label(
     deployment: DeploymentConfig | None,
     *,
@@ -110,7 +117,7 @@ def tenant_header_label(
     if deployment is not None:
         return organization_label(deployment)
     if powershell_test and session_tenant_id:
-        return session_tenant_id
+        return compact_tenant_id(session_tenant_id)
     return "Not connected"
 
 

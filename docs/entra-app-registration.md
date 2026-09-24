@@ -18,7 +18,8 @@ For local experimentation only, you can sign in **without** creating
    ```
 
 3. Open Mono365 **Settings**.
-4. Choose **Sign in with Microsoft** (Coco-compatible test sign-in).
+4. Choose **Sign in with Microsoft** (PowerShell test sign-in; same Connect-MgGraph
+   flow as Coco).
 
 Mono365 runs a one-shot PowerShell probe equivalent to:
 

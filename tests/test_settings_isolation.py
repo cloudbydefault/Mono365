@@ -124,7 +124,7 @@ def test_deployment_missing_enables_powershell_test_sign_in(
     paths.ensure_directories()
     window = MainWindow(paths, SettingsStore(paths.settings_file))
     assert window._settings_view.graph_connect_button.isEnabled()
-    assert "Coco-compatible test sign-in" in window._settings_view.graph_status.text()
+    assert "PowerShell test sign-in" in window._settings_view.graph_status.text()
     window.close()
 
 
