@@ -38,8 +38,8 @@ class ActionTargetChooserDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.addWidget(
             QLabel(
-                "Add live user targets by pasting UPNs or Entra object IDs. "
-                "Report snapshots are optional."
+                "Add live user targets by pasting UPNs, primary email addresses, "
+                "or Entra object IDs. Report snapshots are optional."
             )
         )
         self._paste = QTextEdit()

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from uuid import UUID
 
 from mono365.actions.targets import ActionTarget, ActionTargetOrigin
@@ -12,18 +13,21 @@ from mono365.graph.errors import (
     GraphPermissionError,
     GraphRequestError,
 )
+from mono365.graph.models import LiveUser
 from mono365.graph.users import GraphUsers
 
 _GUID = re.compile(
     r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
     re.IGNORECASE,
 )
+_SEPARATOR = re.compile(r"[\n\r,;\t]+")
+_EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 
 def parse_identifier_lines(text: str) -> tuple[str, ...]:
     tokens: list[str] = []
-    for line in text.replace(";", "\n").replace(",", "\n").splitlines():
-        value = line.strip()
+    for token in _SEPARATOR.split(text):
+        value = token.strip()
         if value:
             tokens.append(value)
     seen: dict[str, str] = {}
@@ -45,65 +49,92 @@ def resolve_manual_users(
 
 
 def _resolve_one(token: str, users: GraphUsers) -> ActionTarget:
-    if _looks_like_guid(token):
-        try:
-            live = users.get(token)
-        except GraphNotFoundError:
-            return _unresolved(token, None, "User was not found in the tenant.")
-        except GraphPermissionError:
-            return _unresolved(
-                token,
-                None,
-                "Could not resolve user: delegated permission or operator role "
-                "may be insufficient.",
-            )
-        except GraphNetworkError:
-            return _unresolved(
-                token,
-                None,
-                "Could not resolve user: Microsoft Graph is unreachable.",
-            )
-        except GraphRequestError as error:
-            return _unresolved(token, None, error.details.message)
-        except Exception:
-            return _unresolved(
-                token,
-                None,
-                "Could not resolve user against live Microsoft Graph.",
-            )
-        return _from_live(live, token, ActionTargetOrigin.MANUAL_LIVE)
+    cleaned = token.strip()
+    if not cleaned:
+        return _unresolved(token, None, "Enter a UPN, email address, or object ID.")
+
+    if _looks_like_guid(cleaned):
+        return _resolve_with_errors(
+            token,
+            None,
+            lambda: users.get(cleaned),
+            lambda live: _from_live(live, token, ActionTargetOrigin.MANUAL_LIVE),
+        )
+    return _resolve_with_errors(
+        token,
+        cleaned,
+        lambda: _lookup_live_user(cleaned, users),
+        lambda live: _from_live(live, token, ActionTargetOrigin.MANUAL_LIVE),
+    )
+
+
+def _lookup_live_user(identifier: str, users: GraphUsers) -> LiveUser:
+    matches = users.find_by_upn(identifier)
+    if len(matches) > 1:
+        raise _ResolutionError("Multiple users matched this UPN.")
+    if len(matches) == 1:
+        return matches[0]
 
     try:
-        matches = users.find_by_upn(token)
+        return users.get(identifier)
     except GraphNotFoundError:
-        return _unresolved(token, token, "User was not found in the tenant.")
+        pass
+
+    if _looks_like_email(identifier):
+        mail_matches = users.find_by_mail(identifier)
+        if len(mail_matches) > 1:
+            raise _ResolutionError("Multiple users matched this email address.")
+        if len(mail_matches) == 1:
+            return mail_matches[0]
+
+    raise GraphNotFoundError(_not_found_details())
+
+
+class _ResolutionError(Exception):
+    def __init__(self, message: str) -> None:
+        self.message = message
+        super().__init__(message)
+
+
+def _not_found_details():
+    from mono365.graph.errors import GraphErrorDetails
+
+    return GraphErrorDetails(404, "not_found", "missing")
+
+
+def _resolve_with_errors(
+    token: str,
+    upn: str | None,
+    lookup: Callable[[], LiveUser],
+    on_success: Callable[[LiveUser], ActionTarget],
+) -> ActionTarget:
+    try:
+        return on_success(lookup())
+    except _ResolutionError as error:
+        return _unresolved(token, upn or token, error.message)
+    except GraphNotFoundError:
+        return _unresolved(token, upn or token, "User was not found in the tenant.")
     except GraphPermissionError:
         return _unresolved(
             token,
-            token,
+            upn or token,
             "Could not resolve user: delegated permission or operator role "
             "may be insufficient.",
         )
     except GraphNetworkError:
         return _unresolved(
             token,
-            token,
+            upn or token,
             "Could not resolve user: Microsoft Graph is unreachable.",
         )
     except GraphRequestError as error:
-        return _unresolved(token, token, error.details.message)
+        return _unresolved(token, upn or token, error.details.message)
     except Exception:
         return _unresolved(
             token,
-            token,
+            upn or token,
             "Could not resolve user against live Microsoft Graph.",
         )
-
-    if len(matches) == 1:
-        return _from_live(matches[0], token, ActionTargetOrigin.MANUAL_LIVE)
-    if len(matches) > 1:
-        return _unresolved(token, token, "Multiple users matched this UPN.")
-    return _unresolved(token, token, "User was not found in the tenant.")
 
 
 def _unresolved(token: str, upn: str | None, reason: str) -> ActionTarget:
@@ -118,7 +149,7 @@ def _unresolved(token: str, upn: str | None, reason: str) -> ActionTarget:
     )
 
 
-def _from_live(live, token: str, origin: ActionTargetOrigin) -> ActionTarget:
+def _from_live(live: LiveUser, token: str, origin: ActionTargetOrigin) -> ActionTarget:
     return ActionTarget(
         target_type="user",
         object_id=live.id,
@@ -138,3 +169,7 @@ def _looks_like_guid(value: str) -> bool:
         return True
     except ValueError:
         return False
+
+
+def _looks_like_email(value: str) -> bool:
+    return bool(_EMAIL.fullmatch(value.strip()))
