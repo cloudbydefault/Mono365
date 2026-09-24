@@ -167,8 +167,12 @@ class MainWindow(QMainWindow):
         self._action_center_view.set_execute_handler(self._confirm_and_execute)
         self._action_flow.plan_changed.connect(self._action_plan_changed)
         self._action_flow.preflight_changed.connect(self._action_preflight_changed)
+        self._action_flow.preparation_started.connect(self._action_preparation_started)
+        self._action_flow.preparation_failed.connect(self._action_preparation_failed)
+        self._action_flow.busy_changed.connect(self._action_busy_changed)
         self._action_flow.execution_completed.connect(self._action_execution_done)
         self._action_flow.execution_failed.connect(self._action_execution_failed)
+        self._action_flow.audit_warning.connect(self._action_audit_warning)
         self._home_view.refresh_requested.connect(self._report_controller.refresh)
         self._settings_view.test_requested.connect(
             self._report_controller.test_candidate
@@ -574,23 +578,42 @@ class MainWindow(QMainWindow):
             return
         try:
             if dialog.use_basket:
-                self._action_flow.add_basket_targets(self._targets.snapshot())
+                self._action_flow.prepare_basket_targets(self._targets.snapshot())
             else:
-                self._action_flow.add_manual_input(dialog.pasted_text)
+                self._action_flow.prepare_manual_input(dialog.pasted_text)
         except ValueError as error:
             inform_action_blocked(self, str(error))
             self._action_flow.clear_plan()
             return
+
+    def _action_plan_changed(self, plan) -> None:
+        self._refresh_action_center()
+
+    def _action_preflight_changed(self, _preflight) -> None:
+        self._refresh_action_center()
+
+    def _action_preparation_started(self) -> None:
+        self._action_center_view.set_busy(
+            True,
+            message="Preparing preview… resolving live targets.",
+        )
+
+    def _action_preparation_failed(self, message: str) -> None:
+        inform_action_blocked(self, message)
+
+    def _action_busy_changed(self, busy: bool) -> None:
+        if busy and self._action_flow.plan and self._action_flow.plan.status is ActionStatus.EXECUTING:
+            self._action_center_view.set_busy(True, message="Executing action…")
+        elif not busy:
+            self._refresh_action_center()
+
+    def _refresh_action_center(self) -> None:
         self._action_center_view.show_plan(
             self._action_flow.plan,
             self._action_flow.preflight,
+            execution=self._action_flow.last_execution,
+            busy=self._action_flow.busy,
         )
-
-    def _action_plan_changed(self, plan) -> None:
-        self._action_center_view.show_plan(plan, self._action_flow.preflight)
-
-    def _action_preflight_changed(self, preflight) -> None:
-        self._action_center_view.show_plan(self._action_flow.plan, preflight)
 
     def _confirm_and_execute(self) -> None:
         plan = self._action_flow.plan
@@ -608,12 +631,13 @@ class MainWindow(QMainWindow):
         self._action_flow.confirm_plan()
         self._action_flow.execute()
 
-    def _action_execution_done(self, _plan) -> None:
-        self._action_center_view.show_plan(
-            self._action_flow.plan,
-            self._action_flow.preflight,
-        )
+    def _action_execution_done(self, _outcome) -> None:
+        self._refresh_action_center()
         self._activity_view.refresh()
 
     def _action_execution_failed(self, message: str) -> None:
+        self._refresh_action_center()
+        inform_action_blocked(self, message)
+
+    def _action_audit_warning(self, message: str) -> None:
         inform_action_blocked(self, message)

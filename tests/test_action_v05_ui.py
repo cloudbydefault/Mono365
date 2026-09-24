@@ -43,12 +43,13 @@ def test_identity_action_launcher_has_only_v05_active(qapp, tmp_path: Path) -> N
     paths = AppPaths(tmp_path)
     paths.ensure_directories()
     window = MainWindow(paths, SettingsStore(paths.settings_file))
-    buttons = window._identities_view.findChildren(QPushButton)
-    enabled = [button.text() for button in buttons if button.isEnabled() and "Revoke" in button.text() or "Disable users" in button.text()]
-    assert any("Revoke user sessions" in button.text() for button in buttons)
-    assert any("Disable users" in button.text() for button in buttons)
-    offboard = next(button for button in buttons if button.text() == "Offboard users")
-    assert not offboard.isEnabled()
+    buttons = {button.text(): button for button in window._identities_view.findChildren(QPushButton)}
+    assert buttons["Revoke user sessions"].isEnabled()
+    assert buttons["Disable users"].isEnabled()
+    assert not buttons["Offboard users"].isEnabled()
+    assert not buttons["Delete users"].isEnabled()
+    assert not buttons["Reset passwords"].isEnabled()
+    assert not buttons["Temporary Access Pass"].isEnabled()
 
 
 def test_command_palette_registers_actions(qapp, tmp_path: Path) -> None:

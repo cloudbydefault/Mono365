@@ -86,7 +86,7 @@ class GraphMutationClient:
         started = time.monotonic()
         try:
             response = self._send(method, safe_path, token, json_body)
-        except requests.RequestException as error:
+        except (requests.RequestException, OSError) as error:
             raise GraphNetworkError(
                 GraphErrorDetails(
                     status=None,
@@ -117,7 +117,7 @@ class GraphMutationClient:
             started = time.monotonic()
             try:
                 response = self._send(method, safe_path, token, json_body)
-            except requests.RequestException as error:
+            except (requests.RequestException, OSError) as error:
                 raise GraphNetworkError(
                     GraphErrorDetails(
                         status=None,

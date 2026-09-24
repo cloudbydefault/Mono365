@@ -96,6 +96,33 @@ def test_permission_error_surfaces_safely() -> None:
     assert "SECRET_TOKEN" not in error.value.details.message
 
 
+def test_network_error_maps_to_uncertain_outcome() -> None:
+    from mono365.actions.operations import execute_revoke_sessions
+    from mono365.actions.targets import ActionTarget, ActionTargetOrigin
+    from mono365.actions.plan import TargetOutcome
+
+    auth = FakeAuth()
+    http = FakeHttp([])
+
+    class BrokenHttp:
+        def post(self, *_args, **_kwargs):
+            raise ConnectionError("timeout")
+
+        def patch(self, *_args, **_kwargs):
+            raise ConnectionError("timeout")
+
+    client = GraphMutationClient(auth, http=BrokenHttp())
+    target = ActionTarget(
+        target_type="user",
+        object_id="user-id",
+        display_name="User",
+        user_principal_name="user@example.test",
+        origin=ActionTargetOrigin.MANUAL_LIVE,
+    )
+    result = execute_revoke_sessions(target, client)
+    assert result.outcome is TargetOutcome.UNCERTAIN
+
+
 def test_network_error_does_not_retry_mutation() -> None:
     auth = FakeAuth()
 

@@ -2,46 +2,81 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
+from dataclasses import dataclass
 
 from PyQt6.QtCore import QObject, QRunnable, Qt, QThreadPool, pyqtSignal, pyqtSlot
 
 from mono365.actions.audit import ActionAuditStore
 from mono365.actions.definitions import build_default_registry
 from mono365.actions.engine import ActionEngine
-from mono365.actions.plan import ActionPlan, ActionPreflight
+from mono365.actions.execution_bundle import ActionExecutionOutcome, BoundActionExecution
+from mono365.actions.plan import (
+    ActionExecutionResult,
+    ActionPlan,
+    ActionPreflight,
+    ActionStatus,
+)
 from mono365.actions.resolution import parse_identifier_lines
 from mono365.graph.errors import GraphNotConnectedError
 from mono365.graph.models import GraphSession
 from mono365.graph.session import GraphSessionService
 from mono365.targets.models import TargetIdentity, TargetType
 
+logger = logging.getLogger(__name__)
+
+_UNEXPECTED_ACTION_ERROR = (
+    "The action could not be completed because of an unexpected internal error. "
+    "Review the application log before retrying."
+)
+
 
 class _ActionSignals(QObject):
-    completed = pyqtSignal(object)
-    failed = pyqtSignal(str)
+    completed = pyqtSignal(object, object)
+    failed = pyqtSignal(object, str)
 
 
 class _ActionWorker(QRunnable):
-    def __init__(self, operation: Callable[[], object]) -> None:
+    def __init__(
+        self,
+        operation: Callable[[], object],
+        *,
+        kind: str,
+        generation: int,
+        token: int,
+    ) -> None:
         super().__init__()
         self.signals = _ActionSignals()
         self._operation = operation
+        self.kind = kind
+        self.generation = generation
+        self.token = token
 
     def run(self) -> None:
         try:
             value = self._operation()
-        except Exception as error:  # pragma: no cover - boundary
-            self.signals.failed.emit(str(error))
+        except Exception:
+            logger.exception("Action worker failed unexpectedly (%s)", self.kind)
+            self.signals.failed.emit(self, _UNEXPECTED_ACTION_ERROR)
         else:
-            self.signals.completed.emit(value)
+            self.signals.completed.emit(self, value)
+
+
+@dataclass(frozen=True, slots=True)
+class PreparationResult:
+    plan: ActionPlan
+    preflight: ActionPreflight
 
 
 class ActionFlowController(QObject):
     plan_changed = pyqtSignal(object)
     preflight_changed = pyqtSignal(object)
+    preparation_started = pyqtSignal()
+    preparation_failed = pyqtSignal(str)
     execution_completed = pyqtSignal(object)
     execution_failed = pyqtSignal(str)
+    audit_warning = pyqtSignal(str)
     busy_changed = pyqtSignal(bool)
 
     def __init__(
@@ -58,7 +93,9 @@ class ActionFlowController(QObject):
         self._pool = thread_pool or QThreadPool.globalInstance()
         self._plan: ActionPlan | None = None
         self._preflight: ActionPreflight | None = None
+        self._last_execution: ActionExecutionResult | None = None
         self._busy = False
+        self._preparation_token = 0
         self._workers: set[_ActionWorker] = set()
 
     @property
@@ -70,6 +107,10 @@ class ActionFlowController(QObject):
         return self._preflight
 
     @property
+    def last_execution(self) -> ActionExecutionResult | None:
+        return self._last_execution
+
+    @property
     def busy(self) -> bool:
         return self._busy
 
@@ -77,29 +118,22 @@ class ActionFlowController(QObject):
         session = self._graph.session
         if session is None:
             raise ValueError("Connect to Microsoft Graph before starting an action.")
+        self._last_execution = None
         self._plan = self._engine.create_plan(action_id, session)
         self._preflight = None
         self.plan_changed.emit(self._plan)
 
-    def add_manual_input(self, text: str) -> None:
-        plan = self._require_plan()
-        session = self._require_session()
-        users = self._graph.graph_users()
-        identifiers = parse_identifier_lines(text)
-        self._plan = self._engine.add_manual_targets(plan, identifiers, users)
-        self._run_preflight(session)
-
-    def add_basket_targets(self, targets: tuple[TargetIdentity, ...]) -> None:
-        plan = self._require_plan()
-        session = self._require_session()
-        resolver = self._graph.resolver
-        if resolver is None:
-            raise ValueError("Live resolver is not available.")
-        user_targets = tuple(
-            item for item in targets if item.target_type is TargetType.USER
+    def prepare_manual_input(self, text: str) -> None:
+        self._start_preparation(
+            lambda: self._prepare_manual(text),
+            generation=self._graph.generation,
         )
-        self._plan = self._engine.add_snapshot_targets(plan, user_targets, resolver)
-        self._run_preflight(session)
+
+    def prepare_basket_targets(self, targets: tuple[TargetIdentity, ...]) -> None:
+        self._start_preparation(
+            lambda: self._prepare_basket(targets),
+            generation=self._graph.generation,
+        )
 
     def refresh_preflight(self) -> None:
         session = self._require_session()
@@ -112,34 +146,162 @@ class ActionFlowController(QObject):
         self.plan_changed.emit(self._plan)
 
     def execute(self) -> None:
+        if self._busy:
+            raise ValueError("An action is already in progress.")
         plan = self._require_plan()
+        if plan.execution_started or plan.status is ActionStatus.EXECUTING:
+            raise ValueError("This operation has already started.")
+        if plan.status in {
+            ActionStatus.SUCCEEDED,
+            ActionStatus.PARTIAL,
+            ActionStatus.UNCERTAIN,
+            ActionStatus.FAILED,
+        }:
+            raise ValueError("This operation has already finished.")
         if not plan.execute_allowed:
             raise ValueError("Plan is not ready to execute.")
+        if not plan.confirmed:
+            raise ValueError("Plan must be confirmed before execution.")
         session = self._require_session()
+        if session.tenant_id.casefold() != plan.tenant_id.casefold():
+            raise ValueError("Authenticated tenant does not match the action plan.")
+
+        executing = plan.with_execution_started()
+        self._plan = executing
+        self.plan_changed.emit(executing)
         self._set_busy(True)
 
-        def operation() -> ActionPlan:
-            mutation = self._graph.mutation_client()
-            users = self._graph.graph_users()
-            finished, execution = self._engine.execute(
-                plan,
-                session,
-                mutation,
-                users,
-            )
-            self._audit.append_execution(finished, execution)
-            return finished
-
-        worker = _ActionWorker(operation)
+        bound = BoundActionExecution(
+            plan=executing,
+            session=session,
+            graph_generation=self._graph.generation,
+            mutation=self._graph.mutation_client(),
+            users=self._graph.graph_users(),
+        )
+        worker = _ActionWorker(
+            lambda: self._run_execution(bound),
+            kind="execute",
+            generation=bound.graph_generation,
+            token=0,
+        )
         self._workers.add(worker)
-        worker.signals.completed.connect(self._execution_done, Qt.ConnectionType.QueuedConnection)
-        worker.signals.failed.connect(self._execution_error, Qt.ConnectionType.QueuedConnection)
+        worker.signals.completed.connect(
+            self._execution_done,
+            Qt.ConnectionType.QueuedConnection,
+        )
+        worker.signals.failed.connect(
+            self._execution_error,
+            Qt.ConnectionType.QueuedConnection,
+        )
         self._pool.start(worker)
 
     def clear_plan(self) -> None:
         self._plan = None
         self._preflight = None
+        self._last_execution = None
         self.plan_changed.emit(None)
+
+    def _prepare_manual(self, text: str) -> PreparationResult:
+        plan = self._require_plan()
+        session = self._require_session()
+        users = self._graph.graph_users()
+        identifiers = parse_identifier_lines(text)
+        plan = self._engine.add_manual_targets(plan, identifiers, users)
+        plan, preflight = self._engine.run_preflight(plan, session, users=users)
+        return PreparationResult(plan=plan, preflight=preflight)
+
+    def _prepare_basket(self, targets: tuple[TargetIdentity, ...]) -> PreparationResult:
+        plan = self._require_plan()
+        session = self._require_session()
+        resolver = self._graph.resolver
+        if resolver is None:
+            raise ValueError("Live resolver is not available.")
+        user_targets = tuple(
+            item for item in targets if item.target_type is TargetType.USER
+        )
+        plan = self._engine.add_snapshot_targets(plan, user_targets, resolver)
+        users = self._graph.graph_users()
+        plan, preflight = self._engine.run_preflight(plan, session, users=users)
+        return PreparationResult(plan=plan, preflight=preflight)
+
+    def _start_preparation(
+        self,
+        operation: Callable[[], PreparationResult],
+        *,
+        generation: int,
+    ) -> None:
+        if self._busy:
+            raise ValueError("An action is already in progress.")
+        self._preparation_token += 1
+        token = self._preparation_token
+        self._set_busy(True)
+        self.preparation_started.emit()
+        worker = _ActionWorker(
+            operation,
+            kind="prepare",
+            generation=generation,
+            token=token,
+        )
+        self._workers.add(worker)
+        worker.signals.completed.connect(
+            self._preparation_done,
+            Qt.ConnectionType.QueuedConnection,
+        )
+        worker.signals.failed.connect(
+            self._preparation_error,
+            Qt.ConnectionType.QueuedConnection,
+        )
+        self._pool.start(worker)
+
+    def _run_execution(self, bound: BoundActionExecution) -> ActionExecutionOutcome:
+        if self._graph.generation != bound.graph_generation:
+            finished, execution = self._engine.blocked_execution(
+                bound.plan,
+                reason="Graph session changed before execution could start.",
+            )
+            return self._finalize_execution(finished, execution)
+
+        current = self._graph.session
+        if current is None:
+            finished, execution = self._engine.blocked_execution(
+                bound.plan,
+                reason="Graph session is no longer connected.",
+            )
+            return self._finalize_execution(finished, execution)
+        if current.tenant_id.casefold() != bound.session.tenant_id.casefold():
+            finished, execution = self._engine.blocked_execution(
+                bound.plan,
+                reason="Authenticated tenant no longer matches this action plan.",
+            )
+            return self._finalize_execution(finished, execution)
+
+        finished, execution = self._engine.execute(
+            bound.plan,
+            bound.session,
+            bound.mutation,
+            bound.users,
+        )
+        return self._finalize_execution(finished, execution)
+
+    def _finalize_execution(
+        self,
+        finished: ActionPlan,
+        execution: ActionExecutionResult,
+    ) -> ActionExecutionOutcome:
+        audit_warning = None
+        try:
+            self._audit.append_execution(finished, execution)
+        except OSError:
+            logger.exception("Could not append action audit record")
+            audit_warning = (
+                "The Microsoft 365 action finished, but the local audit log could "
+                "not be written. Review application logs; do not retry blindly."
+            )
+        return ActionExecutionOutcome(
+            plan=finished,
+            execution=execution,
+            audit_warning=audit_warning,
+        )
 
     def _run_preflight(self, session: GraphSession) -> None:
         if self._plan is None:
@@ -170,15 +332,46 @@ class ActionFlowController(QObject):
         self._busy = busy
         self.busy_changed.emit(busy)
 
-    @pyqtSlot(object)
-    def _execution_done(self, plan: ActionPlan) -> None:
-        self._workers.discard(self.sender())  # type: ignore[arg-type]
-        self._plan = plan
+    @pyqtSlot(object, object)
+    def _preparation_done(self, worker: _ActionWorker, value: object) -> None:
+        self._workers.discard(worker)
+        if worker.token != self._preparation_token:
+            return
+        if worker.generation != self._graph.generation:
+            self._set_busy(False)
+            return
+        assert isinstance(value, PreparationResult)
+        self._plan = value.plan
+        self._preflight = value.preflight
         self._set_busy(False)
-        self.plan_changed.emit(plan)
-        self.execution_completed.emit(plan)
+        self.plan_changed.emit(value.plan)
+        self.preflight_changed.emit(value.preflight)
 
-    @pyqtSlot(str)
-    def _execution_error(self, message: str) -> None:
+    @pyqtSlot(object, str)
+    def _preparation_error(self, worker: _ActionWorker, message: str) -> None:
+        self._workers.discard(worker)
+        if worker.token != self._preparation_token:
+            return
         self._set_busy(False)
+        self.preparation_failed.emit(message)
+
+    @pyqtSlot(object, object)
+    def _execution_done(self, worker: _ActionWorker, value: object) -> None:
+        self._workers.discard(worker)
+        assert isinstance(value, ActionExecutionOutcome)
+        self._plan = value.plan
+        self._last_execution = value.execution
+        self._set_busy(False)
+        self.plan_changed.emit(value.plan)
+        self.execution_completed.emit(value)
+        if value.audit_warning:
+            self.audit_warning.emit(value.audit_warning)
+
+    @pyqtSlot(object, str)
+    def _execution_error(self, worker: _ActionWorker, message: str) -> None:
+        self._workers.discard(worker)
+        self._set_busy(False)
+        if self._plan is not None and self._plan.execution_started:
+            self.execution_failed.emit(message)
+            return
         self.execution_failed.emit(message)

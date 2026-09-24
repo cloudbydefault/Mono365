@@ -178,9 +178,13 @@ class ActionEngine:
         users: GraphUsers,
     ) -> tuple[ActionPlan, ActionExecutionResult]:
         if plan.execution_started:
-            raise ValueError("This operation has already started.")
-        if not plan.execute_allowed:
+            if plan.status is not ActionStatus.EXECUTING:
+                raise ValueError("This operation has already finished.")
+            running = plan
+        elif not plan.execute_allowed:
             raise ValueError("Plan is not eligible for execution.")
+        else:
+            running = plan.with_execution_started()
         if session.tenant_id.casefold() != plan.tenant_id.casefold():
             raise ValueError("Tenant mismatch.")
         if not session.allows_production_actions:
@@ -189,7 +193,6 @@ class ActionEngine:
         if missing:
             raise ValueError("Missing action permissions.")
 
-        running = plan.with_execution_started()
         results: list[ActionTargetResult] = []
         for item in running.targets:
             if item.eligibility is TargetEligibility.NO_CHANGE:
@@ -220,22 +223,47 @@ class ActionEngine:
             else:
                 raise ValueError(f"Unsupported action: {running.action_id}")
 
-        outcomes = {result.outcome for result in results}
-        if outcomes == {TargetOutcome.SUCCEEDED, TargetOutcome.NO_CHANGE} or outcomes == {
-            TargetOutcome.SUCCEEDED
-        } or outcomes == {TargetOutcome.NO_CHANGE}:
-            status = ActionStatus.SUCCEEDED
-        elif TargetOutcome.SUCCEEDED in outcomes or TargetOutcome.NO_CHANGE in outcomes:
-            status = ActionStatus.PARTIAL
-        else:
-            status = ActionStatus.FAILED
-
+        status = _aggregate_plan_status(results)
         finished = running.with_status(status)
         execution = ActionExecutionResult(
             operation_id=running.operation_id,
             action_id=running.action_id,
             status=status,
             target_results=tuple(results),
+            completed_at=self._clock(),
+        )
+        return finished, execution
+
+    def blocked_execution(
+        self,
+        plan: ActionPlan,
+        *,
+        reason: str,
+    ) -> tuple[ActionPlan, ActionExecutionResult]:
+        """Record a non-repeatable blocked execution without Graph mutations."""
+
+        if plan.execution_started:
+            if plan.status is not ActionStatus.EXECUTING:
+                raise ValueError("This operation has already finished.")
+            running = plan
+        else:
+            running = plan.with_execution_started()
+        results = tuple(
+            ActionTargetResult(
+                target=item.target,
+                outcome=TargetOutcome.BLOCKED,
+                verification=VerificationState.NOT_APPLICABLE,
+                safe_error=reason,
+            )
+            for item in running.targets
+        )
+        status = ActionStatus.FAILED
+        finished = running.with_status(status)
+        execution = ActionExecutionResult(
+            operation_id=running.operation_id,
+            action_id=running.action_id,
+            status=status,
+            target_results=results,
             completed_at=self._clock(),
         )
         return finished, execution
@@ -416,6 +444,13 @@ def _account_state(target: ActionTarget) -> str:
 
 
 def _refresh_disable_state(plan: ActionPlan, users: GraphUsers) -> ActionPlan:
+    from mono365.graph.errors import (
+        GraphNetworkError,
+        GraphNotFoundError,
+        GraphPermissionError,
+        GraphRequestError,
+    )
+
     refreshed: list[ActionPlanTarget] = []
     for item in plan.targets:
         target = item.target
@@ -424,8 +459,31 @@ def _refresh_disable_state(plan: ActionPlan, users: GraphUsers) -> ActionPlan:
             continue
         try:
             live = users.get(target.object_id)
+        except GraphNotFoundError:
+            reason = "User was not found in the tenant."
+            refreshed.append(_blocked_refresh_target(item, reason))
+            continue
+        except GraphPermissionError:
+            reason = (
+                "Could not read current account state: delegated permission or "
+                "operator role may be insufficient."
+            )
+            refreshed.append(_blocked_refresh_target(item, reason))
+            continue
+        except GraphNetworkError:
+            reason = "Could not read current account state: Microsoft Graph is unreachable."
+            refreshed.append(_blocked_refresh_target(item, reason))
+            continue
+        except GraphRequestError as error:
+            refreshed.append(_blocked_refresh_target(item, error.details.message))
+            continue
         except Exception:
-            refreshed.append(item)
+            refreshed.append(
+                _blocked_refresh_target(
+                    item,
+                    "Could not read current account state from Microsoft Graph.",
+                )
+            )
             continue
         updated = ActionTarget(
             target_type=target.target_type,
@@ -449,6 +507,66 @@ def _refresh_disable_state(plan: ActionPlan, users: GraphUsers) -> ActionPlan:
             )
         )
     return plan.with_targets(tuple(refreshed))
+
+
+def _blocked_refresh_target(item: ActionPlanTarget, reason: str) -> ActionPlanTarget:
+    target = item.target
+    blocked = ActionTarget(
+        target_type=target.target_type,
+        object_id=target.object_id,
+        display_name=target.display_name,
+        user_principal_name=target.user_principal_name,
+        origin=target.origin,
+        snapshot_target=target.snapshot_target,
+        live_user=None,
+        input_token=target.input_token,
+        resolution_error=reason,
+    )
+    return ActionPlanTarget(
+        target=blocked,
+        eligibility=item.eligibility,
+        live_state="Unresolved",
+        current_state="—",
+        planned_change=item.planned_change,
+        block_reason=reason,
+        warnings=item.warnings,
+    )
+
+
+def _aggregate_plan_status(results: tuple[ActionTargetResult, ...]) -> ActionStatus:
+    if not results:
+        return ActionStatus.FAILED
+
+    def bucket(result: ActionTargetResult) -> str:
+        if result.outcome is TargetOutcome.NO_CHANGE:
+            return "success"
+        if result.outcome is TargetOutcome.BLOCKED:
+            return "failure"
+        if result.outcome is TargetOutcome.FAILED:
+            return "failure"
+        if result.outcome is TargetOutcome.UNCERTAIN:
+            return "uncertain"
+        if result.verification is VerificationState.VERIFICATION_FAILED:
+            return "failure"
+        if result.verification is VerificationState.UNCERTAIN:
+            return "uncertain"
+        if result.outcome is TargetOutcome.SUCCEEDED and result.verification in {
+            VerificationState.VERIFIED_SUCCESS,
+            VerificationState.ACKNOWLEDGED_DELAYED,
+        }:
+            return "success"
+        if result.outcome is TargetOutcome.SUCCEEDED:
+            return "uncertain"
+        return "failure"
+
+    buckets = {bucket(result) for result in results}
+    if buckets == {"success"}:
+        return ActionStatus.SUCCEEDED
+    if buckets <= {"uncertain"}:
+        return ActionStatus.UNCERTAIN
+    if "success" in buckets or "uncertain" in buckets:
+        return ActionStatus.PARTIAL
+    return ActionStatus.FAILED
 
 
 def _planned_change(action_id: str) -> str:

@@ -20,6 +20,7 @@ class ActionStatus(str, Enum):
     EXECUTING = "executing"
     SUCCEEDED = "succeeded"
     PARTIAL = "partial"
+    UNCERTAIN = "uncertain"
     FAILED = "failed"
     BLOCKED = "blocked"
 
@@ -47,6 +48,7 @@ class TargetOutcome(str, Enum):
     SUCCEEDED = "succeeded"
     NO_CHANGE = "no_change"
     FAILED = "failed"
+    UNCERTAIN = "uncertain"
     BLOCKED = "blocked"
     SKIPPED = "skipped"
 

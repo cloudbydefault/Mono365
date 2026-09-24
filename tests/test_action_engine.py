@@ -177,6 +177,51 @@ def test_already_disabled_becomes_no_change() -> None:
     assert plan.targets[0].eligibility is TargetEligibility.NO_CHANGE
 
 
+def test_disable_refresh_failure_blocks_target() -> None:
+    engine = ActionEngine(build_default_registry(), clock=lambda: NOW)
+    session = _session(
+        capabilities=frozenset(
+            {
+                GraphCapability.USER_ENABLE_DISABLE_ACCOUNT,
+                GraphCapability.USERS_READ,
+            }
+        )
+    )
+    plan = engine.create_plan(ACTION_DISABLE_USERS, session)
+    from mono365.actions.targets import ActionTarget
+    from mono365.actions.plan import ActionPlanTarget
+
+    target = ActionTarget(
+        target_type="user",
+        object_id=TARGET,
+        display_name="User",
+        user_principal_name="user@example.test",
+        origin=ActionTargetOrigin.MANUAL_LIVE,
+        live_user=_live_user(),
+    )
+    plan = plan.with_targets(
+        (
+            ActionPlanTarget(
+                target=target,
+                eligibility=TargetEligibility.BLOCKED_UNRESOLVED,
+                live_state="Resolved",
+                current_state="Enabled",
+                planned_change="Disabled",
+            ),
+        )
+    )
+
+    class BrokenUsers:
+        def get(self, _identifier: str):
+            from mono365.graph.errors import GraphNetworkError, GraphErrorDetails
+
+            raise GraphNetworkError(GraphErrorDetails(None, "network", "unreachable"))
+
+    plan, preflight = engine.run_preflight(plan, session, users=BrokenUsers())
+    assert not preflight.ready_for_preview
+    assert plan.targets[0].target.resolution_error is not None
+
+
 def test_execution_cannot_run_twice() -> None:
     engine = ActionEngine(build_default_registry(), clock=lambda: NOW)
     session = _session(
@@ -208,7 +253,7 @@ def test_execution_cannot_run_twice() -> None:
     plan = plan.with_status(ActionStatus.PREVIEW_READY).with_confirmed()
     mutation = FakeMutation()
     finished, _ = engine.execute(plan, session, mutation, FakeUsers({TARGET: _live_user()}))
-    with pytest.raises(ValueError, match="already started"):
+    with pytest.raises(ValueError, match="already finished"):
         engine.execute(finished, session, mutation, FakeUsers({TARGET: _live_user()}))
 
 

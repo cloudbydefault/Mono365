@@ -11,9 +11,19 @@ from mono365.actions.plan import (
 )
 from mono365.actions.targets import ActionTarget
 from mono365.graph.capabilities import GraphCapability
-from mono365.graph.errors import GraphPermissionError, GraphRequestError
+from mono365.graph.errors import (
+    GraphNetworkError,
+    GraphNotFoundError,
+    GraphPermissionError,
+    GraphRequestError,
+)
 from mono365.graph.mutation import GraphMutationClient
 from mono365.graph.users import GraphUsers
+
+_UNCERTAIN_MESSAGE = (
+    "Microsoft Graph did not return a definitive result. The action may have been "
+    "applied; verify the target before retrying."
+)
 
 
 def execute_revoke_sessions(
@@ -29,6 +39,8 @@ def execute_revoke_sessions(
         )
     except GraphPermissionError as error:
         return _failed(target, error.details.message, error.details.request_id)
+    except GraphNetworkError as error:
+        return _uncertain(target, error.details.message, error.details.request_id)
     except GraphRequestError as error:
         return _failed(target, error.details.message, error.details.request_id)
     if not result.success:
@@ -58,41 +70,94 @@ def execute_disable_user(
         )
     except GraphPermissionError as error:
         return _failed(target, error.details.message, error.details.request_id)
+    except GraphNetworkError as error:
+        return _verify_after_ambiguous_disable(
+            target,
+            users,
+            error.details.message,
+            error.details.request_id,
+        )
     except GraphRequestError as error:
         return _failed(target, error.details.message, error.details.request_id)
     if not patch_result.success:
         return _failed(target, "Disable user failed.", patch_result.request_id)
 
-    try:
-        refreshed = users.get(target.object_id)
-    except GraphRequestError as error:
-        return ActionTargetResult(
-            target=target,
-            outcome=TargetOutcome.SUCCEEDED,
-            verification=VerificationState.UNCERTAIN,
-            safe_error=error.details.message,
-            request_id=patch_result.request_id,
-            pre_state="Enabled",
-            requested_change="Disabled",
-        )
-    if refreshed.account_enabled is False:
+    return _verify_disabled(target, users, patch_result.request_id)
+
+
+def _verify_after_ambiguous_disable(
+    target: ActionTarget,
+    users: GraphUsers,
+    message: str,
+    request_id: str | None,
+) -> ActionTargetResult:
+    verified = _read_disabled_state(target, users)
+    if verified is True:
         return ActionTargetResult(
             target=target,
             outcome=TargetOutcome.SUCCEEDED,
             verification=VerificationState.VERIFIED_SUCCESS,
-            request_id=patch_result.request_id,
+            request_id=request_id,
+            pre_state="Enabled",
+            requested_change="Disabled",
+        )
+    return _uncertain(
+        target,
+        message or _UNCERTAIN_MESSAGE,
+        request_id,
+        pre_state="Enabled",
+        requested_change="Disabled",
+    )
+
+
+def _verify_disabled(
+    target: ActionTarget,
+    users: GraphUsers,
+    request_id: str | None,
+) -> ActionTargetResult:
+    state = _read_disabled_state(target, users)
+    if state is True:
+        return ActionTargetResult(
+            target=target,
+            outcome=TargetOutcome.SUCCEEDED,
+            verification=VerificationState.VERIFIED_SUCCESS,
+            request_id=request_id,
+            pre_state="Enabled",
+            requested_change="Disabled",
+        )
+    if state is False:
+        return ActionTargetResult(
+            target=target,
+            outcome=TargetOutcome.SUCCEEDED,
+            verification=VerificationState.VERIFICATION_FAILED,
+            safe_error="Account is still enabled after disable request.",
+            request_id=request_id,
             pre_state="Enabled",
             requested_change="Disabled",
         )
     return ActionTargetResult(
         target=target,
-        outcome=TargetOutcome.SUCCEEDED,
-        verification=VerificationState.VERIFICATION_FAILED,
-        safe_error="Account is still enabled after disable request.",
-        request_id=patch_result.request_id,
+        outcome=TargetOutcome.UNCERTAIN,
+        verification=VerificationState.UNCERTAIN,
+        safe_error=_UNCERTAIN_MESSAGE,
+        request_id=request_id,
         pre_state="Enabled",
         requested_change="Disabled",
     )
+
+
+def _read_disabled_state(target: ActionTarget, users: GraphUsers) -> bool | None:
+    try:
+        refreshed = users.get(target.object_id or "")
+    except GraphNetworkError:
+        return None
+    except GraphRequestError:
+        return None
+    if refreshed.account_enabled is False:
+        return True
+    if refreshed.account_enabled is True:
+        return False
+    return None
 
 
 def _failed(
@@ -106,4 +171,23 @@ def _failed(
         verification=VerificationState.NOT_APPLICABLE,
         safe_error=message,
         request_id=request_id,
+    )
+
+
+def _uncertain(
+    target: ActionTarget,
+    message: str,
+    request_id: str | None,
+    *,
+    pre_state: str = "Sessions active",
+    requested_change: str = "Revoke sign-in sessions",
+) -> ActionTargetResult:
+    return ActionTargetResult(
+        target=target,
+        outcome=TargetOutcome.UNCERTAIN,
+        verification=VerificationState.UNCERTAIN,
+        safe_error=message or _UNCERTAIN_MESSAGE,
+        request_id=request_id,
+        pre_state=pre_state,
+        requested_change=requested_change,
     )

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from PyQt6.QtWidgets import (
-    QHBoxLayout,
     QLabel,
     QPushButton,
     QTableWidget,
@@ -12,7 +11,15 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from mono365.actions.plan import ActionPlan, ActionPreflight, ActionStatus
+from mono365.actions.plan import (
+    ActionExecutionResult,
+    ActionPlan,
+    ActionPreflight,
+    ActionStatus,
+    ActionTargetResult,
+    TargetOutcome,
+    VerificationState,
+)
 from mono365.ui.widgets import EmptyStateView
 
 
@@ -34,19 +41,29 @@ class ActionCenterView(QWidget):
         self._meta.setWordWrap(True)
         self._note = QLabel()
         self._note.setWordWrap(True)
+        self._status = QLabel()
+        self._status.setObjectName("Muted")
         self._table = QTableWidget(0, 6)
         self._table.setHorizontalHeaderLabels(
             ("User", "UPN", "Live", "Current", "Planned", "Eligibility")
         )
+        self._results = QTableWidget(0, 6)
+        self._results.setHorizontalHeaderLabels(
+            ("User", "UPN", "Outcome", "Verification", "Detail", "Request ID")
+        )
+        self._results.horizontalHeader().setStretchLastSection(True)
         self._table.horizontalHeader().setStretchLastSection(True)
         self._execute = QPushButton("Execute action")
         self._execute.setEnabled(False)
         self._execute.clicked.connect(self._execute_clicked)
         self._execute_handler = None
+        self._busy = False
         panel_layout.addWidget(self._summary)
         panel_layout.addWidget(self._meta)
         panel_layout.addWidget(self._note)
+        panel_layout.addWidget(self._status)
         panel_layout.addWidget(self._table, 1)
+        panel_layout.addWidget(self._results, 1)
         panel_layout.addWidget(self._execute)
         self._layout = QVBoxLayout(self)
         self._layout.setContentsMargins(0, 0, 0, 0)
@@ -57,15 +74,26 @@ class ActionCenterView(QWidget):
     def set_execute_handler(self, handler) -> None:
         self._execute_handler = handler
 
+    def set_busy(self, busy: bool, *, message: str | None = None) -> None:
+        self._busy = busy
+        if message:
+            self._status.setText(message)
+        elif not busy:
+            self._status.clear()
+
     def _execute_clicked(self) -> None:
-        if self._execute_handler is not None:
+        if self._execute_handler is not None and not self._busy:
             self._execute_handler()
 
     def show_plan(
         self,
         plan: ActionPlan | None,
         preflight: ActionPreflight | None,
+        *,
+        execution: ActionExecutionResult | None = None,
+        busy: bool = False,
     ) -> None:
+        self._busy = busy
         if plan is None:
             self._panel.hide()
             self._empty.show()
@@ -102,9 +130,63 @@ class ActionCenterView(QWidget):
             )
             for column, value in enumerate(values):
                 self._table.setItem(row, column, QTableWidgetItem(value))
-        self._execute.setEnabled(plan.ready_to_confirm and not plan.execution_started)
-        if plan.status in {ActionStatus.SUCCEEDED, ActionStatus.PARTIAL, ActionStatus.FAILED}:
+
+        if execution is not None:
+            self._populate_results(execution.target_results)
+        else:
+            self._results.setRowCount(0)
+
+        executing = busy or plan.status is ActionStatus.EXECUTING
+        finished = plan.status in {
+            ActionStatus.SUCCEEDED,
+            ActionStatus.PARTIAL,
+            ActionStatus.UNCERTAIN,
+            ActionStatus.FAILED,
+        }
+        self._execute.setEnabled(
+            plan.ready_to_confirm and not executing and not finished
+        )
+        if executing:
+            self._execute.setText("Executing…")
             self._execute.setEnabled(False)
-            self._execute.setText("Completed")
+        elif finished:
+            self._execute.setText(f"Finished · {plan.status.value}")
+            self._execute.setEnabled(False)
         else:
             self._execute.setText("Execute action")
+
+    def _populate_results(self, results: tuple[ActionTargetResult, ...]) -> None:
+        self._results.setRowCount(len(results))
+        for row, result in enumerate(results):
+            target = result.target
+            name = target.display_name or target.input_token or "—"
+            upn = target.user_principal_name or "—"
+            detail = result.safe_error or "—"
+            values = (
+                name,
+                upn,
+                result.outcome.value,
+                _verification_label(result),
+                detail,
+                result.request_id or "—",
+            )
+            for column, value in enumerate(values):
+                self._results.setItem(row, column, QTableWidgetItem(str(value)))
+
+
+def _verification_label(result: ActionTargetResult) -> str:
+    if result.outcome is TargetOutcome.NO_CHANGE:
+        return "Already disabled / no change"
+    if result.verification is VerificationState.VERIFIED_SUCCESS:
+        return "Verified success"
+    if result.verification is VerificationState.ACKNOWLEDGED_DELAYED:
+        return "Accepted — delayed effect"
+    if result.verification is VerificationState.VERIFICATION_FAILED:
+        return "Verification failed"
+    if result.verification is VerificationState.UNCERTAIN:
+        return "Uncertain"
+    if result.outcome is TargetOutcome.FAILED:
+        return "Failed"
+    if result.outcome is TargetOutcome.BLOCKED:
+        return "Blocked"
+    return result.verification.value

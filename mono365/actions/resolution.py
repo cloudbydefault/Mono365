@@ -6,6 +6,12 @@ import re
 from uuid import UUID
 
 from mono365.actions.targets import ActionTarget, ActionTargetOrigin
+from mono365.graph.errors import (
+    GraphNetworkError,
+    GraphNotFoundError,
+    GraphPermissionError,
+    GraphRequestError,
+)
 from mono365.graph.users import GraphUsers
 
 _GUID = re.compile(
@@ -42,39 +48,73 @@ def _resolve_one(token: str, users: GraphUsers) -> ActionTarget:
     if _looks_like_guid(token):
         try:
             live = users.get(token)
-        except Exception as error:
-            return ActionTarget(
-                target_type="user",
-                object_id=None,
-                display_name=None,
-                user_principal_name=None,
-                origin=ActionTargetOrigin.MANUAL_LIVE,
-                input_token=token,
-                resolution_error=_safe_resolution_error(error),
+        except GraphNotFoundError:
+            return _unresolved(token, None, "User was not found in the tenant.")
+        except GraphPermissionError:
+            return _unresolved(
+                token,
+                None,
+                "Could not resolve user: delegated permission or operator role "
+                "may be insufficient.",
+            )
+        except GraphNetworkError:
+            return _unresolved(
+                token,
+                None,
+                "Could not resolve user: Microsoft Graph is unreachable.",
+            )
+        except GraphRequestError as error:
+            return _unresolved(token, None, error.details.message)
+        except Exception:
+            return _unresolved(
+                token,
+                None,
+                "Could not resolve user against live Microsoft Graph.",
             )
         return _from_live(live, token, ActionTargetOrigin.MANUAL_LIVE)
 
-    matches = users.find_by_upn(token)
+    try:
+        matches = users.find_by_upn(token)
+    except GraphNotFoundError:
+        return _unresolved(token, token, "User was not found in the tenant.")
+    except GraphPermissionError:
+        return _unresolved(
+            token,
+            token,
+            "Could not resolve user: delegated permission or operator role "
+            "may be insufficient.",
+        )
+    except GraphNetworkError:
+        return _unresolved(
+            token,
+            token,
+            "Could not resolve user: Microsoft Graph is unreachable.",
+        )
+    except GraphRequestError as error:
+        return _unresolved(token, token, error.details.message)
+    except Exception:
+        return _unresolved(
+            token,
+            token,
+            "Could not resolve user against live Microsoft Graph.",
+        )
+
     if len(matches) == 1:
         return _from_live(matches[0], token, ActionTargetOrigin.MANUAL_LIVE)
     if len(matches) > 1:
-        return ActionTarget(
-            target_type="user",
-            object_id=None,
-            display_name=None,
-            user_principal_name=token,
-            origin=ActionTargetOrigin.MANUAL_LIVE,
-            input_token=token,
-            resolution_error="Multiple users matched this UPN.",
-        )
+        return _unresolved(token, token, "Multiple users matched this UPN.")
+    return _unresolved(token, token, "User was not found in the tenant.")
+
+
+def _unresolved(token: str, upn: str | None, reason: str) -> ActionTarget:
     return ActionTarget(
         target_type="user",
         object_id=None,
         display_name=None,
-        user_principal_name=token,
+        user_principal_name=upn,
         origin=ActionTargetOrigin.MANUAL_LIVE,
         input_token=token,
-        resolution_error="User was not found in the tenant.",
+        resolution_error=reason,
     )
 
 
@@ -98,16 +138,3 @@ def _looks_like_guid(value: str) -> bool:
         return True
     except ValueError:
         return False
-
-
-def _safe_resolution_error(error: Exception) -> str:
-    from mono365.graph.errors import GraphPermissionError, GraphRequestError
-
-    if isinstance(error, GraphPermissionError):
-        return (
-            "Could not resolve user: delegated permission or operator role "
-            "may be insufficient."
-        )
-    if isinstance(error, GraphRequestError):
-        return error.details.message
-    return "Could not resolve user against live Microsoft Graph."
