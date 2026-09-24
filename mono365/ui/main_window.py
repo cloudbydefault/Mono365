@@ -20,6 +20,7 @@ from PyQt6.QtWidgets import (
 from mono365 import __version__
 from mono365.core.paths import AppPaths, get_app_paths
 from mono365.core.settings import AppSettings, SettingsStore
+from mono365.current_data.service import CurrentDataService
 from mono365.reports.models import (
     CurrentSnapshotCatalog,
     FreshnessState,
@@ -29,7 +30,10 @@ from mono365.reports.presentation import format_settings_scan_summary
 from mono365.reports.service import CurrentSnapshotService
 from mono365.ui.command_palette import CommandPalette
 from mono365.ui.commands import Command, CommandRegistry
+from mono365.ui.current_data_state import CurrentDataController
+from mono365.ui.current_search import CurrentDataSearchDialog
 from mono365.ui.report_state import ReportStateController
+from mono365.ui.targets import TargetBasketDialog
 from mono365.ui.views.access import AccessView
 from mono365.ui.views.action_center import ActionCenterView
 from mono365.ui.views.activity import ActivityView
@@ -39,6 +43,8 @@ from mono365.ui.views.groups import GroupsView
 from mono365.ui.views.home import HomeView
 from mono365.ui.views.identities import IdentitiesView
 from mono365.ui.views.settings import SettingsView
+from mono365.targets.models import TargetIdentity
+from mono365.targets.selection import TargetSelectionStore
 
 
 class MainWindow(QMainWindow):
@@ -56,7 +62,17 @@ class MainWindow(QMainWindow):
             self._paths.settings_file
         )
         self._settings = settings or self._load_settings()
+        self._targets = TargetSelectionStore()
+        self._current_data_controller = CurrentDataController(CurrentDataService())
         self._home_view = HomeView()
+        self._identities_view = IdentitiesView(
+            self._current_data_controller,
+            self._targets,
+        )
+        self._devices_view = DevicesView(
+            self._current_data_controller,
+            self._targets,
+        )
         self._settings_view = SettingsView(self._paths, self._settings)
         self._report_controller = ReportStateController(
             CurrentSnapshotService(self._paths, self._settings)
@@ -83,6 +99,11 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(root)
 
         self._palette = CommandPalette(self._commands, self)
+        self._current_search = CurrentDataSearchDialog(
+            self._current_data_controller,
+            self._targets,
+            self,
+        )
         shortcut_sequence = "Meta+K" if sys.platform == "darwin" else "Ctrl+K"
         self._palette_shortcut = QShortcut(QKeySequence(shortcut_sequence), self)
         self._palette_shortcut.activated.connect(self._palette.open)
@@ -114,6 +135,23 @@ class MainWindow(QMainWindow):
                 keywords=("reports", "snapshots", "scan"),
             )
         )
+        self._commands.register(
+            Command(
+                command_id="current_data.search",
+                label="Search current users and devices",
+                handler=self._current_search.open,
+                keywords=("smart search", "users", "devices", "serial", "upn"),
+            )
+        )
+        self._commands.register(
+            Command(
+                command_id="targets.open",
+                label="Open Targets",
+                handler=self._open_targets,
+                keywords=("selected mode", "basket"),
+            )
+        )
+        self._targets.subscribe(self._targets_changed)
 
         self.navigate_to("home")
         QTimer.singleShot(0, self._report_controller.refresh)
@@ -134,9 +172,9 @@ class MainWindow(QMainWindow):
 
         primary = (
             ("home", "Home", self._home_view),
-            ("identities", "Identities", IdentitiesView()),
+            ("identities", "Identities", self._identities_view),
             ("groups", "Groups", GroupsView()),
-            ("devices", "Devices", DevicesView()),
+            ("devices", "Devices", self._devices_view),
             ("access", "Access", AccessView()),
             ("exchange", "Exchange", ExchangeView()),
         )
@@ -221,6 +259,14 @@ class MainWindow(QMainWindow):
         self._report_status.setObjectName("StatusText")
         layout.addWidget(self._report_status)
 
+        search_button = QPushButton("Search")
+        search_button.setToolTip("Search current users and devices")
+        search_button.clicked.connect(self._open_current_search)
+        layout.addWidget(search_button)
+        self._targets_button = QPushButton("Targets: 0")
+        self._targets_button.clicked.connect(self._open_targets)
+        layout.addWidget(self._targets_button)
+
         palette_button = QPushButton("⌘K" if sys.platform == "darwin" else "Ctrl+K")
         palette_button.setToolTip("Open command palette")
         palette_button.clicked.connect(self._open_palette)
@@ -238,6 +284,10 @@ class MainWindow(QMainWindow):
         for key, button in self._navigation_buttons.items():
             button.setChecked(key == section)
         self._title.setText(self._navigation_buttons[section].text())
+        if section == "identities":
+            self._current_data_controller.load_users()
+        elif section == "devices":
+            self._current_data_controller.load_devices()
 
     def _load_settings(self) -> AppSettings:
         try:
@@ -259,6 +309,7 @@ class MainWindow(QMainWindow):
 
     def _update_report_catalog(self, catalog: CurrentSnapshotCatalog) -> None:
         self._home_view.update_catalog(catalog)
+        changed_families = self._current_data_controller.update_catalog(catalog)
         if catalog.source_state is ReportSourceState.NOT_CONFIGURED:
             summary = "Reports: Not configured"
         elif catalog.source_state is ReportSourceState.UNAVAILABLE:
@@ -279,6 +330,12 @@ class MainWindow(QMainWindow):
         self._settings_view.show_catalog_result(
             f"Active source updated · {format_settings_scan_summary(catalog)}"
         )
+        if changed_families:
+            current_section = self._stack.currentIndex()
+            if current_section == self._view_indexes.get("identities"):
+                self._current_data_controller.load_users()
+            elif current_section == self._view_indexes.get("devices"):
+                self._current_data_controller.load_devices()
 
     def _on_candidate_test_completed(self, catalog: CurrentSnapshotCatalog) -> None:
         self._settings_view.set_candidate_testing(False)
@@ -292,3 +349,13 @@ class MainWindow(QMainWindow):
         self._home_view.set_refreshing(False)
         self._report_status.setText("Reports: Source unavailable")
         self._settings_view.show_catalog_result(f"Active refresh failed · {message}")
+
+    def _open_current_search(self, _checked: bool = False) -> None:
+        self._current_search.open()
+
+    def _open_targets(self, _checked: bool = False) -> None:
+        TargetBasketDialog(self._targets, self).exec()
+
+    def _targets_changed(self, targets: tuple[TargetIdentity, ...]) -> None:
+        if hasattr(self, "_targets_button"):
+            self._targets_button.setText(f"Targets: {len(targets)}")

@@ -5,9 +5,9 @@ administrators. It is a greenfield project focused on live administration and
 operational actions, with report snapshots used only for context and target
 discovery.
 
-> **Early development:** v0.2.0-dev provides the application shell and a
-> read-only Current Snapshot Engine. Mono365 does not authenticate to Microsoft
-> Graph, connect to a tenant, or perform tenant changes.
+> **Early development:** v0.3.0-dev provides read-only current snapshot context,
+> entity search, and in-session target selection. Mono365 does not authenticate
+> to Microsoft Graph, connect to a tenant, or perform tenant changes.
 
 ## Product boundaries
 
@@ -46,6 +46,41 @@ Freshness describes only the age of the newest compatible snapshot:
 Filename timestamps contain no timezone. Mono365 therefore treats them as local
 capture wall time; freshness is not a statement about authoritative Microsoft
 365 state.
+
+## Current data and targeting
+
+CSV row data is loaded lazily only when a current-data feature requests a report
+family. The catalog-selected current snapshot is the only artifact opened;
+historical snapshots remain Diffasaurus's responsibility. Loaded tables and
+entity indexes are cached, with family-specific invalidation when report refresh
+selects a different snapshot.
+
+The Identities and Devices workspaces normalize common operational fields behind
+typed repositories instead of spreading CSV column names through UI code.
+Global search supports current users and devices by names, UPN/email, serials,
+and known identifiers.
+
+The initial repositories understand current `Entra_Users_Properties` with
+optional `Entra_Users_Activity` enrichment, plus
+`Intune_ManagedDevices_Compliance`, `Intune_Devices_Autopilot`,
+`Intune_iOS_Devices`, and `Intune_Android_Devices`. Other compatible families
+remain catalog-visible and do not break discovery. Existing iOS/Android
+`_Report` filename variants are also accepted without rewriting their raw
+family provenance.
+
+Selected Mode uses one session-wide Targets basket shared across workspaces.
+Paste Mode accepts newline, comma, semicolon, or tab-separated user UPN/email
+values, reports duplicates and unresolved entries, and adds only explicitly
+resolved snapshot targets.
+
+Every target retains report family, snapshot file, capture timestamp, and its
+stable snapshot identifier. These entities are operational context, not live
+Microsoft 365 objects. Future tenant actions must still perform live Graph
+resolution, validation, preview, explicit execution, and verification.
+
+Mono365 aims for useful functional parity with Coco's administration workflows,
+not Coco's layout, large action grids, or embedded PowerShell architecture. See
+[docs/coco-parity.md](docs/coco-parity.md).
 
 ## Requirements
 

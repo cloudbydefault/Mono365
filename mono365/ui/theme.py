@@ -85,12 +85,21 @@ def apply_theme(application: QApplication) -> None:
             font-size: 16px;
             font-weight: 600;
         }}
-        QLineEdit, QListWidget {{
+        QLineEdit, QListWidget, QPlainTextEdit, QTableWidget {{
             background: {COLORS["surface"]};
             border: 1px solid {COLORS["border"]};
             border-radius: 5px;
             padding: 8px;
             selection-background-color: {COLORS["accent_muted"]};
+        }}
+        QHeaderView::section {{
+            background: {COLORS["surface_raised"]};
+            color: {COLORS["muted"]};
+            border: none;
+            border-right: 1px solid {COLORS["border"]};
+            border-bottom: 1px solid {COLORS["border"]};
+            padding: 7px;
+            font-weight: 600;
         }}
         QListWidget::item {{
             padding: 8px;
