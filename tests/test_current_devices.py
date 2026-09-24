@@ -106,3 +106,26 @@ def test_cross_family_records_merge_only_on_shared_identifier() -> None:
     assert device.intune_device_id == "INTUNE-1"
     assert device.autopilot_object_id == "AUTO-1"
     assert device.compliance == "compliant"
+
+
+def test_legacy_report_family_and_managed_email_are_supported() -> None:
+    repository = CurrentDeviceRepository(
+        (
+            _table(
+                "Intune_iOS_Devices_Report",
+                [
+                    {
+                        "DeviceName": "Legacy iPhone",
+                        "IntuneDeviceId": "IOS-1",
+                        "EmailAddress": "owner@example.com",
+                        "OperatingSystem": "iOS",
+                    }
+                ],
+            ),
+        )
+    )
+
+    device = repository.by_identifier("ios-1")
+    assert device is not None
+    assert device.associated_upn == "owner@example.com"
+    assert device.provenance.family == "Intune_iOS_Devices_Report"

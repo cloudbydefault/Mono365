@@ -13,7 +13,9 @@ ROLE_ASSIGNMENTS = "Entra_Role_Assignments"
 MANAGED_DEVICES = "Intune_ManagedDevices_Compliance"
 AUTOPILOT_DEVICES = "Intune_Devices_Autopilot"
 IOS_DEVICES = "Intune_iOS_Devices"
+IOS_DEVICES_REPORT = "Intune_iOS_Devices_Report"
 ANDROID_DEVICES = "Intune_Android_Devices"
+ANDROID_DEVICES_REPORT = "Intune_Android_Devices_Report"
 
 SHARED_MAILBOXES = "Exchange_SharedMailboxes"
 
@@ -32,5 +34,7 @@ DEVICE_FAMILIES = (
     MANAGED_DEVICES,
     AUTOPILOT_DEVICES,
     IOS_DEVICES,
+    IOS_DEVICES_REPORT,
     ANDROID_DEVICES,
+    ANDROID_DEVICES_REPORT,
 )

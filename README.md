@@ -64,7 +64,9 @@ The initial repositories understand current `Entra_Users_Properties` with
 optional `Entra_Users_Activity` enrichment, plus
 `Intune_ManagedDevices_Compliance`, `Intune_Devices_Autopilot`,
 `Intune_iOS_Devices`, and `Intune_Android_Devices`. Other compatible families
-remain catalog-visible and do not break discovery.
+remain catalog-visible and do not break discovery. Existing iOS/Android
+`_Report` filename variants are also accepted without rewriting their raw
+family provenance.
 
 Selected Mode uses one session-wide Targets basket shared across workspaces.
 Paste Mode accepts newline, comma, semicolon, or tab-separated user UPN/email

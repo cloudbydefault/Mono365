@@ -77,6 +77,7 @@ DEVICE_UPN = (
     "PrimaryUserUPN",
     "Primary User UPN",
     "AssociatedUser",
+    "EmailAddress",
 )
 DEVICE_PLATFORM = ("Platform", "DeviceType", "ManagementAgent")
 DEVICE_OS = ("OperatingSystem", "OS", "OSVersion", "Operating System")

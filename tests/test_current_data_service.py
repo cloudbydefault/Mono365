@@ -106,3 +106,19 @@ def test_only_catalog_selected_snapshot_is_opened(tmp_path: Path) -> None:
     assert table.rows[0].values["Id"] == "new"
     assert reader.read_paths == [current]
     assert historical not in reader.read_paths
+
+
+def test_device_repository_loads_legacy_report_family(tmp_path: Path) -> None:
+    legacy = tmp_path / "Intune_iOS_Devices_Report_20260923-100000.csv"
+    legacy.write_text(
+        "DeviceName,IntuneDeviceId,OperatingSystem\n"
+        "Legacy iPhone,IOS-1,iOS\n",
+        encoding="utf-8",
+    )
+    service = CurrentDataService(
+        _catalog(_snapshot(legacy, "Intune_iOS_Devices_Report", 10))
+    )
+
+    repository = service.devices()
+
+    assert repository.by_identifier("ios-1") is not None
