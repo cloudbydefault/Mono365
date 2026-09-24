@@ -111,6 +111,59 @@ No selection authorizes an operation. The required future lifecycle remains:
 snapshot target, live Graph resolution, live validation, preview, explicit
 execution, verification, and structured audit result.
 
+## Microsoft Graph core and live validation
+
+Deployment identity (`DeploymentConfig` / `deployment.json`) supplies the Entra
+application client ID and allowed tenant ID. Operators sign in with the system
+browser only; the normal Settings UI does not expose GUID entry fields.
+Advanced deployment setup is restricted to administrators preparing an install.
+
+Mono365 v0.4 is a tenant-bound MSAL public client. It uses
+`PublicClientApplication`, the system browser, `http://localhost`, and the
+configured tenant-specific authority. It has no client secret, certificate,
+ROPC flow, or embedded browser. MSAL token state remains in memory and is not
+part of any UI/session model or settings file.
+
+`GraphCapability` is the central registry for delegated scopes. Interactive
+sign-in requests only `User.Read`. Optional validation scopes (`User.Read.All`,
+`Device.Read.All`, `DeviceManagementManagedDevices.Read.All`, and
+`DeviceManagementServiceConfig.Read.All`) are probed with silent MSAL
+acquisition against already-granted or admin-consented permissions. No
+read-write scope is present. Missing optional consent creates a
+permission-limited session rather than failing sign-in; resolvers that have
+their required capability continue to work. Live validation never launches
+additional browser consent prompts.
+
+`GraphClient` exposes GET only. It injects authorization internally, uses
+bounded timeouts and retries for 429/502/503/504, respects `Retry-After`,
+allows one silent reacquisition after 401, parses safe Graph errors and request
+IDs, and never logs headers or tokens. Silent token results do not require a
+fresh ID token; an established tenant-bound session is reused unless returned
+`tid` claims conflict.
+
+Snapshot `UserSummary` and `DeviceSummary` remain separate from `LiveUser`,
+`LiveDirectoryDevice`, `LiveManagedDevice`, and `LiveAutopilotDevice`.
+`TargetIdentity` carries typed source hints rather than collapsing different
+device IDs into one string. Directory-device resolution queries the Graph
+`deviceId` property; a snapshot Azure/Entra device ID is never assumed to be a
+directory object `id`.
+
+`LiveTargetResolver` records inspectable checks and multi-service evidence.
+Strong identity matches can be `VERIFIED`; changed mutable properties are
+`VERIFIED_CHANGED`. Missing scopes, not-found results, ambiguous matches,
+identity conflicts, insufficient identifiers, disconnection, and errors remain
+distinct blocked states. Only verified and verified-changed results are marked
+eligible for a future action.
+
+`LiveResolutionStore` is tenant-scoped and session-only. It replaces stale
+results by target key, clears on sign-out or tenant/client-id change, rejects
+mixed-tenant batches, retains validation timestamps, and never removes the
+independent snapshot Targets basket. `GraphStateController` runs browser
+sign-in and batch validation outside the Qt GUI thread and drops results whose
+session or validation generation no longer matches the current configuration.
+Changing tenant ID or client ID resets authentication. v0.4 implements no
+mutation, preview execution, or verification.
+
 ## Integration boundaries
 
 Microsoft Graph operations will primarily use Python, MSAL, and direct Microsoft
@@ -128,11 +181,17 @@ repository. `mono365.core.paths` is the single source of truth for these paths.
 
 ```text
 Mono365/
-├── config/   # user settings
-├── cache/    # replaceable application cache
-├── logs/     # application and job logs
-└── reports/  # local report snapshots
+├── deployment.json  # deployment identity (Entra app + allowed tenant)
+├── config/          # operator settings (settings.json)
+├── cache/           # replaceable application cache
+├── logs/            # application and job logs
+└── reports/         # local report snapshots
 ```
+
+Deployment identity (`deployment.json`) is separate from operator preferences
+(`config/settings.json`) and from the in-memory Graph session (browser sign-in,
+granted capabilities, tokens). Report source changes never alter deployment
+identity. Deployment setup never alters report settings.
 
 The root is `~/Library/Application Support/Mono365` on macOS and
 `%LOCALAPPDATA%\Mono365` on Windows. No real tenant data is committed.
@@ -140,7 +199,7 @@ The root is `~/Library/Application Support/Mono365` on macOS and
 ## Package responsibilities
 
 - `mono365.app`: application bootstrap and process lifecycle.
-- `mono365.core`: paths, settings persistence, and logging configuration.
+- `mono365.core`: paths, operator settings, deployment identity, and logging.
 - `mono365.reports`: source configuration, filename-only discovery, freshness,
   current catalog state, and compatible filename parsing.
 - `mono365.current_data`: lazy current-table loading, schema adapters, entity
@@ -148,7 +207,8 @@ The root is `~/Library/Application Support/Mono365` on macOS and
 - `mono365.targets`: session target identity, provenance, selection, and pasted
   identifier resolution.
 - `mono365.actions`: typed action definitions and registration.
-- `mono365.graph`: future Graph authentication and REST adapters.
+- `mono365.graph`: tenant-bound MSAL public-client auth, GET-only Graph REST,
+  live models, and read-only target resolution.
 - `mono365.powershell`: future workload-specific PowerShell adapters.
 - `mono365.ui`: shell, design tokens, navigation, commands, and views.
 

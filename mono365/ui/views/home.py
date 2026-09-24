@@ -14,6 +14,8 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from mono365.core.deployment import DeploymentConfig, organization_label
+from mono365.graph.models import GraphConnection, GraphConnectionState
 from mono365.reports.models import (
     CurrentSnapshotCatalog,
     FreshnessState,
@@ -44,16 +46,18 @@ class HomeView(QWidget):
 
         status_grid = QGridLayout()
         status_grid.setSpacing(12)
-        status_grid.addWidget(
-            StatusPanel("Tenant", "No tenant connected", "Live target not configured"),
-            0,
-            0,
+        self.tenant_panel = StatusPanel(
+            "Tenant",
+            "No tenant connected",
+            "Live target not configured",
         )
-        status_grid.addWidget(
-            StatusPanel("Graph connection", "Disconnected", "No authentication attempted"),
-            0,
-            1,
+        self.graph_panel = StatusPanel(
+            "Graph connection",
+            "Disconnected",
+            "No authentication attempted",
         )
+        status_grid.addWidget(self.tenant_panel, 0, 0)
+        status_grid.addWidget(self.graph_panel, 0, 1)
         self.report_source_panel = StatusPanel(
             "Report source",
             "Not configured",
@@ -92,6 +96,59 @@ class HomeView(QWidget):
         layout.addLayout(status_grid)
         layout.addWidget(self.catalog_summary)
         layout.addStretch()
+
+    def update_graph_connection(
+        self,
+        connection: GraphConnection,
+        deployment: DeploymentConfig | None,
+    ) -> None:
+        tenant_label = organization_label(deployment)
+        if deployment is None:
+            self.tenant_panel.set_content(
+                "Not configured",
+                "Deployment identity is not configured",
+            )
+            self.graph_panel.set_content(
+                "Deployment not configured",
+                "Sign in is unavailable until deployment setup completes",
+            )
+            return
+        labels = {
+            GraphConnectionState.NOT_CONFIGURED: "Disconnected",
+            GraphConnectionState.DISCONNECTED: "Disconnected",
+            GraphConnectionState.CONNECTING: "Connecting",
+            GraphConnectionState.CONNECTED: "Connected",
+            GraphConnectionState.PERMISSION_LIMITED: "Permission limited",
+            GraphConnectionState.WRONG_TENANT: "Wrong tenant",
+            GraphConnectionState.ERROR: "Error",
+        }
+        graph_value = labels[connection.state]
+        session = connection.session
+        username = None
+        if session is not None and session.operator is not None:
+            username = (
+                session.operator.user_principal_name
+                or session.operator.display_name
+            )
+        graph_detail = connection.safe_message or "No authentication attempted"
+        if username:
+            graph_detail = username
+        elif connection.state is GraphConnectionState.DISCONNECTED:
+            graph_detail = "Sign in from Settings to validate targets"
+        elif connection.state is GraphConnectionState.PERMISSION_LIMITED:
+            graph_detail = "Some read-only capabilities are unavailable"
+
+        if connection.state is GraphConnectionState.WRONG_TENANT:
+            self.tenant_panel.set_content(
+                "Mismatch",
+                "Authenticated tenant was rejected",
+            )
+        else:
+            self.tenant_panel.set_content(
+                tenant_label,
+                "Tenant-bound deployment identity",
+            )
+        self.graph_panel.set_content(graph_value, graph_detail)
 
     def set_refreshing(self, refreshing: bool) -> None:
         self.refresh_button.setEnabled(not refreshing)

@@ -17,9 +17,12 @@ from PyQt6.QtWidgets import (
 
 from mono365.current_data.models import UserSummary
 from mono365.current_data.users import CurrentUserRepository
+from mono365.graph.models import LiveTargetResolution, LiveUser
+from mono365.graph.store import LiveResolutionStore
 from mono365.targets.models import TargetIdentity
 from mono365.targets.selection import TargetSelectionStore
 from mono365.ui.current_data_state import CurrentDataController
+from mono365.ui.graph_state import GraphStateController
 from mono365.ui.targets import PasteUsersDialog, TargetBasketDialog
 
 
@@ -28,12 +31,16 @@ class IdentitiesView(QWidget):
         self,
         controller: CurrentDataController,
         targets: TargetSelectionStore,
+        resolutions: LiveResolutionStore | None = None,
+        graph: GraphStateController | None = None,
     ) -> None:
         super().__init__()
         self._controller = controller
         self._targets = targets
+        self._graph = graph
         self._repository: CurrentUserRepository | None = None
         self._visible_users: tuple[UserSummary, ...] = ()
+        self._resolutions: dict[tuple[object, str], LiveTargetResolution] = {}
 
         heading = QLabel("Identities")
         heading.setObjectName("PageTitle")
@@ -91,6 +98,8 @@ class IdentitiesView(QWidget):
         controller.loading_started.connect(self._loading_started)
         controller.loading_failed.connect(self._loading_failed)
         targets.subscribe(self._targets_changed)
+        if resolutions is not None:
+            resolutions.subscribe(self._resolutions_changed)
 
     def set_repository(self, repository: CurrentUserRepository) -> None:
         self._repository = repository
@@ -126,6 +135,33 @@ class IdentitiesView(QWidget):
             )
             return
         user = self._visible_users[rows[0]]
+        resolution = None
+        try:
+            target = TargetIdentity.from_user(user)
+            resolution = self._resolutions.get(target.selection_key)
+        except ValueError:
+            pass
+        live_text = "<br><br><b>LIVE MICROSOFT GRAPH</b><br>"
+        if resolution is None:
+            live_text += "Not validated"
+        else:
+            live = (
+                resolution.evidence.get("user")
+                if resolution.evidence is not None
+                else None
+            )
+            live_text += (
+                f"{resolution.status.value.replace('_', ' ').title()}<br>"
+                f"Validated: {resolution.resolved_at:%Y-%m-%d %H:%M}<br>"
+            )
+            if isinstance(live, LiveUser):
+                live_text += (
+                    f"Live UPN: {live.user_principal_name or 'Unavailable'}<br>"
+                    f"Live account enabled: "
+                    f"{live.account_enabled if live.account_enabled is not None else 'Unavailable'}<br>"
+                    f"Live user type: {live.user_type or 'Unavailable'}<br>"
+                )
+            live_text += "<br>".join(check.message for check in resolution.checks)
         self.details.setText(
             f"<b>{user.label}</b><br><br>"
             f"UPN: {user.upn or 'Unavailable'}<br>"
@@ -137,6 +173,7 @@ class IdentitiesView(QWidget):
             f"Source: {user.provenance.family}<br>"
             f"Snapshot: {user.provenance.snapshot_path.name}<br>"
             f"Captured: {user.provenance.captured_at:%Y-%m-%d %H:%M}"
+            f"{live_text}"
         )
 
     def _add_selected(self, _checked: bool = False) -> None:
@@ -150,7 +187,7 @@ class IdentitiesView(QWidget):
         self._targets.add_many(targets)
 
     def _open_targets(self, _checked: bool = False) -> None:
-        TargetBasketDialog(self._targets, self).exec()
+        TargetBasketDialog(self._targets, self, graph=self._graph).exec()
 
     def _open_paste(self, _checked: bool = False) -> None:
         if self._repository is None:
@@ -160,6 +197,16 @@ class IdentitiesView(QWidget):
 
     def _targets_changed(self, targets: tuple[TargetIdentity, ...]) -> None:
         self.selected_button.setText(f"Selected: {len(targets)}")
+
+    def _resolutions_changed(
+        self,
+        resolutions: tuple[LiveTargetResolution, ...],
+    ) -> None:
+        self._resolutions = {
+            resolution.target.selection_key: resolution
+            for resolution in resolutions
+        }
+        self._show_details()
 
     def _loading_started(self, operation: str) -> None:
         if operation == "users":

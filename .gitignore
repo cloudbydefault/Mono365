@@ -35,6 +35,7 @@ Thumbs.db
 /reports/
 /runtime/
 /settings.json
+/deployment.json
 
 # Auth and sensitive runtime artifacts (anywhere in the tree)
 *.log

@@ -15,19 +15,25 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from mono365.core.deployment import DeploymentConfig, organization_label
 from mono365.core.paths import AppPaths
 from mono365.core.settings import AppSettings, ReportSourceMode
+from mono365.graph.models import GraphConnection, GraphConnectionState
 
 
 class SettingsView(QWidget):
-    """Minimal report-source configuration view."""
+    """Report-source preferences and Microsoft 365 operator sign-in."""
 
     save_requested = pyqtSignal(object)
     test_requested = pyqtSignal(object)
+    graph_connect_requested = pyqtSignal()
+    graph_sign_out_requested = pyqtSignal()
+    deployment_setup_requested = pyqtSignal()
 
     def __init__(self, paths: AppPaths, settings: AppSettings) -> None:
         super().__init__()
         self._paths = paths
+        self._deployment: DeploymentConfig | None = None
 
         heading = QLabel("Settings")
         heading.setObjectName("PageTitle")
@@ -80,6 +86,28 @@ class SettingsView(QWidget):
         actions.addWidget(self.save_button)
         panel_layout.addLayout(actions)
 
+        graph_panel = QFrame()
+        graph_panel.setObjectName("Panel")
+        graph_layout = QVBoxLayout(graph_panel)
+        graph_layout.setContentsMargins(18, 16, 18, 18)
+        graph_layout.setSpacing(10)
+        graph_title = QLabel("MICROSOFT 365")
+        graph_title.setObjectName("PanelTitle")
+        graph_layout.addWidget(graph_title)
+        self.graph_status = QLabel("Deployment not configured")
+        self.graph_status.setObjectName("Muted")
+        self.graph_status.setWordWrap(True)
+        graph_layout.addWidget(self.graph_status)
+        graph_actions = QHBoxLayout()
+        graph_actions.addStretch()
+        self.graph_connect_button = QPushButton("Sign in with Microsoft")
+        self.graph_sign_out_button = QPushButton("Sign out")
+        self.deployment_setup_button = QPushButton("Advanced deployment setup…")
+        graph_actions.addWidget(self.deployment_setup_button)
+        graph_actions.addWidget(self.graph_connect_button)
+        graph_actions.addWidget(self.graph_sign_out_button)
+        graph_layout.addLayout(graph_actions)
+
         layout = QVBoxLayout(self)
         layout.setContentsMargins(32, 30, 32, 30)
         layout.setSpacing(8)
@@ -87,6 +115,7 @@ class SettingsView(QWidget):
         layout.addWidget(description)
         layout.addSpacing(14)
         layout.addWidget(panel)
+        layout.addWidget(graph_panel)
         layout.addStretch()
 
         self.local_radio.toggled.connect(self._update_enabled_state)
@@ -94,10 +123,21 @@ class SettingsView(QWidget):
         self.browse_button.clicked.connect(self._browse)
         self.test_button.clicked.connect(self._test)
         self.save_button.clicked.connect(self._save)
+        self.graph_connect_button.clicked.connect(self.graph_connect_requested.emit)
+        self.graph_sign_out_button.clicked.connect(self.graph_sign_out_requested.emit)
+        self.deployment_setup_button.clicked.connect(self.deployment_setup_requested.emit)
         self._candidate_testing = False
         self.set_settings(settings)
+        self.set_deployment(None)
 
     def set_settings(self, settings: AppSettings) -> None:
+        self.set_report_source(settings)
+
+    def set_deployment(self, deployment: DeploymentConfig | None) -> None:
+        self._deployment = deployment
+        self._refresh_graph_panel_text()
+
+    def set_report_source(self, settings: AppSettings) -> None:
         self._confirm_destructive_actions = settings.confirm_destructive_actions
         self.local_radio.setChecked(
             settings.report_source_mode is ReportSourceMode.LOCAL
@@ -115,6 +155,81 @@ class SettingsView(QWidget):
         self._candidate_testing = testing
         self.test_button.setEnabled(not testing)
         self.test_button.setText("Testing…" if testing else "Test / Refresh")
+
+    def set_graph_connecting(self, connecting: bool) -> None:
+        deployment_ready = self._deployment is not None
+        self.graph_connect_button.setEnabled(deployment_ready and not connecting)
+        self.graph_connect_button.setText(
+            "Signing in…" if connecting else "Sign in with Microsoft"
+        )
+
+    def update_graph_connection(
+        self,
+        connection: GraphConnection,
+        deployment: DeploymentConfig | None,
+    ) -> None:
+        self._deployment = deployment
+        self.set_graph_connecting(connection.state is GraphConnectionState.CONNECTING)
+        self._connection = connection
+        self._refresh_graph_panel_text()
+
+    def _refresh_graph_panel_text(self) -> None:
+        deployment = self._deployment
+        connection = getattr(self, "_connection", None)
+        org = organization_label(deployment)
+        if deployment is None:
+            self.graph_connect_button.setEnabled(False)
+            self.graph_sign_out_button.setEnabled(False)
+            self.graph_status.setText(
+                "Organization\n—\n\nConnection\nDeployment not configured\n\n"
+                "Mono365 deployment identity is not configured."
+            )
+            return
+
+        state = connection.state if connection is not None else GraphConnectionState.DISCONNECTED
+        connection_label = _connection_label(state, deployment is not None)
+        signed_in = "—"
+        session = connection.session if connection is not None else None
+        if session is not None and session.operator is not None:
+            signed_in = (
+                session.operator.user_principal_name
+                or session.operator.display_name
+                or "Unknown"
+            )
+        lines = [
+            f"Organization\n{org}",
+            f"\nConnection\n{connection_label}",
+        ]
+        if signed_in != "—":
+            lines.append(f"\nSigned in\n{signed_in}")
+        if session is not None:
+            granted = {capability.value for capability in session.granted_capabilities}
+            lines.append(
+                "\nRead-only capabilities\n"
+                f"Users {'✓' if 'users_read' in granted else '✕'} · "
+                f"Entra devices {'✓' if 'entra_devices_read' in granted else '✕'} · "
+                f"Intune {'✓' if 'intune_managed_devices_read' in granted else '✕'} · "
+                f"Autopilot {'✓' if 'autopilot_devices_read' in granted else '✕'}"
+            )
+        if connection is not None and connection.safe_message:
+            lines.append(f"\n{connection.safe_message}")
+        self.graph_status.setText("\n".join(lines))
+        self.graph_connect_button.setEnabled(
+            state
+            in {
+                GraphConnectionState.DISCONNECTED,
+                GraphConnectionState.ERROR,
+                GraphConnectionState.WRONG_TENANT,
+            }
+        )
+        self.graph_sign_out_button.setEnabled(
+            state
+            in {
+                GraphConnectionState.CONNECTED,
+                GraphConnectionState.PERMISSION_LIMITED,
+                GraphConnectionState.CONNECTING,
+            }
+        )
 
     def _update_enabled_state(self) -> None:
         external = self.external_radio.isChecked()
@@ -178,3 +293,18 @@ class SettingsView(QWidget):
         if candidate is not None:
             self.save_requested.emit(candidate)
             self.feedback.setText("Report source saved. Refreshing catalog…")
+
+
+def _connection_label(state: GraphConnectionState, deployment_configured: bool) -> str:
+    if state is GraphConnectionState.NOT_CONFIGURED and not deployment_configured:
+        return "Deployment not configured"
+    labels = {
+        GraphConnectionState.NOT_CONFIGURED: "Disconnected",
+        GraphConnectionState.DISCONNECTED: "Disconnected",
+        GraphConnectionState.CONNECTING: "Connecting",
+        GraphConnectionState.CONNECTED: "Connected",
+        GraphConnectionState.PERMISSION_LIMITED: "Permission limited",
+        GraphConnectionState.WRONG_TENANT: "Wrong tenant",
+        GraphConnectionState.ERROR: "Error",
+    }
+    return labels[state]

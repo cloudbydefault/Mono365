@@ -60,3 +60,13 @@ def test_unknown_settings_are_ignored(tmp_path: Path) -> None:
     path.write_text('{"future_option": true}', encoding="utf-8")
 
     assert SettingsStore(path).load() == AppSettings()
+
+
+def test_settings_save_does_not_persist_graph_identity_fields(tmp_path: Path) -> None:
+    store = SettingsStore(tmp_path / "settings.json")
+    store.save(AppSettings(report_source_mode=ReportSourceMode.LOCAL))
+    raw = store.path.read_text(encoding="utf-8")
+    assert "graph_tenant_id" not in raw
+    assert "graph_client_id" not in raw
+    assert "access_token" not in raw
+    assert "client_secret" not in raw

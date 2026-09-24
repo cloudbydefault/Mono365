@@ -97,3 +97,13 @@ def test_selection_store_survives_multiple_consumers() -> None:
 
     assert first_consumer[-1] == 1
     assert second_consumer[-1] == 1
+
+
+def test_user_and_device_targets_preserve_typed_identity_hints() -> None:
+    user = TargetIdentity.from_user(_user("USER-1", "a@example.com"))
+    device = TargetIdentity.from_device(_device("SERIAL-1"))
+
+    assert user.user_hints.object_id == "USER-1"
+    assert user.user_hints.upn == "a@example.com"
+    assert device.device_hints.serial_number == "SERIAL-1"
+    assert device.user_hints is None

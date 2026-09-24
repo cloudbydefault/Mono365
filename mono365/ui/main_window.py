@@ -18,9 +18,18 @@ from PyQt6.QtWidgets import (
 )
 
 from mono365 import __version__
+from mono365.core.deployment import (
+    DeploymentConfig,
+    DeploymentConfigStore,
+    deployment_identity,
+    graph_configuration_from,
+    organization_label,
+)
 from mono365.core.paths import AppPaths, get_app_paths
 from mono365.core.settings import AppSettings, SettingsStore
 from mono365.current_data.service import CurrentDataService
+from mono365.graph.models import GraphConnection, GraphConnectionState
+from mono365.graph.session import GraphSessionService
 from mono365.reports.models import (
     CurrentSnapshotCatalog,
     FreshnessState,
@@ -32,6 +41,8 @@ from mono365.ui.command_palette import CommandPalette
 from mono365.ui.commands import Command, CommandRegistry
 from mono365.ui.current_data_state import CurrentDataController
 from mono365.ui.current_search import CurrentDataSearchDialog
+from mono365.ui.deployment_setup import DeploymentSetupDialog
+from mono365.ui.graph_state import GraphStateController
 from mono365.ui.report_state import ReportStateController
 from mono365.ui.targets import TargetBasketDialog
 from mono365.ui.views.access import AccessView
@@ -55,23 +66,37 @@ class MainWindow(QMainWindow):
         paths: AppPaths | None = None,
         settings_store: SettingsStore | None = None,
         settings: AppSettings | None = None,
+        deployment_store: DeploymentConfigStore | None = None,
+        graph_service: GraphSessionService | None = None,
     ) -> None:
         super().__init__()
         self._paths = paths or get_app_paths()
         self._settings_store = settings_store or SettingsStore(
             self._paths.settings_file
         )
+        self._deployment_store = deployment_store or DeploymentConfigStore(
+            self._paths.deployment_file
+        )
         self._settings = settings or self._load_settings()
+        self._deployment = self._load_deployment()
         self._targets = TargetSelectionStore()
+        self._graph_controller = GraphStateController(
+            graph_service
+            or GraphSessionService(graph_configuration_from(self._deployment))
+        )
         self._current_data_controller = CurrentDataController(CurrentDataService())
         self._home_view = HomeView()
         self._identities_view = IdentitiesView(
             self._current_data_controller,
             self._targets,
+            self._graph_controller.service.resolutions,
+            graph=self._graph_controller,
         )
         self._devices_view = DevicesView(
             self._current_data_controller,
             self._targets,
+            self._graph_controller.service.resolutions,
+            graph=self._graph_controller,
         )
         self._settings_view = SettingsView(self._paths, self._settings)
         self._report_controller = ReportStateController(
@@ -113,6 +138,25 @@ class MainWindow(QMainWindow):
             self._report_controller.test_candidate
         )
         self._settings_view.save_requested.connect(self._save_report_settings)
+        self._settings_view.deployment_setup_requested.connect(
+            self._open_deployment_setup
+        )
+        self._settings_view.graph_connect_requested.connect(
+            self._graph_controller.connect_graph
+        )
+        self._settings_view.graph_sign_out_requested.connect(
+            self._graph_controller.sign_out
+        )
+        self._settings_view.set_deployment(self._deployment)
+        self._graph_controller.connection_changed.connect(
+            self._update_graph_connection
+        )
+        self._graph_controller.operation_started.connect(
+            self._graph_operation_started
+        )
+        self._graph_controller.operation_failed.connect(
+            self._graph_operation_failed
+        )
         self._report_controller.refresh_started.connect(
             lambda: self._home_view.set_refreshing(True)
         )
@@ -154,6 +198,7 @@ class MainWindow(QMainWindow):
         self._targets.subscribe(self._targets_changed)
 
         self.navigate_to("home")
+        self._update_graph_connection(self._graph_controller.service.connection)
         QTimer.singleShot(0, self._report_controller.refresh)
 
     def _build_sidebar(self) -> QWidget:
@@ -247,13 +292,12 @@ class MainWindow(QMainWindow):
         layout.addWidget(self._title)
         layout.addStretch()
 
-        for text in (
-            "Tenant: No tenant connected",
-            "Graph: Disconnected",
-        ):
-            status = QLabel(text)
-            status.setObjectName("StatusText")
-            layout.addWidget(status)
+        self._tenant_status = QLabel("Tenant: Not configured")
+        self._tenant_status.setObjectName("StatusText")
+        layout.addWidget(self._tenant_status)
+        self._graph_status = QLabel("Graph: Disconnected")
+        self._graph_status.setObjectName("StatusText")
+        layout.addWidget(self._graph_status)
 
         self._report_status = QLabel("Reports: Not configured")
         self._report_status.setObjectName("StatusText")
@@ -295,7 +339,12 @@ class MainWindow(QMainWindow):
         except RuntimeError:
             return AppSettings()
 
-    def _save_report_settings(self, settings: AppSettings) -> None:
+    def _save_report_settings(self, candidate: AppSettings) -> None:
+        settings = AppSettings(
+            report_source_mode=candidate.report_source_mode,
+            external_report_source=candidate.external_report_source,
+            confirm_destructive_actions=self._settings.confirm_destructive_actions,
+        )
         try:
             self._settings_store.save(settings)
         except OSError as error:
@@ -304,8 +353,77 @@ class MainWindow(QMainWindow):
             )
             return
         self._settings = settings
-        self._settings_view.set_settings(settings)
+        self._settings_view.set_report_source(settings)
         self._report_controller.configure(settings)
+
+    def _load_deployment(self) -> DeploymentConfig | None:
+        try:
+            return self._deployment_store.load()
+        except RuntimeError:
+            return None
+
+    def _open_deployment_setup(self, _checked: bool = False) -> None:
+        dialog = DeploymentSetupDialog(self._deployment, self)
+        if dialog.exec() != dialog.DialogCode.Accepted:
+            return
+        deployment = dialog.deployment
+        if deployment is None:
+            return
+        try:
+            self._deployment_store.save(deployment)
+        except OSError as error:
+            self._settings_view.graph_status.setText(
+                f"Could not save deployment configuration: {error}"
+            )
+            return
+        self._apply_deployment(deployment)
+
+    def _apply_deployment(self, deployment: DeploymentConfig) -> None:
+        previous_identity = deployment_identity(self._deployment)
+        self._deployment = deployment
+        self._settings_view.set_deployment(deployment)
+        if deployment_identity(deployment) != previous_identity:
+            self._graph_controller.configure(graph_configuration_from(deployment))
+        self._update_graph_connection(self._graph_controller.service.connection)
+
+    def _update_graph_connection(self, connection: GraphConnection) -> None:
+        self._settings_view.update_graph_connection(connection, self._deployment)
+        self._home_view.update_graph_connection(connection, self._deployment)
+        session = connection.session
+        tenant_label = organization_label(self._deployment)
+        self._tenant_status.setText(f"Tenant: {tenant_label}")
+        if self._deployment is None:
+            graph_text = "Deployment not configured"
+        else:
+            labels = {
+                GraphConnectionState.NOT_CONFIGURED: "Disconnected",
+                GraphConnectionState.DISCONNECTED: "Disconnected",
+                GraphConnectionState.CONNECTING: "Connecting",
+                GraphConnectionState.CONNECTED: "Connected",
+                GraphConnectionState.PERMISSION_LIMITED: "Permission limited",
+                GraphConnectionState.WRONG_TENANT: "Wrong tenant",
+                GraphConnectionState.ERROR: "Error",
+            }
+            graph_text = labels[connection.state]
+        if session and session.operator:
+            username = (
+                session.operator.user_principal_name
+                or session.operator.display_name
+            )
+            if username:
+                graph_text = f"{graph_text} · {username}"
+        self._graph_status.setText(f"Graph: {graph_text}")
+
+    def _graph_operation_started(self, operation: str) -> None:
+        if operation == "connect":
+            self._settings_view.set_graph_connecting(True)
+            self._graph_status.setText("Graph: Connecting")
+
+    def _graph_operation_failed(self, operation: str, message: str) -> None:
+        if operation == "connect":
+            self._settings_view.set_graph_connecting(False)
+            self._settings_view.graph_status.setText(message)
+            self._graph_status.setText("Graph: Error")
 
     def _update_report_catalog(self, catalog: CurrentSnapshotCatalog) -> None:
         self._home_view.update_catalog(catalog)
@@ -354,7 +472,11 @@ class MainWindow(QMainWindow):
         self._current_search.open()
 
     def _open_targets(self, _checked: bool = False) -> None:
-        TargetBasketDialog(self._targets, self).exec()
+        TargetBasketDialog(
+            self._targets,
+            self,
+            graph=self._graph_controller,
+        ).exec()
 
     def _targets_changed(self, targets: tuple[TargetIdentity, ...]) -> None:
         if hasattr(self, "_targets_button"):

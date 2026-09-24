@@ -5,9 +5,8 @@ administrators. It is a greenfield project focused on live administration and
 operational actions, with report snapshots used only for context and target
 discovery.
 
-> **Early development:** v0.3.0-dev provides read-only current snapshot context,
-> entity search, and in-session target selection. Mono365 does not authenticate
-> to Microsoft Graph, connect to a tenant, or perform tenant changes.
+> **Early development:** v0.4.0-dev adds tenant-bound, read-only Microsoft Graph
+> sign-in and live target validation. Mono365 does not perform tenant changes.
 
 ## Product boundaries
 
@@ -77,6 +76,36 @@ Every target retains report family, snapshot file, capture timestamp, and its
 stable snapshot identifier. These entities are operational context, not live
 Microsoft 365 objects. Future tenant actions must still perform live Graph
 resolution, validation, preview, explicit execution, and verification.
+
+## Read-only Microsoft Graph validation
+
+Operators sign in with **Sign in with Microsoft** through the system browser
+(Coco-style UX). Deployment identity (Entra app client ID and allowed tenant ID)
+lives in `deployment.json`, not in operator settings. Configure it once through
+**Settings → Advanced deployment setup…** (see
+[docs/entra-app-registration.md](docs/entra-app-registration.md)).
+
+Mono365 is a desktop public client using MSAL and a tenant-specific authority.
+Interactive sign-in requests only `User.Read`. Optional read capabilities are
+detected silently from already granted or admin-consented permissions; live
+validation never opens extra consent prompts. Tokens stay in memory only.
+Report-source preferences in `settings.json` are independent of deployment
+identity and Graph sessions.
+
+Target validation keeps snapshot and live models separate. Users resolve by
+strong object ID first, then UPN, with cautious unique mail fallback. Directory
+devices resolve snapshot Entra/Azure AD identifiers against Graph's `deviceId`
+property—not the directory object's `id`. Intune and Autopilot identifiers are
+resolved through their own read-only endpoints, and conflicting multi-service
+evidence blocks future action eligibility.
+
+Resolution states distinguish verified, changed, partial, missing, ambiguous,
+conflicting, insufficient, permission-limited, disconnected, and error
+outcomes. Validation results are timestamped and session-only. v0.4 ends at
+validation: it has no mutation API or action execution.
+
+See [docs/entra-app-registration.md](docs/entra-app-registration.md) for
+single-tenant app registration and current delegated read permissions.
 
 Mono365 aims for useful functional parity with Coco's administration workflows,
 not Coco's layout, large action grids, or embedded PowerShell architecture. See
