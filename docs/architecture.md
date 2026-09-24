@@ -68,6 +68,49 @@ Compatible filenames do not encode a timezone. Capture timestamps are treated
 as local wall time and compared with local wall time. This limitation is
 explicit; Mono365 does not invent UTC semantics for existing artifacts.
 
+## Current data layer
+
+`CurrentDataService` is the sole application boundary for opening snapshot row
+data. `CurrentSnapshotReader` supports UTF-8 BOM, UTF-8, and legacy Windows
+CP-1252 exports with comma, semicolon, or tab delimiters. It returns typed
+`CurrentReportTable` and `CurrentReportRow` objects and raises explicit decode
+or format errors for malformed data. Cell content is treated as inert text.
+
+The service opens only the `ReportSnapshot` selected by
+`CurrentSnapshotCatalog` for a requested family. Tables are loaded lazily and
+cached. On catalog refresh, cache keys compare snapshot path and encoded capture
+timestamp; changed families are invalidated while unchanged families remain
+cached. User and device indexes are invalidated only when their source families
+change.
+
+`CurrentUserRepository` and `CurrentDeviceRepository` use small adapter alias
+sets to isolate UI code from report header variations. Their summaries expose
+only present fields and preserve original row values for diagnostics. They are
+snapshot-derived operational context, deliberately distinct from future
+Graph-resolved live entity models.
+
+`CurrentDataController` performs lazy table loading and indexing through Qt's
+thread pool. Stale asynchronous results are discarded by request token so a
+catalog refresh cannot publish indexes built from an obsolete snapshot.
+
+## Targeting foundation
+
+`TargetSelectionStore` is one ordered, deduplicated in-session target basket
+shared by all views. A `TargetIdentity` retains target type, stable snapshot
+identifier, display/primary identifiers, report family, snapshot path, and
+capture timestamp. Navigation and report refresh do not destroy selected
+targets or their provenance.
+
+Selected Mode adds multi-selected Identity or Device rows to the shared basket.
+Paste Mode parses administrative UPN/email input, resolves it only against the
+current user repository, and presents resolved, duplicate, and unresolved
+diagnostics before adding targets. Global current-data search uses the same
+repositories and can add a result to the basket.
+
+No selection authorizes an operation. The required future lifecycle remains:
+snapshot target, live Graph resolution, live validation, preview, explicit
+execution, verification, and structured audit result.
+
 ## Integration boundaries
 
 Microsoft Graph operations will primarily use Python, MSAL, and direct Microsoft
@@ -100,6 +143,10 @@ The root is `~/Library/Application Support/Mono365` on macOS and
 - `mono365.core`: paths, settings persistence, and logging configuration.
 - `mono365.reports`: source configuration, filename-only discovery, freshness,
   current catalog state, and compatible filename parsing.
+- `mono365.current_data`: lazy current-table loading, schema adapters, entity
+  summaries, indexes, repositories, and cross-family current context.
+- `mono365.targets`: session target identity, provenance, selection, and pasted
+  identifier resolution.
 - `mono365.actions`: typed action definitions and registration.
 - `mono365.graph`: future Graph authentication and REST adapters.
 - `mono365.powershell`: future workload-specific PowerShell adapters.

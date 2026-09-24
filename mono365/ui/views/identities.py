@@ -1,10 +1,176 @@
-from mono365.ui.widgets import EmptyStateView
+"""Current snapshot identity inventory and Selected/Paste targeting."""
+
+from __future__ import annotations
+
+from PyQt6.QtWidgets import (
+    QAbstractItemView,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QPushButton,
+    QSplitter,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+from mono365.current_data.models import UserSummary
+from mono365.current_data.users import CurrentUserRepository
+from mono365.targets.models import TargetIdentity
+from mono365.targets.selection import TargetSelectionStore
+from mono365.ui.current_data_state import CurrentDataController
+from mono365.ui.targets import PasteUsersDialog, TargetBasketDialog
 
 
-class IdentitiesView(EmptyStateView):
-    def __init__(self) -> None:
-        super().__init__(
-            "Identities",
-            "Search and live identity administration will be added after Graph "
-            "authentication and target validation are established.",
+class IdentitiesView(QWidget):
+    def __init__(
+        self,
+        controller: CurrentDataController,
+        targets: TargetSelectionStore,
+    ) -> None:
+        super().__init__()
+        self._controller = controller
+        self._targets = targets
+        self._repository: CurrentUserRepository | None = None
+        self._visible_users: tuple[UserSummary, ...] = ()
+
+        heading = QLabel("Identities")
+        heading.setObjectName("PageTitle")
+        self.search_input = QLineEdit()
+        self.search_input.setPlaceholderText("Search users by name, UPN, email, or ID…")
+        self.selected_button = QPushButton("Selected: 0")
+        paste_button = QPushButton("Paste UPNs")
+        refresh_button = QPushButton("Refresh")
+        toolbar = QHBoxLayout()
+        toolbar.addWidget(self.search_input, 1)
+        toolbar.addWidget(self.selected_button)
+        toolbar.addWidget(paste_button)
+        toolbar.addWidget(refresh_button)
+
+        self.status = QLabel("Load current identity snapshot to begin.")
+        self.status.setObjectName("Muted")
+        self.table = QTableWidget(0, 7)
+        self.table.setHorizontalHeaderLabels(
+            ("Name", "UPN", "Enabled", "Type", "Department", "Last activity", "Snapshot")
         )
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.horizontalHeader().setStretchLastSection(True)
+
+        self.details = QLabel("Select a user to inspect snapshot context.")
+        self.details.setObjectName("Muted")
+        self.details.setWordWrap(True)
+        self.details.setMinimumWidth(270)
+        splitter = QSplitter()
+        splitter.addWidget(self.table)
+        splitter.addWidget(self.details)
+        splitter.setSizes((760, 280))
+
+        add_button = QPushButton("Add selected rows to Targets")
+        footer = QHBoxLayout()
+        footer.addWidget(add_button)
+        footer.addStretch()
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(32, 30, 32, 30)
+        layout.addWidget(heading)
+        layout.addLayout(toolbar)
+        layout.addWidget(self.status)
+        layout.addWidget(splitter, 1)
+        layout.addLayout(footer)
+
+        self.search_input.textChanged.connect(self._filter)
+        self.table.itemSelectionChanged.connect(self._show_details)
+        add_button.clicked.connect(self._add_selected)
+        self.selected_button.clicked.connect(self._open_targets)
+        paste_button.clicked.connect(self._open_paste)
+        refresh_button.clicked.connect(controller.load_users)
+        controller.users_loaded.connect(self.set_repository)
+        controller.loading_started.connect(self._loading_started)
+        controller.loading_failed.connect(self._loading_failed)
+        targets.subscribe(self._targets_changed)
+
+    def set_repository(self, repository: CurrentUserRepository) -> None:
+        self._repository = repository
+        self.status.setText(
+            f"{len(repository.users)} users from current snapshot · "
+            "not authoritative live state"
+        )
+        self._filter()
+
+    def _filter(self, _text: str = "") -> None:
+        if self._repository is None:
+            return
+        self._visible_users = self._repository.search(self.search_input.text())
+        self.table.setRowCount(len(self._visible_users))
+        for row, user in enumerate(self._visible_users):
+            values = (
+                user.display_name or "—",
+                user.upn or user.mail or "—",
+                _enabled_text(user.account_enabled),
+                user.user_type or "—",
+                user.department or "—",
+                user.last_activity or "—",
+                user.provenance.captured_at.strftime("%Y-%m-%d %H:%M"),
+            )
+            for column, value in enumerate(values):
+                self.table.setItem(row, column, QTableWidgetItem(value))
+
+    def _show_details(self) -> None:
+        rows = sorted({index.row() for index in self.table.selectedIndexes()})
+        if len(rows) != 1:
+            self.details.setText(
+                f"{len(rows)} rows selected." if rows else "Select a user to inspect snapshot context."
+            )
+            return
+        user = self._visible_users[rows[0]]
+        self.details.setText(
+            f"<b>{user.label}</b><br><br>"
+            f"UPN: {user.upn or 'Unavailable'}<br>"
+            f"Object ID: {user.object_id or 'Unavailable'}<br>"
+            f"Type: {user.user_type or 'Unavailable'}<br>"
+            f"Department: {user.department or 'Unavailable'}<br>"
+            f"Job title: {user.job_title or 'Unavailable'}<br>"
+            f"Manager: {user.manager or 'Unavailable'}<br><br>"
+            f"Source: {user.provenance.family}<br>"
+            f"Snapshot: {user.provenance.snapshot_path.name}<br>"
+            f"Captured: {user.provenance.captured_at:%Y-%m-%d %H:%M}"
+        )
+
+    def _add_selected(self, _checked: bool = False) -> None:
+        rows = sorted({index.row() for index in self.table.selectedIndexes()})
+        targets: list[TargetIdentity] = []
+        for row in rows:
+            try:
+                targets.append(TargetIdentity.from_user(self._visible_users[row]))
+            except ValueError:
+                continue
+        self._targets.add_many(targets)
+
+    def _open_targets(self, _checked: bool = False) -> None:
+        TargetBasketDialog(self._targets, self).exec()
+
+    def _open_paste(self, _checked: bool = False) -> None:
+        if self._repository is None:
+            self.status.setText("No current user snapshot is loaded.")
+            return
+        PasteUsersDialog(self._repository, self._targets, self).exec()
+
+    def _targets_changed(self, targets: tuple[TargetIdentity, ...]) -> None:
+        self.selected_button.setText(f"Selected: {len(targets)}")
+
+    def _loading_started(self, operation: str) -> None:
+        if operation == "users":
+            self.status.setText("Loading current identity snapshot…")
+
+    def _loading_failed(self, operation: str, message: str) -> None:
+        if operation == "users":
+            self.status.setText(f"Identity data unavailable: {message}")
+
+
+def _enabled_text(value: bool | None) -> str:
+    if value is None:
+        return "—"
+    return "Yes" if value else "No"
