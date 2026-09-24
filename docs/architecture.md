@@ -124,8 +124,10 @@ That one-shot probe records account and tenant context only; it does not give th
 Python `GraphClient` a bearer token and does not enable live target validation.
 
 Mono365 v0.4 deployment mode is a tenant-bound MSAL public client. It uses
-`PublicClientApplication`, the system browser, `http://localhost`, and the
-configured tenant-specific authority. It has no client secret, certificate,
+`PublicClientApplication`, the system browser, and the configured tenant-specific
+authority. Entra must register `http://localhost` as a mobile/desktop redirect
+URI; MSAL's interactive flow manages that loopback redirect internally (Mono365
+does not pass `redirect_uri` to `acquire_token_interactive`). It has no client secret, certificate,
 ROPC flow, or embedded browser. MSAL token state remains in memory and is not
 part of any UI/session model or settings file.
 

@@ -8,7 +8,10 @@ from mono365.graph.models import (
     LiveTargetResolution,
     ResolutionStatus,
 )
-from mono365.graph.session import GraphSessionService
+from mono365.graph.session import (
+    UNEXPECTED_DEPLOYMENT_SIGN_IN_MESSAGE,
+    GraphSessionService,
+)
 from mono365.targets.models import TargetIdentity, TargetType
 
 
@@ -103,7 +106,10 @@ def test_connect_uses_baseline_then_reports_partial_permissions() -> None:
 
     connection = service.connect()
 
-    assert app.interactive_calls[0]["scopes"] == ["User.Read"]
+    call = app.interactive_calls[0]
+    assert call["scopes"] == ["User.Read"]
+    assert call["prompt"] == "select_account"
+    assert "redirect_uri" not in call
     assert connection.state is GraphConnectionState.PERMISSION_LIMITED
     assert connection.session.operator.user_principal_name == "admin@example.test"
     assert connection.session.has(GraphCapability.USERS_READ)
@@ -131,6 +137,27 @@ def test_all_optional_capabilities_yield_connected() -> None:
 
     assert connection.state is GraphConnectionState.CONNECTED
     assert OPTIONAL_VALIDATION_CAPABILITIES <= connection.session.granted_capabilities
+
+
+def test_connect_surfaces_generic_message_on_unexpected_failure() -> None:
+    class BrokenApp(FakeApp):
+        def acquire_token_interactive(self, **kwargs):
+            raise TypeError(
+                "msal.oauth2cli.oidc.Client.obtain_token_by_browser() got "
+                "multiple values for keyword argument 'redirect_uri'"
+            )
+
+    service = GraphSessionService(
+        GraphConfiguration(TENANT, CLIENT),
+        app_factory=lambda *_args, **_kwargs: BrokenApp(_result()),
+        http=Http(),
+    )
+
+    connection = service.connect()
+
+    assert connection.state is GraphConnectionState.ERROR
+    assert connection.safe_message == UNEXPECTED_DEPLOYMENT_SIGN_IN_MESSAGE
+    assert "redirect_uri" not in (connection.safe_message or "")
 
 
 def test_wrong_tenant_state_is_not_connected() -> None:

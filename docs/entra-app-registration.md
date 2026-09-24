@@ -50,7 +50,11 @@ mutations. Configure deployment authentication before production use.
    - **Directory (tenant) ID**
 6. Open **Authentication** and add the **Mobile and desktop applications**
    platform.
-7. Add the redirect URI `http://localhost`.
+7. Add the redirect URI `http://localhost` under **Mobile and desktop
+   applications**. Entra requires this registration for MSAL's interactive
+   desktop loopback flow. Mono365 does **not** pass `redirect_uri` to
+   `acquire_token_interactive`; current MSAL Python chooses and handles the
+   localhost redirect internally when the system browser completes sign-in.
 8. Enable public client flow if the portal requires it for the selected desktop
    authentication flow.
 9. Do **not** create a client secret or upload a certificate.
