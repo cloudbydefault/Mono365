@@ -2,12 +2,22 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Iterable
-from dataclasses import replace
+from dataclasses import dataclass, replace
 
 from mono365.current_data import adapters
 from mono365.current_data.models import SnapshotProvenance, UserSummary
 from mono365.reports.table import CurrentReportTable
+
+_EXPLICIT_SEPARATOR = re.compile(r"[\n\r,;\t]+")
+
+
+@dataclass(frozen=True, slots=True)
+class UserSearchResult:
+    users: tuple[UserSummary, ...]
+    multi_search: bool
+    term_count: int
 
 
 class CurrentUserRepository:
@@ -61,17 +71,93 @@ class CurrentUserRepository:
         return self._by_upn.get(upn.strip().casefold())
 
     def search(self, query: str, *, limit: int | None = None) -> tuple[UserSummary, ...]:
-        terms = tuple(part.casefold() for part in query.split() if part)
-        if not terms:
-            matches: Iterable[UserSummary] = self._users
-        else:
-            matches = (
-                user
-                for user in self._users
-                if all(term in self._search_text[id(user)] for term in terms)
+        return self.search_result(query, limit=limit).users
+
+    def search_result(self, query: str, *, limit: int | None = None) -> UserSearchResult:
+        explicit_segments = _explicit_segments(query)
+        if explicit_segments is not None:
+            users = self._union_segments(explicit_segments)
+            multi = len(explicit_segments) > 1
+            result = UserSearchResult(
+                users,
+                multi,
+                len(explicit_segments) if multi else 0,
             )
-        result = tuple(matches)
-        return result[:limit] if limit is not None else result
+            return _apply_limit(result, limit)
+
+        stripped = query.strip()
+        if not stripped:
+            result = UserSearchResult(self._users, False, 0)
+            return _apply_limit(result, limit)
+
+        terms = tuple(part.casefold() for part in stripped.split() if part)
+        combined = self._combined_match(terms)
+        if combined:
+            return _apply_limit(UserSearchResult(combined, False, 0), limit)
+
+        if len(terms) >= 2:
+            segments = [part for part in stripped.split() if part.strip()]
+            users = self._union_segments(segments)
+            return _apply_limit(
+                UserSearchResult(users, True, len(segments)),
+                limit,
+            )
+
+        return _apply_limit(UserSearchResult((), False, 0), limit)
+
+    def _combined_match(self, terms: tuple[str, ...]) -> tuple[UserSummary, ...]:
+        if not terms:
+            return self._users
+        return tuple(
+            user
+            for user in self._users
+            if all(term in self._search_text[id(user)] for term in terms)
+        )
+
+    def _combined_segment(self, segment: str) -> tuple[UserSummary, ...]:
+        terms = tuple(part.casefold() for part in segment.split() if part)
+        return self._combined_match(terms)
+
+    def _union_segments(self, segments: Iterable[str]) -> tuple[UserSummary, ...]:
+        seen: set[str] = set()
+        ordered: list[UserSummary] = []
+        for segment in segments:
+            for user in self._combined_segment(segment):
+                key = _user_dedupe_key(user)
+                if key in seen:
+                    continue
+                seen.add(key)
+                ordered.append(user)
+        return tuple(ordered)
+
+
+def _explicit_segments(query: str) -> tuple[str, ...] | None:
+    if not _EXPLICIT_SEPARATOR.search(query):
+        return None
+    return tuple(part.strip() for part in _EXPLICIT_SEPARATOR.split(query) if part.strip())
+
+
+def _user_dedupe_key(user: UserSummary) -> str:
+    object_id = adapters.normalize_identifier(user.object_id)
+    if object_id:
+        return f"id:{object_id}"
+    upn = adapters.normalize_identifier(user.upn)
+    if upn:
+        return f"upn:{upn}"
+    return (
+        f"row:{user.provenance.family}:{user.provenance.source_row}:"
+        f"{user.display_name or ''}:{user.mail or ''}"
+    )
+
+
+def _apply_limit(result: UserSearchResult, limit: int | None) -> UserSearchResult:
+    if limit is None:
+        return result
+    return UserSearchResult(
+        result.users[:limit],
+        result.multi_search,
+        result.term_count,
+    )
 
 
 def _adapt_user(table: CurrentReportTable, row: object) -> UserSummary:

@@ -104,3 +104,137 @@ def test_activity_enrichment_uses_stable_id() -> None:
     repository = CurrentUserRepository(properties, (activity,))
 
     assert repository.users[0].last_activity == "2026-09-22T08:30:00"
+
+
+def _multi_user_table() -> CurrentReportTable:
+    return _table(
+        [
+            {
+                "Id": "USER-STEPHEN",
+                "DisplayName": "Stephen Wilson",
+                "UserPrincipalName": "stephen.wilson@example.com",
+            },
+            {
+                "Id": "USER-JANE",
+                "DisplayName": "Jane Dupont",
+                "UserPrincipalName": "jane.dupont@example.com",
+            },
+            {
+                "Id": "USER-JONATHAN",
+                "DisplayName": "Jonathan Duthil",
+                "UserPrincipalName": "jonathan.duthil@example.com",
+            },
+            {
+                "Id": "USER-SMITH",
+                "DisplayName": "Robert Smith",
+                "UserPrincipalName": "robert.smith@example.com",
+            },
+        ]
+    )
+
+
+def test_single_token_search() -> None:
+    repository = CurrentUserRepository(_multi_user_table())
+    assert len(repository.search("dupont")) == 1
+    assert repository.search("dupont")[0].object_id == "USER-JANE"
+
+
+def test_two_word_name_combined_match() -> None:
+    repository = CurrentUserRepository(_multi_user_table())
+    matches = repository.search("Jonathan Duthil")
+    assert len(matches) == 1
+    assert matches[0].object_id == "USER-JONATHAN"
+
+
+def test_multi_search_fallback_or_union() -> None:
+    repository = CurrentUserRepository(_multi_user_table())
+    matches = repository.search("duthil stephen")
+    ids = {user.object_id for user in matches}
+    assert ids == {"USER-STEPHEN", "USER-JONATHAN"}
+    outcome = repository.search_result("duthil stephen")
+    assert outcome.multi_search is True
+    assert outcome.term_count == 2
+
+
+def test_three_surname_union() -> None:
+    repository = CurrentUserRepository(_multi_user_table())
+    matches = repository.search("duthil stephen dupont")
+    ids = {user.object_id for user in matches}
+    assert ids == {"USER-JONATHAN", "USER-STEPHEN", "USER-JANE"}
+
+
+def test_comma_separated_terms() -> None:
+    repository = CurrentUserRepository(_multi_user_table())
+    matches = repository.search("duthil, stephen, dupont")
+    assert len(matches) == 3
+
+
+def test_semicolon_separated_terms() -> None:
+    repository = CurrentUserRepository(_multi_user_table())
+    assert len(repository.search("duthil; dupont")) == 2
+
+
+def test_tab_separated_terms() -> None:
+    repository = CurrentUserRepository(_multi_user_table())
+    assert len(repository.search("duthil\tdupont")) == 2
+
+
+def test_newline_separated_terms() -> None:
+    repository = CurrentUserRepository(_multi_user_table())
+    assert len(repository.search("duthil\ndupont")) == 2
+
+
+def test_explicit_multi_word_segments() -> None:
+    repository = CurrentUserRepository(
+        _table(
+            [
+                {
+                    "Id": "USER-JONATHAN",
+                    "DisplayName": "Jonathan Duthil",
+                    "UserPrincipalName": "jonathan@example.com",
+                },
+                {
+                    "Id": "USER-SMITH",
+                    "DisplayName": "Stephen Smith",
+                    "UserPrincipalName": "stephen.smith@example.com",
+                },
+            ]
+        )
+    )
+    matches = repository.search("Jonathan Duthil; Stephen Smith")
+    assert [user.object_id for user in matches] == ["USER-JONATHAN", "USER-SMITH"]
+
+
+def test_duplicate_user_appears_once_in_union() -> None:
+    repository = CurrentUserRepository(_multi_user_table())
+    matches = repository.search("stephen, stephen.wilson@example.com")
+    assert len(matches) == 1
+    assert matches[0].object_id == "USER-STEPHEN"
+
+
+def test_union_preserves_query_order() -> None:
+    repository = CurrentUserRepository(_multi_user_table())
+    matches = repository.search("dupont, duthil")
+    assert [user.object_id for user in matches] == ["USER-JANE", "USER-JONATHAN"]
+
+
+def test_empty_search_returns_all_users() -> None:
+    repository = CurrentUserRepository(_multi_user_table())
+    assert len(repository.search("")) == len(repository.users)
+    assert repository.search_result("").multi_search is False
+
+
+def test_department_combined_search_still_works() -> None:
+    repository = CurrentUserRepository(
+        _table(
+            [
+                {
+                    "Id": "USER-1",
+                    "DisplayName": "Alex Morgan",
+                    "UserPrincipalName": "Alex@Example.COM",
+                    "Department": "Operations",
+                },
+            ]
+        )
+    )
+    assert repository.search("alex operations")[0].object_id == "USER-1"

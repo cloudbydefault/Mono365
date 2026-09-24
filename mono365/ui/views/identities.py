@@ -140,16 +140,20 @@ class IdentitiesView(QWidget):
 
     def set_repository(self, repository: CurrentUserRepository) -> None:
         self._repository = repository
-        self.status.setText(
-            f"{len(repository.users)} users from current snapshot · "
-            "not authoritative live state"
-        )
         self._filter()
 
     def _filter(self, _text: str = "") -> None:
         if self._repository is None:
             return
-        self._visible_users = self._repository.search(self.search_input.text())
+        outcome = self._repository.search_result(self.search_input.text())
+        self._visible_users = outcome.users
+        if outcome.multi_search:
+            self.status.setText(
+                f"Multi-search · {outcome.term_count} terms · "
+                f"{len(outcome.users)} matching users"
+            )
+        else:
+            self.status.setText(f"{len(outcome.users)} matching users")
         self.table.setRowCount(len(self._visible_users))
         for row, user in enumerate(self._visible_users):
             values = (
