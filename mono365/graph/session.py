@@ -6,12 +6,15 @@ from collections.abc import Callable
 from datetime import datetime
 
 from mono365.graph.auth import AppFactory, GraphAuthSession
+from mono365.graph.auth_mode import GraphAuthMode
+from mono365.graph.auth_provider import GraphTokenProvider
 from mono365.graph.capabilities import (
     GraphCapability,
     OPTIONAL_VALIDATION_CAPABILITIES,
 )
 from mono365.graph.client import GraphClient, HttpSession
 from mono365.graph.devices import GraphDevices
+from mono365.graph.dev_auth import CredentialFactory, DevelopmentAuthSession
 from mono365.graph.errors import GraphAuthError, GraphTenantMismatchError
 from mono365.graph.models import (
     GraphConfiguration,
@@ -26,36 +29,41 @@ from mono365.graph.users import GraphUsers
 
 
 class GraphSessionService:
-    """Own one tenant-bound public-client session for the application process."""
+    """Own one Graph session for deployment MSAL or development Azure Identity."""
 
     def __init__(
         self,
         configuration: GraphConfiguration | None,
         *,
         app_factory: AppFactory | None = None,
+        development_credential_factory: CredentialFactory | None = None,
         http: HttpSession | None = None,
         clock: Callable[[], datetime] | None = None,
         resolution_store: LiveResolutionStore | None = None,
     ) -> None:
         self._configuration = configuration
         self._app_factory = app_factory
+        self._development_credential_factory = development_credential_factory
         self._http = http
         self._clock = clock or datetime.now
         self._generation = 0
-        self._auth: GraphAuthSession | None = None
+        self._auth: GraphTokenProvider | None = None
         self._client: GraphClient | None = None
         self._resolver: LiveTargetResolver | None = None
         self.resolutions = resolution_store or LiveResolutionStore()
-        self.connection = GraphConnection(
-            GraphConnectionState.DISCONNECTED
-            if configuration
-            else GraphConnectionState.NOT_CONFIGURED,
-            configured_tenant_id=configuration.tenant_id if configuration else None,
-        )
+        self.connection = self._disconnected_connection()
 
     @property
     def configuration(self) -> GraphConfiguration | None:
         return self._configuration
+
+    @property
+    def auth_mode(self) -> GraphAuthMode:
+        return (
+            GraphAuthMode.DEPLOYMENT
+            if self._configuration is not None
+            else GraphAuthMode.DEVELOPMENT
+        )
 
     @property
     def generation(self) -> int:
@@ -78,30 +86,20 @@ class GraphSessionService:
             return
         self.sign_out()
         self._configuration = configuration
-        self.connection = GraphConnection(
-            GraphConnectionState.DISCONNECTED
-            if configuration
-            else GraphConnectionState.NOT_CONFIGURED,
-            configured_tenant_id=configuration.tenant_id if configuration else None,
-        )
+        self.connection = self._disconnected_connection()
 
     def connect(self) -> GraphConnection:
-        configuration = self._configuration
-        if configuration is None:
-            self.connection = GraphConnection(GraphConnectionState.NOT_CONFIGURED)
-            return self.connection
+        mode = self.auth_mode
+        tenant_id = (
+            self._configuration.tenant_id if self._configuration is not None else None
+        )
         self.connection = GraphConnection(
             GraphConnectionState.CONNECTING,
-            configured_tenant_id=configuration.tenant_id,
+            configured_tenant_id=tenant_id,
+            auth_mode=mode,
         )
-        if self._auth is None:
-            self._auth = GraphAuthSession(
-                configuration,
-                app_factory=self._app_factory,
-                clock=self._clock,
-            )
-        if self._client is None:
-            self._client = GraphClient(self._auth, http=self._http)
+        self._auth = self._create_auth_session()
+        self._client = GraphClient(self._auth, http=self._http)
         try:
             self._auth.connect()
             operator_payload = self._client.get(
@@ -124,15 +122,17 @@ class GraphSessionService:
             self.resolutions.clear()
             self.connection = GraphConnection(
                 GraphConnectionState.WRONG_TENANT,
-                configured_tenant_id=configuration.tenant_id,
+                configured_tenant_id=tenant_id,
                 safe_message=str(error),
+                auth_mode=mode,
             )
             return self.connection
         except (GraphAuthError, RuntimeError, ValueError) as error:
             self.connection = GraphConnection(
                 GraphConnectionState.ERROR,
-                configured_tenant_id=configuration.tenant_id,
+                configured_tenant_id=tenant_id,
                 safe_message=str(error),
+                auth_mode=mode,
             )
             return self.connection
 
@@ -153,8 +153,9 @@ class GraphSessionService:
         )
         self.connection = GraphConnection(
             state,
-            configured_tenant_id=configuration.tenant_id,
+            configured_tenant_id=tenant_id,
             session=session,
+            auth_mode=mode,
         )
         return self.connection
 
@@ -167,15 +168,31 @@ class GraphSessionService:
         self._resolver = None
         self.resolutions.clear()
         self.resolutions.set_tenant(None)
-        self.connection = GraphConnection(
-            GraphConnectionState.DISCONNECTED
-            if self._configuration
-            else GraphConnectionState.NOT_CONFIGURED,
-            configured_tenant_id=(
-                self._configuration.tenant_id if self._configuration else None
-            ),
-        )
+        self.connection = self._disconnected_connection()
         return self.connection
+
+    def _create_auth_session(self) -> GraphTokenProvider:
+        if self._configuration is not None:
+            return GraphAuthSession(
+                self._configuration,
+                app_factory=self._app_factory,
+                clock=self._clock,
+            )
+        return DevelopmentAuthSession(
+            credential_factory=self._development_credential_factory,
+            clock=self._clock,
+        )
+
+    def _disconnected_connection(self) -> GraphConnection:
+        mode = self.auth_mode
+        tenant_id = (
+            self._configuration.tenant_id if self._configuration is not None else None
+        )
+        return GraphConnection(
+            GraphConnectionState.DISCONNECTED,
+            configured_tenant_id=tenant_id,
+            auth_mode=mode,
+        )
 
 
 def _operator(payload: dict[str, object]) -> OperatorIdentity:

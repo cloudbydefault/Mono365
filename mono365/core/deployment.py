@@ -101,6 +101,19 @@ def organization_label(deployment: DeploymentConfig | None) -> str:
     return "Configured"
 
 
+def tenant_header_label(
+    deployment: DeploymentConfig | None,
+    *,
+    session_tenant_id: str | None = None,
+    development: bool = False,
+) -> str:
+    if deployment is not None:
+        return organization_label(deployment)
+    if development and session_tenant_id:
+        return f"Development ({session_tenant_id})"
+    return "Not connected"
+
+
 def _canonical_uuid(value: str, label: str) -> str:
     try:
         return str(UUID(value.strip()))

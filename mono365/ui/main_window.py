@@ -23,8 +23,9 @@ from mono365.core.deployment import (
     DeploymentConfigStore,
     deployment_identity,
     graph_configuration_from,
-    organization_label,
+    tenant_header_label,
 )
+from mono365.graph.auth_mode import GraphAuthMode
 from mono365.core.paths import AppPaths, get_app_paths
 from mono365.core.settings import AppSettings, SettingsStore
 from mono365.current_data.service import CurrentDataService
@@ -390,21 +391,23 @@ class MainWindow(QMainWindow):
         self._settings_view.update_graph_connection(connection, self._deployment)
         self._home_view.update_graph_connection(connection, self._deployment)
         session = connection.session
-        tenant_label = organization_label(self._deployment)
+        development = connection.auth_mode is GraphAuthMode.DEVELOPMENT
+        tenant_label = tenant_header_label(
+            self._deployment,
+            session_tenant_id=session.tenant_id if session else None,
+            development=development,
+        )
         self._tenant_status.setText(f"Tenant: {tenant_label}")
-        if self._deployment is None:
-            graph_text = "Deployment not configured"
-        else:
-            labels = {
-                GraphConnectionState.NOT_CONFIGURED: "Disconnected",
-                GraphConnectionState.DISCONNECTED: "Disconnected",
-                GraphConnectionState.CONNECTING: "Connecting",
-                GraphConnectionState.CONNECTED: "Connected",
-                GraphConnectionState.PERMISSION_LIMITED: "Permission limited",
-                GraphConnectionState.WRONG_TENANT: "Wrong tenant",
-                GraphConnectionState.ERROR: "Error",
-            }
-            graph_text = labels[connection.state]
+        labels = {
+            GraphConnectionState.NOT_CONFIGURED: "Disconnected",
+            GraphConnectionState.DISCONNECTED: "Disconnected",
+            GraphConnectionState.CONNECTING: "Connecting",
+            GraphConnectionState.CONNECTED: "Connected",
+            GraphConnectionState.PERMISSION_LIMITED: "Permission limited",
+            GraphConnectionState.WRONG_TENANT: "Wrong tenant",
+            GraphConnectionState.ERROR: "Error",
+        }
+        graph_text = labels[connection.state]
         if session and session.operator:
             username = (
                 session.operator.user_principal_name

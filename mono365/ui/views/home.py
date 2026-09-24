@@ -14,7 +14,8 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from mono365.core.deployment import DeploymentConfig, organization_label
+from mono365.core.deployment import DeploymentConfig, tenant_header_label
+from mono365.graph.auth_mode import GraphAuthMode
 from mono365.graph.models import GraphConnection, GraphConnectionState
 from mono365.reports.models import (
     CurrentSnapshotCatalog,
@@ -102,16 +103,16 @@ class HomeView(QWidget):
         connection: GraphConnection,
         deployment: DeploymentConfig | None,
     ) -> None:
-        tenant_label = organization_label(deployment)
-        if deployment is None:
-            self.tenant_panel.set_content(
-                "Not configured",
-                "Deployment identity is not configured",
-            )
-            self.graph_panel.set_content(
-                "Deployment not configured",
-                "Sign in is unavailable until deployment setup completes",
-            )
+        development = connection.auth_mode is GraphAuthMode.DEVELOPMENT
+        session = connection.session
+        tenant_label = tenant_header_label(
+            deployment,
+            session_tenant_id=session.tenant_id if session else None,
+            development=development,
+        )
+        if deployment is None and session is None:
+            self.tenant_panel.set_content("Not connected", "Sign in with Microsoft")
+            self.graph_panel.set_content("Disconnected", "Development sign-in available")
             return
         labels = {
             GraphConnectionState.NOT_CONFIGURED: "Disconnected",
@@ -144,10 +145,12 @@ class HomeView(QWidget):
                 "Authenticated tenant was rejected",
             )
         else:
-            self.tenant_panel.set_content(
-                tenant_label,
-                "Tenant-bound deployment identity",
+            detail = (
+                "Development browser authentication"
+                if development
+                else "Tenant-bound deployment identity"
             )
+            self.tenant_panel.set_content(tenant_label, detail)
         self.graph_panel.set_content(graph_value, graph_detail)
 
     def set_refreshing(self, refreshing: bool) -> None:

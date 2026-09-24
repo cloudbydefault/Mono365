@@ -73,9 +73,7 @@ class ControllerService:
             self.sign_out()
             self.configuration = configuration
             self.connection = GraphConnection(
-                GraphConnectionState.DISCONNECTED
-                if configuration
-                else GraphConnectionState.NOT_CONFIGURED,
+                GraphConnectionState.DISCONNECTED,
                 configured_tenant_id=configuration.tenant_id if configuration else None,
             )
 
@@ -85,9 +83,7 @@ class ControllerService:
         self.resolutions.clear()
         self.resolutions.set_tenant(None)
         self.connection = GraphConnection(
-            GraphConnectionState.DISCONNECTED
-            if self.configuration
-            else GraphConnectionState.NOT_CONFIGURED,
+            GraphConnectionState.DISCONNECTED,
             configured_tenant_id=(
                 self.configuration.tenant_id if self.configuration else None
             ),

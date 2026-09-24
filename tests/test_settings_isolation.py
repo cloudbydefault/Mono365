@@ -116,15 +116,15 @@ def test_normal_graph_panel_has_no_tenant_or_client_line_edits(
     assert "application" not in placeholders
 
 
-def test_deployment_missing_disables_sign_in(
+def test_deployment_missing_enables_development_sign_in(
     qapp: QApplication,
     tmp_path: Path,
 ) -> None:
     paths = AppPaths(tmp_path / "app")
     paths.ensure_directories()
     window = MainWindow(paths, SettingsStore(paths.settings_file))
-    assert not window._settings_view.graph_connect_button.isEnabled()
-    assert "Deployment not configured" in window._settings_view.graph_status.text()
+    assert window._settings_view.graph_connect_button.isEnabled()
+    assert "Development sign-in" in window._settings_view.graph_status.text()
     window.close()
 
 

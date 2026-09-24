@@ -10,7 +10,7 @@ from typing import Any, Protocol
 
 import requests
 
-from mono365.graph.auth import GraphAuthSession
+from mono365.graph.auth_provider import GraphTokenProvider
 from mono365.graph.capabilities import GraphCapability
 from mono365.graph.errors import (
     GraphAuthenticationExpiredError,
@@ -35,7 +35,7 @@ class GraphClient:
 
     def __init__(
         self,
-        auth: GraphAuthSession,
+        auth: GraphTokenProvider,
         *,
         http: HttpSession | None = None,
         timeout: tuple[float, float] = (5.0, 30.0),
