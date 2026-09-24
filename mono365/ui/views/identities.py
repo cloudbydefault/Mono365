@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from PyQt6.QtCore import pyqtSignal
 from PyQt6.QtWidgets import (
     QAbstractItemView,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -13,6 +15,11 @@ from PyQt6.QtWidgets import (
     QTableWidgetItem,
     QVBoxLayout,
     QWidget,
+)
+
+from mono365.actions.definitions import (
+    ACTION_DISABLE_USERS,
+    ACTION_REVOKE_SESSIONS,
 )
 
 from mono365.current_data.models import UserSummary
@@ -27,6 +34,8 @@ from mono365.ui.targets import PasteUsersDialog, TargetBasketDialog
 
 
 class IdentitiesView(QWidget):
+    action_requested = pyqtSignal(str)
+
     def __init__(
         self,
         controller: CurrentDataController,
@@ -42,8 +51,33 @@ class IdentitiesView(QWidget):
         self._visible_users: tuple[UserSummary, ...] = ()
         self._resolutions: dict[tuple[object, str], LiveTargetResolution] = {}
 
-        heading = QLabel("Identities")
+        heading = QLabel("Identity")
         heading.setObjectName("PageTitle")
+        actions_label = QLabel("Operations")
+        actions_label.setObjectName("SectionTitle")
+        actions = QGridLayout()
+        actions.addWidget(self._action_button("Offboard users", enabled=False), 0, 0)
+        actions.addWidget(
+            self._action_button(
+                "Revoke user sessions",
+                action_id=ACTION_REVOKE_SESSIONS,
+            ),
+            0,
+            1,
+        )
+        actions.addWidget(
+            self._action_button(
+                "Disable users",
+                action_id=ACTION_DISABLE_USERS,
+            ),
+            0,
+            2,
+        )
+        actions.addWidget(self._action_button("Delete users", enabled=False), 1, 0)
+        actions.addWidget(self._action_button("Reset passwords", enabled=False), 1, 1)
+        actions.addWidget(self._action_button("Temporary Access Pass", enabled=False), 1, 2)
+        inventory = QLabel("Snapshot inventory (optional context)")
+        inventory.setObjectName("Muted")
         self.search_input = QLineEdit()
         self.search_input.setPlaceholderText("Search users by name, UPN, email, or ID…")
         self.selected_button = QPushButton("Selected: 0")
@@ -83,6 +117,9 @@ class IdentitiesView(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(32, 30, 32, 30)
         layout.addWidget(heading)
+        layout.addWidget(actions_label)
+        layout.addLayout(actions)
+        layout.addWidget(inventory)
         layout.addLayout(toolbar)
         layout.addWidget(self.status)
         layout.addWidget(splitter, 1)
@@ -215,6 +252,24 @@ class IdentitiesView(QWidget):
     def _loading_failed(self, operation: str, message: str) -> None:
         if operation == "users":
             self.status.setText(f"Identity data unavailable: {message}")
+
+    def _action_button(
+        self,
+        label: str,
+        *,
+        action_id: str | None = None,
+        enabled: bool = True,
+    ) -> QPushButton:
+        button = QPushButton(label)
+        if action_id is None:
+            button.setEnabled(False)
+            button.setToolTip("Coming in a later release")
+        else:
+            button.setEnabled(enabled)
+            button.clicked.connect(
+                lambda _checked=False, action=action_id: self.action_requested.emit(action)
+            )
+        return button
 
 
 def _enabled_text(value: bool | None) -> str:

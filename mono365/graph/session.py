@@ -11,11 +11,17 @@ from mono365.graph.auth_mode import GraphAuthMode
 from mono365.graph.auth_provider import GraphTokenProvider
 from mono365.graph.capabilities import (
     GraphCapability,
+    OPTIONAL_ACTION_CAPABILITIES,
     OPTIONAL_VALIDATION_CAPABILITIES,
 )
 from mono365.graph.client import GraphClient, HttpSession
+from mono365.graph.mutation import GraphMutationClient
 from mono365.graph.devices import GraphDevices
-from mono365.graph.errors import GraphAuthError, GraphTenantMismatchError
+from mono365.graph.errors import (
+    GraphAuthError,
+    GraphNotConnectedError,
+    GraphTenantMismatchError,
+)
 from mono365.graph.models import (
     GraphConfiguration,
     GraphConnection,
@@ -90,6 +96,16 @@ class GraphSessionService:
     @property
     def resolver(self) -> LiveTargetResolver | None:
         return self._resolver
+
+    def graph_users(self) -> GraphUsers:
+        if self._client is None:
+            raise GraphNotConnectedError("Not connected to Microsoft Graph.")
+        return GraphUsers(self._client)
+
+    def mutation_client(self) -> GraphMutationClient:
+        if self._auth is None:
+            raise GraphNotConnectedError("Not connected to Microsoft Graph.")
+        return GraphMutationClient(self._auth, http=self._http)
 
     def invalidate(self) -> int:
         self._generation += 1
@@ -183,6 +199,7 @@ class GraphSessionService:
             operator = _operator(operator_payload)
             self._auth.set_operator(operator)
             self._auth.probe_capabilities(OPTIONAL_VALIDATION_CAPABILITIES)
+            self._auth.probe_capabilities(OPTIONAL_ACTION_CAPABILITIES)
             session = self._auth.public_session
             if session is None:
                 raise GraphAuthError("Not connected to Microsoft Graph.")

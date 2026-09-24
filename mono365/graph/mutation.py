@@ -1,0 +1,201 @@
+"""Explicit Microsoft Graph mutation boundary (POST/PATCH only)."""
+
+from __future__ import annotations
+
+import logging
+import re
+import time
+from collections.abc import Callable, Mapping
+from typing import Any, Protocol
+
+import requests
+
+from mono365.graph.auth_provider import GraphTokenProvider
+from mono365.graph.capabilities import GraphCapability
+from mono365.graph.client import GRAPH_BASE_URL, _error_details, _safe_log_path
+from mono365.graph.errors import (
+    GraphAuthenticationExpiredError,
+    GraphErrorDetails,
+    GraphNetworkError,
+    GraphPermissionError,
+    GraphRequestError,
+)
+
+
+class HttpMutationSession(Protocol):
+    def post(self, url: str, **kwargs: Any) -> Any: ...
+    def patch(self, url: str, **kwargs: Any) -> Any: ...
+
+
+class GraphMutationClient:
+    """Bounded mutation client; no GET and no blind mutation retries."""
+
+    def __init__(
+        self,
+        auth: GraphTokenProvider,
+        *,
+        http: HttpMutationSession | None = None,
+        timeout: tuple[float, float] = (5.0, 30.0),
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
+        self._auth = auth
+        self._http = http or requests.Session()
+        self._timeout = timeout
+        self._sleep = sleep
+        self._logger = logging.getLogger(__name__)
+
+    def post(
+        self,
+        path: str,
+        *,
+        capability: GraphCapability,
+        json_body: Mapping[str, object] | None = None,
+    ) -> GraphMutationResult:
+        return self._request(
+            "POST",
+            path,
+            capability=capability,
+            json_body=json_body,
+        )
+
+    def patch(
+        self,
+        path: str,
+        *,
+        capability: GraphCapability,
+        json_body: Mapping[str, object],
+    ) -> GraphMutationResult:
+        return self._request(
+            "PATCH",
+            path,
+            capability=capability,
+            json_body=json_body,
+        )
+
+    def _request(
+        self,
+        method: str,
+        path: str,
+        *,
+        capability: GraphCapability,
+        json_body: Mapping[str, object] | None,
+    ) -> GraphMutationResult:
+        safe_path = "/" + path.lstrip("/")
+        token = self._auth.acquire_access_token(frozenset({capability}))
+        refreshed = False
+        started = time.monotonic()
+        try:
+            response = self._send(method, safe_path, token, json_body)
+        except requests.RequestException as error:
+            raise GraphNetworkError(
+                GraphErrorDetails(
+                    status=None,
+                    code="network_error",
+                    message=(
+                        "Microsoft Graph mutation could not be completed: "
+                        f"{type(error).__name__}"
+                    ),
+                )
+            ) from error
+
+        duration_ms = int((time.monotonic() - started) * 1000)
+        self._logger.info(
+            "Graph %s %s status=%s duration_ms=%s request_id=%s",
+            method,
+            _safe_log_path(safe_path),
+            response.status_code,
+            duration_ms,
+            response.headers.get("request-id"),
+        )
+
+        if response.status_code == 401 and not refreshed:
+            token = self._auth.acquire_access_token(
+                frozenset({capability}),
+                force_refresh=True,
+            )
+            refreshed = True
+            started = time.monotonic()
+            try:
+                response = self._send(method, safe_path, token, json_body)
+            except requests.RequestException as error:
+                raise GraphNetworkError(
+                    GraphErrorDetails(
+                        status=None,
+                        code="network_error",
+                        message=(
+                            "Microsoft Graph mutation could not be completed: "
+                            f"{type(error).__name__}"
+                        ),
+                    )
+                ) from error
+            duration_ms = int((time.monotonic() - started) * 1000)
+            self._logger.info(
+                "Graph %s %s status=%s duration_ms=%s request_id=%s",
+                method,
+                _safe_log_path(safe_path),
+                response.status_code,
+                duration_ms,
+                response.headers.get("request-id"),
+            )
+
+        if 200 <= response.status_code < 300:
+            payload: dict[str, Any] | None = None
+            if response.content:
+                try:
+                    parsed = response.json()
+                    if isinstance(parsed, dict):
+                        payload = parsed
+                except ValueError:
+                    payload = None
+            return GraphMutationResult(
+                success=True,
+                status=response.status_code,
+                request_id=response.headers.get("request-id"),
+                payload=payload,
+            )
+
+        details = _error_details(response, 0, None, token)
+        if response.status_code == 403:
+            raise GraphPermissionError(details)
+        if response.status_code == 401:
+            raise GraphAuthenticationExpiredError(details)
+        raise GraphRequestError(details)
+
+    def _send(
+        self,
+        method: str,
+        path: str,
+        token: str,
+        json_body: Mapping[str, object] | None,
+    ) -> Any:
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/json",
+        }
+        url = f"{GRAPH_BASE_URL}{path}"
+        kwargs: dict[str, Any] = {
+            "headers": headers,
+            "timeout": self._timeout,
+        }
+        if json_body is not None:
+            kwargs["json"] = dict(json_body)
+        if method == "POST":
+            return self._http.post(url, **kwargs)
+        return self._http.patch(url, **kwargs)
+
+
+class GraphMutationResult:
+    __slots__ = ("success", "status", "request_id", "payload")
+
+    def __init__(
+        self,
+        *,
+        success: bool,
+        status: int,
+        request_id: str | None,
+        payload: dict[str, Any] | None,
+    ) -> None:
+        self.success = success
+        self.status = status
+        self.request_id = request_id
+        self.payload = payload

@@ -11,6 +11,8 @@ class GraphCapability(str, Enum):
     ENTRA_DEVICES_READ = "entra_devices_read"
     INTUNE_MANAGED_DEVICES_READ = "intune_managed_devices_read"
     AUTOPILOT_DEVICES_READ = "autopilot_devices_read"
+    USER_REVOKE_SESSIONS = "user_revoke_sessions"
+    USER_ENABLE_DISABLE_ACCOUNT = "user_enable_disable_account"
 
 
 _SCOPES: dict[GraphCapability, str] = {
@@ -23,6 +25,8 @@ _SCOPES: dict[GraphCapability, str] = {
     GraphCapability.AUTOPILOT_DEVICES_READ: (
         "DeviceManagementServiceConfig.Read.All"
     ),
+    GraphCapability.USER_REVOKE_SESSIONS: "User.RevokeSessions.All",
+    GraphCapability.USER_ENABLE_DISABLE_ACCOUNT: "User.EnableDisableAccount.All",
 }
 
 
@@ -37,6 +41,12 @@ OPTIONAL_VALIDATION_CAPABILITIES = frozenset(
 )
 READ_ONLY_VALIDATION_CAPABILITIES = (
     BASELINE_CAPABILITIES | OPTIONAL_VALIDATION_CAPABILITIES
+)
+OPTIONAL_ACTION_CAPABILITIES = frozenset(
+    {
+        GraphCapability.USER_REVOKE_SESSIONS,
+        GraphCapability.USER_ENABLE_DISABLE_ACCOUNT,
+    }
 )
 
 

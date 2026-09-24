@@ -252,6 +252,11 @@ class SettingsView(QWidget):
                 f"Intune {'✓' if 'intune_managed_devices_read' in granted else '✕'} · "
                 f"Autopilot {'✓' if 'autopilot_devices_read' in granted else '✕'}"
             )
+            rows.append(
+                "Action permissions: "
+                f"Revoke sessions {'✓' if 'user_revoke_sessions' in granted else '✕'} · "
+                f"Disable users {'✓' if 'user_enable_disable_account' in granted else '✕'}"
+            )
         self.graph_status.setText("\n".join(rows))
         if powershell_test:
             self.graph_auth_note.setText(_POWERSHELL_TEST_AUTH_NOTE)

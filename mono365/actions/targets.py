@@ -1,0 +1,37 @@
+"""Source-neutral action targets independent of snapshot provenance."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from enum import Enum
+
+from mono365.graph.models import LiveUser
+from mono365.targets.models import TargetIdentity
+
+
+class ActionTargetOrigin(str, Enum):
+    SNAPSHOT = "snapshot"
+    MANUAL_LIVE = "manual_live"
+
+
+@dataclass(frozen=True, slots=True)
+class ActionTarget:
+    """Resolved or unresolved user target for an operational action."""
+
+    target_type: str
+    object_id: str | None
+    display_name: str | None
+    user_principal_name: str | None
+    origin: ActionTargetOrigin
+    snapshot_target: TargetIdentity | None = None
+    live_user: LiveUser | None = None
+    input_token: str | None = None
+    resolution_error: str | None = None
+
+    @property
+    def is_resolved(self) -> bool:
+        return (
+            self.live_user is not None
+            and self.object_id is not None
+            and self.resolution_error is None
+        )

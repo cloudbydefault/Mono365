@@ -24,6 +24,22 @@ class GraphUsers:
         )
         return _live_user(payload)
 
+    def find_by_upn(self, upn: str) -> tuple[LiveUser, ...]:
+        escaped = upn.replace("'", "''")
+        payload = self._client.get(
+            "/users",
+            capability=GraphCapability.USERS_READ,
+            params={
+                "$filter": f"userPrincipalName eq '{escaped}'",
+                "$select": _SELECT,
+                "$top": "2",
+            },
+        )
+        values = payload.get("value")
+        if not isinstance(values, list):
+            return ()
+        return tuple(_live_user(item) for item in values if isinstance(item, dict))
+
     def find_by_mail(self, mail: str) -> tuple[LiveUser, ...]:
         escaped = mail.replace("'", "''")
         payload = self._client.get(

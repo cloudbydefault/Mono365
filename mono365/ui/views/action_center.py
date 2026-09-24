@@ -1,10 +1,110 @@
+"""Action staging, preview, and execution."""
+
+from __future__ import annotations
+
+from PyQt6.QtWidgets import (
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+from mono365.actions.plan import ActionPlan, ActionPreflight, ActionStatus
 from mono365.ui.widgets import EmptyStateView
 
 
-class ActionCenterView(EmptyStateView):
+class ActionCenterView(QWidget):
     def __init__(self) -> None:
-        super().__init__(
+        super().__init__()
+        self._empty = EmptyStateView(
             "Action Center",
-            "Future previews and explicitly approved operations will be staged "
-            "here. No actions are available in this development build.",
+            "Select an action from Home or Identity to stage targets, review a preview, "
+            "and execute with explicit confirmation.",
         )
+        self._panel = QWidget()
+        panel_layout = QVBoxLayout(self._panel)
+        panel_layout.setContentsMargins(32, 30, 32, 30)
+        self._summary = QLabel("No action staged")
+        self._summary.setObjectName("PageTitle")
+        self._meta = QLabel()
+        self._meta.setObjectName("Muted")
+        self._meta.setWordWrap(True)
+        self._note = QLabel()
+        self._note.setWordWrap(True)
+        self._table = QTableWidget(0, 6)
+        self._table.setHorizontalHeaderLabels(
+            ("User", "UPN", "Live", "Current", "Planned", "Eligibility")
+        )
+        self._table.horizontalHeader().setStretchLastSection(True)
+        self._execute = QPushButton("Execute action")
+        self._execute.setEnabled(False)
+        self._execute.clicked.connect(self._execute_clicked)
+        self._execute_handler = None
+        panel_layout.addWidget(self._summary)
+        panel_layout.addWidget(self._meta)
+        panel_layout.addWidget(self._note)
+        panel_layout.addWidget(self._table, 1)
+        panel_layout.addWidget(self._execute)
+        self._layout = QVBoxLayout(self)
+        self._layout.setContentsMargins(0, 0, 0, 0)
+        self._layout.addWidget(self._empty)
+        self._layout.addWidget(self._panel)
+        self._panel.hide()
+
+    def set_execute_handler(self, handler) -> None:
+        self._execute_handler = handler
+
+    def _execute_clicked(self) -> None:
+        if self._execute_handler is not None:
+            self._execute_handler()
+
+    def show_plan(
+        self,
+        plan: ActionPlan | None,
+        preflight: ActionPreflight | None,
+    ) -> None:
+        if plan is None:
+            self._panel.hide()
+            self._empty.show()
+            return
+        self._empty.hide()
+        self._panel.show()
+        operator = plan.operator.user_principal_name or plan.operator.display_name or plan.operator.object_id
+        self._summary.setText(f"Action: {plan.action_label}")
+        self._meta.setText(
+            f"Tenant: {plan.tenant_id}\n"
+            f"Operator: {operator}\n"
+            f"Targets: {len(plan.targets)} · Operation ID: {plan.operation_id}"
+        )
+        if plan.action_id == "identity.revoke_sessions":
+            self._note.setText(
+                "Microsoft Graph session revocation may take several minutes to take effect."
+            )
+        else:
+            self._note.setText("")
+        if preflight and preflight.blocked_reason:
+            self._meta.setText(self._meta.text() + f"\nBlocked: {preflight.blocked_reason}")
+        self._table.setRowCount(len(plan.targets))
+        for row, item in enumerate(plan.targets):
+            target = item.target
+            name = target.display_name or target.input_token or "—"
+            upn = target.user_principal_name or "—"
+            values = (
+                name,
+                upn,
+                item.live_state,
+                item.current_state,
+                item.planned_change,
+                item.eligibility.value,
+            )
+            for column, value in enumerate(values):
+                self._table.setItem(row, column, QTableWidgetItem(value))
+        self._execute.setEnabled(plan.ready_to_confirm and not plan.execution_started)
+        if plan.status in {ActionStatus.SUCCEEDED, ActionStatus.PARTIAL, ActionStatus.FAILED}:
+            self._execute.setEnabled(False)
+            self._execute.setText("Completed")
+        else:
+            self._execute.setText("Execute action")
