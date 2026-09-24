@@ -16,9 +16,11 @@ from PyQt6.QtWidgets import (
 )
 
 from mono365.current_data.users import CurrentUserRepository
+from mono365.graph.models import LiveTargetResolution, ResolutionStatus
 from mono365.targets.models import TargetIdentity
 from mono365.targets.paste import PasteResolution, resolve_pasted_users
 from mono365.targets.selection import TargetSelectionStore
+from mono365.ui.graph_state import GraphStateController
 
 
 class TargetBasketDialog(QDialog):
@@ -28,9 +30,12 @@ class TargetBasketDialog(QDialog):
         self,
         store: TargetSelectionStore,
         parent: QWidget | None = None,
+        graph: GraphStateController | None = None,
     ) -> None:
         super().__init__(parent)
         self._store = store
+        self._graph = graph
+        self._resolutions: dict[tuple[object, str], LiveTargetResolution] = {}
         self._targets: tuple[TargetIdentity, ...] = ()
         self.setWindowTitle("Targets")
         self.resize(660, 420)
@@ -41,12 +46,15 @@ class TargetBasketDialog(QDialog):
         self.summary.setObjectName("Muted")
         self.list_widget = QListWidget()
         self.remove_button = QPushButton("Remove")
+        self.validate_button = QPushButton("Validate live")
+        self.validate_button.setEnabled(graph is not None)
         clear_button = QPushButton("Clear All")
         close_button = QPushButton("Close")
 
         actions = QHBoxLayout()
         actions.addWidget(self.remove_button)
         actions.addWidget(clear_button)
+        actions.addWidget(self.validate_button)
         actions.addStretch()
         actions.addWidget(close_button)
 
@@ -57,9 +65,19 @@ class TargetBasketDialog(QDialog):
         layout.addLayout(actions)
 
         self.remove_button.clicked.connect(self._remove_current)
+        self.validate_button.clicked.connect(self._validate_live)
         clear_button.clicked.connect(store.clear)
         close_button.clicked.connect(self.accept)
-        store.subscribe(self._selection_changed)
+        self._unsubscribe_targets = store.subscribe(self._selection_changed)
+        self._unsubscribe_resolutions = None
+        if graph is not None:
+            self._unsubscribe_resolutions = (
+                graph.service.resolutions.subscribe(self._resolution_changed)
+            )
+            graph.operation_started.connect(self._operation_started)
+            graph.operation_failed.connect(self._operation_failed)
+            graph.validation_completed.connect(self._validation_completed)
+        self.finished.connect(self._cleanup)
 
     def _selection_changed(self, targets: tuple[TargetIdentity, ...]) -> None:
         self._targets = targets
@@ -69,10 +87,16 @@ class TargetBasketDialog(QDialog):
         )
         self.list_widget.clear()
         for target in targets:
+            resolution = self._resolutions.get(target.selection_key)
+            validation = (
+                _resolution_text(resolution)
+                if resolution is not None
+                else "Not validated"
+            )
             item = QListWidgetItem(
                 f"{target.display_label}\n"
                 f"{target.target_type.value.title()} · {target.primary_identifier} · "
-                f"{target.source_family}"
+                f"{target.source_family}\n{validation}"
             )
             item.setData(Qt.ItemDataRole.UserRole, target)
             self.list_widget.addItem(item)
@@ -83,6 +107,70 @@ class TargetBasketDialog(QDialog):
             target = item.data(Qt.ItemDataRole.UserRole)
             if isinstance(target, TargetIdentity):
                 self._store.remove(target)
+
+    def _validate_live(self, _checked: bool = False) -> None:
+        if self._graph is not None and self._targets:
+            self._graph.validate_targets(self._targets)
+
+    def _resolution_changed(
+        self,
+        resolutions: tuple[LiveTargetResolution, ...],
+    ) -> None:
+        self._resolutions = {
+            resolution.target.selection_key: resolution
+            for resolution in resolutions
+        }
+        self._selection_changed(self._targets)
+
+    def _operation_started(self, operation: str) -> None:
+        if operation == "validate":
+            self.validate_button.setEnabled(False)
+            self.validate_button.setText("Validating…")
+
+    def _operation_failed(self, operation: str, message: str) -> None:
+        if operation == "validate":
+            self.validate_button.setEnabled(True)
+            self.validate_button.setText("Validate live")
+            self.summary.setText(message)
+
+    def _validation_completed(self, _results: object) -> None:
+        self.validate_button.setEnabled(True)
+        self.validate_button.setText("Validate live")
+
+    def _cleanup(self, _result: int) -> None:
+        self._unsubscribe_targets()
+        if self._unsubscribe_resolutions is not None:
+            self._unsubscribe_resolutions()
+        if self._graph is not None:
+            for signal, slot in (
+                (self._graph.operation_started, self._operation_started),
+                (self._graph.operation_failed, self._operation_failed),
+                (self._graph.validation_completed, self._validation_completed),
+            ):
+                try:
+                    signal.disconnect(slot)
+                except TypeError:
+                    pass
+
+
+def _resolution_text(resolution: LiveTargetResolution) -> str:
+    labels = {
+        ResolutionStatus.VERIFIED: "✓ Verified",
+        ResolutionStatus.VERIFIED_CHANGED: "⚠ Snapshot changed",
+        ResolutionStatus.PARTIALLY_VERIFIED: "⚠ Partially verified",
+        ResolutionStatus.NOT_FOUND: "✕ Not found",
+        ResolutionStatus.AMBIGUOUS: "✕ Ambiguous",
+        ResolutionStatus.CONFLICT: "✕ Identity conflict",
+        ResolutionStatus.INSUFFICIENT_IDENTITY: "⚠ Insufficient identity",
+        ResolutionStatus.PERMISSION_MISSING: "⚠ Permission missing",
+        ResolutionStatus.NOT_CONNECTED: "Not connected",
+        ResolutionStatus.ERROR: "✕ Validation error",
+        ResolutionStatus.UNRESOLVED: "Not validated",
+    }
+    return (
+        f"{labels[resolution.status]} · "
+        f"Validated {resolution.resolved_at:%H:%M}"
+    )
 
 
 class PasteUsersDialog(QDialog):

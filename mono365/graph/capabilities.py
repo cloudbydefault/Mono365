@@ -1,0 +1,55 @@
+"""Typed delegated permissions used by read-only Graph features."""
+
+from __future__ import annotations
+
+from enum import Enum
+
+
+class GraphCapability(str, Enum):
+    SIGN_IN = "sign_in"
+    USERS_READ = "users_read"
+    ENTRA_DEVICES_READ = "entra_devices_read"
+    INTUNE_MANAGED_DEVICES_READ = "intune_managed_devices_read"
+    AUTOPILOT_DEVICES_READ = "autopilot_devices_read"
+
+
+_SCOPES: dict[GraphCapability, str] = {
+    GraphCapability.SIGN_IN: "User.Read",
+    GraphCapability.USERS_READ: "User.Read.All",
+    GraphCapability.ENTRA_DEVICES_READ: "Device.Read.All",
+    GraphCapability.INTUNE_MANAGED_DEVICES_READ: (
+        "DeviceManagementManagedDevices.Read.All"
+    ),
+    GraphCapability.AUTOPILOT_DEVICES_READ: (
+        "DeviceManagementServiceConfig.Read.All"
+    ),
+}
+
+
+READ_ONLY_VALIDATION_CAPABILITIES = frozenset(GraphCapability)
+
+
+def scope_for(capability: GraphCapability) -> str:
+    return _SCOPES[capability]
+
+
+def scopes_for(capabilities: set[GraphCapability] | frozenset[GraphCapability]) -> tuple[str, ...]:
+    return tuple(
+        _SCOPES[capability]
+        for capability in GraphCapability
+        if capability in capabilities
+    )
+
+
+def capabilities_for_scopes(scopes: object) -> frozenset[GraphCapability]:
+    if isinstance(scopes, str):
+        granted = {scope.casefold() for scope in scopes.split()}
+    elif isinstance(scopes, (list, tuple, set, frozenset)):
+        granted = {str(scope).casefold() for scope in scopes}
+    else:
+        granted = set()
+    return frozenset(
+        capability
+        for capability, scope in _SCOPES.items()
+        if scope.casefold() in granted
+    )

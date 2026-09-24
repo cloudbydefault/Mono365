@@ -53,7 +53,10 @@ Status definitions:
 - Bulk UPN targeting diagnostics — **IMPLEMENTED** for current snapshots
 - Session target basket — **IMPLEMENTED**
 - Snapshot provenance — **IMPLEMENTED**
-- Future live target resolution and validation — **PLANNED**
+- Tenant-bound read-only Graph connection — **IMPLEMENTED**
+- Live user/device target resolution and validation — **IMPLEMENTED**
+- Multi-service device evidence and conflict blocking — **IMPLEMENTED**
+- Validation eligibility for future actions — **FOUNDATION**
 
 ## Product boundaries
 
@@ -63,3 +66,7 @@ Status definitions:
   duplicate the dedicated hygiene and governance engine.
 - Tenant-changing Graph and Exchange actions — **PLANNED** behind explicit
   resolution, validation, preview, execution, verification, and audit stages.
+
+Mono365 now validates snapshot targets against live Microsoft 365 before future
+actions. This does not make any Coco mutation implemented: v0.4 ends at
+read-only validation and preserves every action as FOUNDATION or PLANNED.

@@ -60,3 +60,19 @@ def test_unknown_settings_are_ignored(tmp_path: Path) -> None:
     path.write_text('{"future_option": true}', encoding="utf-8")
 
     assert SettingsStore(path).load() == AppSettings()
+
+
+def test_graph_configuration_round_trip_without_tokens(tmp_path: Path) -> None:
+    store = SettingsStore(tmp_path / "settings.json")
+    settings = AppSettings(
+        graph_tenant_id="11111111-1111-4111-8111-111111111111",
+        graph_client_id="22222222-2222-4222-8222-222222222222",
+    )
+
+    store.save(settings)
+    raw = store.path.read_text(encoding="utf-8")
+
+    assert store.load() == settings
+    assert "access_token" not in raw
+    assert "refresh_token" not in raw
+    assert "client_secret" not in raw
