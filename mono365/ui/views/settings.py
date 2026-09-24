@@ -18,6 +18,7 @@ from PyQt6.QtWidgets import (
 from mono365.core.deployment import DeploymentConfig, organization_label
 from mono365.core.paths import AppPaths
 from mono365.core.settings import AppSettings, ReportSourceMode
+from mono365.graph.auth_mode import GraphAuthMode
 from mono365.graph.models import GraphConnection, GraphConnectionState
 
 
@@ -94,7 +95,7 @@ class SettingsView(QWidget):
         graph_title = QLabel("MICROSOFT 365")
         graph_title.setObjectName("PanelTitle")
         graph_layout.addWidget(graph_title)
-        self.graph_status = QLabel("Deployment not configured")
+        self.graph_status = QLabel("Development sign-in available")
         self.graph_status.setObjectName("Muted")
         self.graph_status.setWordWrap(True)
         graph_layout.addWidget(self.graph_status)
@@ -157,8 +158,22 @@ class SettingsView(QWidget):
         self.test_button.setText("Testing…" if testing else "Test / Refresh")
 
     def set_graph_connecting(self, connecting: bool) -> None:
-        deployment_ready = self._deployment is not None
-        self.graph_connect_button.setEnabled(deployment_ready and not connecting)
+        connection = getattr(self, "_connection", None)
+        state = (
+            connection.state
+            if connection is not None
+            else GraphConnectionState.DISCONNECTED
+        )
+        sign_in_allowed = (
+            not connecting
+            and state
+            in {
+                GraphConnectionState.DISCONNECTED,
+                GraphConnectionState.ERROR,
+                GraphConnectionState.WRONG_TENANT,
+            }
+        )
+        self.graph_connect_button.setEnabled(sign_in_allowed)
         self.graph_connect_button.setText(
             "Signing in…" if connecting else "Sign in with Microsoft"
         )
@@ -176,18 +191,21 @@ class SettingsView(QWidget):
     def _refresh_graph_panel_text(self) -> None:
         deployment = self._deployment
         connection = getattr(self, "_connection", None)
-        org = organization_label(deployment)
-        if deployment is None:
-            self.graph_connect_button.setEnabled(False)
-            self.graph_sign_out_button.setEnabled(False)
-            self.graph_status.setText(
-                "Organization\n—\n\nConnection\nDeployment not configured\n\n"
-                "Mono365 deployment identity is not configured."
-            )
-            return
-
-        state = connection.state if connection is not None else GraphConnectionState.DISCONNECTED
-        connection_label = _connection_label(state, deployment is not None)
+        state = (
+            connection.state
+            if connection is not None
+            else GraphConnectionState.DISCONNECTED
+        )
+        development = (
+            connection is not None
+            and connection.auth_mode is GraphAuthMode.DEVELOPMENT
+        ) or deployment is None
+        org = (
+            organization_label(deployment)
+            if deployment is not None
+            else "Development sign-in"
+        )
+        connection_label = _connection_label(state, not development)
         signed_in = "—"
         session = connection.session if connection is not None else None
         if session is not None and session.operator is not None:
@@ -196,10 +214,9 @@ class SettingsView(QWidget):
                 or session.operator.display_name
                 or "Unknown"
             )
-        lines = [
-            f"Organization\n{org}",
-            f"\nConnection\n{connection_label}",
-        ]
+        lines = [f"Mode\n{org}", f"\nConnection\n{connection_label}"]
+        if session is not None:
+            lines.append(f"\nTenant\n{session.tenant_id}")
         if signed_in != "—":
             lines.append(f"\nSigned in\n{signed_in}")
         if session is not None:
@@ -210,6 +227,10 @@ class SettingsView(QWidget):
                 f"Entra devices {'✓' if 'entra_devices_read' in granted else '✕'} · "
                 f"Intune {'✓' if 'intune_managed_devices_read' in granted else '✕'} · "
                 f"Autopilot {'✓' if 'autopilot_devices_read' in granted else '✕'}"
+            )
+        if development:
+            lines.append(
+                f"\n{_DEVELOPMENT_AUTH_NOTE}"
             )
         if connection is not None and connection.safe_message:
             lines.append(f"\n{connection.safe_message}")
@@ -295,9 +316,13 @@ class SettingsView(QWidget):
             self.feedback.setText("Report source saved. Refreshing catalog…")
 
 
+_DEVELOPMENT_AUTH_NOTE = (
+    "Development authentication is for testing only. Configure a Mono365 App "
+    "Registration before production use."
+)
+
+
 def _connection_label(state: GraphConnectionState, deployment_configured: bool) -> str:
-    if state is GraphConnectionState.NOT_CONFIGURED and not deployment_configured:
-        return "Deployment not configured"
     labels = {
         GraphConnectionState.NOT_CONFIGURED: "Disconnected",
         GraphConnectionState.DISCONNECTED: "Disconnected",

@@ -1,10 +1,30 @@
 # Microsoft Entra app registration for Mono365
 
-Mono365 v0.4 uses a tenant-bound MSAL public-client application and direct
-Microsoft Graph REST requests. It does not use a client secret, certificate,
-application permissions, username/password flow, or an embedded browser.
+Mono365 v0.4 uses direct Microsoft Graph REST requests (no Graph SDK, no
+PowerShell). It does not use a client secret, certificate, application
+permissions, username/password flow, or an embedded browser.
 
-## Register the application
+## Development testing without registration
+
+For local experimentation only, you can sign in **without** creating
+`deployment.json`:
+
+1. Open Mono365 **Settings**.
+2. Choose **Sign in with Microsoft** (development sign-in mode).
+3. Complete authentication in the system browser with a work or school account.
+
+Mono365 uses Azure Identity's built-in development application
+(`InteractiveBrowserCredential` without an explicit client ID). Baseline
+connection requires only `User.Read`. Optional read capabilities may be
+permission-limited compared with a fully configured Mono365 app registration.
+Development-authenticated sessions are marked as non-production and must not be
+used for tenant mutations.
+
+This path is temporary and intended for testing only. Before production use,
+register Mono365's own application and save deployment configuration as
+described below.
+
+## Register the application (production / deployment)
 
 1. In the Microsoft Entra admin center, open **Identity → Applications → App
    registrations**.

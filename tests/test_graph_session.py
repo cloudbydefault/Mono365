@@ -150,8 +150,11 @@ def test_wrong_tenant_state_is_not_connected() -> None:
 
 
 def test_missing_configuration_and_signout() -> None:
+    from mono365.graph.auth_mode import GraphAuthMode
+
     service = GraphSessionService(None)
-    assert service.connect().state is GraphConnectionState.NOT_CONFIGURED
+    assert service.auth_mode is GraphAuthMode.DEVELOPMENT
+    assert service.connection.state is GraphConnectionState.DISCONNECTED
 
     service.configure(GraphConfiguration(TENANT, CLIENT))
     assert service.connection.state is GraphConnectionState.DISCONNECTED

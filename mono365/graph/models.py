@@ -8,6 +8,7 @@ from enum import Enum
 from typing import Any, Mapping
 from uuid import UUID
 
+from mono365.graph.auth_mode import AuthProvider, GraphAuthMode, allows_production_actions
 from mono365.graph.capabilities import GraphCapability
 from mono365.targets.models import TargetIdentity
 
@@ -53,9 +54,14 @@ class GraphSession:
     granted_capabilities: frozenset[GraphCapability]
     connected_at: datetime
     operator: OperatorIdentity | None = None
+    auth_provider: AuthProvider = AuthProvider.DEPLOYMENT
 
     def has(self, capability: GraphCapability) -> bool:
         return capability in self.granted_capabilities
+
+    @property
+    def allows_production_actions(self) -> bool:
+        return allows_production_actions(self.auth_provider)
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,6 +70,7 @@ class GraphConnection:
     configured_tenant_id: str | None = None
     session: GraphSession | None = None
     safe_message: str | None = None
+    auth_mode: GraphAuthMode = GraphAuthMode.DEPLOYMENT
 
 
 @dataclass(frozen=True, slots=True)
@@ -146,6 +153,14 @@ class LiveTargetResolution:
             ResolutionStatus.VERIFIED,
             ResolutionStatus.VERIFIED_CHANGED,
         }
+
+    def eligible_for_future_action_with_session(
+        self,
+        session: GraphSession | None,
+    ) -> bool:
+        if session is None or not session.allows_production_actions:
+            return False
+        return self.eligible_for_future_action
 
 
 def _canonical_uuid(value: str, label: str) -> str:

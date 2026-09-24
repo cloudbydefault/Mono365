@@ -19,6 +19,7 @@ from mono365.graph.errors import (
     GraphNotConnectedError,
     GraphTenantMismatchError,
 )
+from mono365.graph.auth_mode import AuthProvider
 from mono365.graph.models import GraphConfiguration, GraphSession, OperatorIdentity
 
 
@@ -205,6 +206,7 @@ class GraphAuthSession:
                 ),
                 granted_capabilities=token_capabilities or BASELINE_CAPABILITIES,
                 connected_at=self._clock(),
+                auth_provider=AuthProvider.DEPLOYMENT,
             )
         else:
             if self._session is None:
