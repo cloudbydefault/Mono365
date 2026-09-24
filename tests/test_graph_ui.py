@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 from PyQt6.QtWidgets import QApplication
 
+from mono365.core.deployment import DeploymentConfig, DeploymentConfigStore
 from mono365.core.paths import AppPaths
 from mono365.core.settings import AppSettings, SettingsStore
 from mono365.graph.models import (
@@ -53,7 +54,16 @@ def test_header_connection_and_wrong_tenant_states(
 ) -> None:
     paths = AppPaths(tmp_path / "app")
     paths.ensure_directories()
-    window = MainWindow(paths, SettingsStore(paths.settings_file), AppSettings())
+    deployment_store = DeploymentConfigStore(paths.deployment_file)
+    deployment_store.save(
+        DeploymentConfig(TENANT, "22222222-2222-4222-8222-222222222222", "Example Corp")
+    )
+    window = MainWindow(
+        paths,
+        SettingsStore(paths.settings_file),
+        AppSettings(),
+        deployment_store=deployment_store,
+    )
     assert window._identities_view._graph is window._graph_controller
     assert window._devices_view._graph is window._graph_controller
     session = GraphSession(
@@ -73,7 +83,7 @@ def test_header_connection_and_wrong_tenant_states(
             session,
         )
     )
-    assert window._tenant_status.text() == "Tenant: configured"
+    assert window._tenant_status.text() == "Tenant: Example Corp"
     assert "Permission limited" in window._graph_status.text()
     assert "admin@example.test" in window._graph_status.text()
 

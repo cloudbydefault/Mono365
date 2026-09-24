@@ -41,3 +41,4 @@ def test_ensure_directories_creates_expected_layout(tmp_path: Path) -> None:
         "logs",
         "reports",
     }
+    assert paths.deployment_file == tmp_path / "Mono365" / "deployment.json"

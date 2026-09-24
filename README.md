@@ -79,15 +79,18 @@ resolution, validation, preview, explicit execution, and verification.
 
 ## Read-only Microsoft Graph validation
 
-Mono365 is a desktop public client using MSAL's system-browser interactive
-login and a tenant-specific authority. Interactive sign-in requests only
-`User.Read`. Optional read capabilities are detected silently from already
-granted or admin-consented permissions; live validation never opens extra
-consent prompts. It uses no client secret, stores tokens only in memory, and
-calls Microsoft Graph v1.0 directly through a GET-only REST client. The
-configured tenant must match the authenticated tenant. If baseline sign-in
-succeeds but some validation scopes are missing, Mono365 stays connected in
-permission-limited mode.
+Operators sign in with **Sign in with Microsoft** through the system browser
+(Coco-style UX). Deployment identity (Entra app client ID and allowed tenant ID)
+lives in `deployment.json`, not in operator settings. Configure it once through
+**Settings → Advanced deployment setup…** (see
+[docs/entra-app-registration.md](docs/entra-app-registration.md)).
+
+Mono365 is a desktop public client using MSAL and a tenant-specific authority.
+Interactive sign-in requests only `User.Read`. Optional read capabilities are
+detected silently from already granted or admin-consented permissions; live
+validation never opens extra consent prompts. Tokens stay in memory only.
+Report-source preferences in `settings.json` are independent of deployment
+identity and Graph sessions.
 
 Target validation keeps snapshot and live models separate. Users resolve by
 strong object ID first, then UPN, with cautious unique mail fallback. Directory

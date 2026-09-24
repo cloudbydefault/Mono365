@@ -18,14 +18,17 @@ from PyQt6.QtWidgets import (
 )
 
 from mono365 import __version__
+from mono365.core.deployment import (
+    DeploymentConfig,
+    DeploymentConfigStore,
+    deployment_identity,
+    graph_configuration_from,
+    organization_label,
+)
 from mono365.core.paths import AppPaths, get_app_paths
 from mono365.core.settings import AppSettings, SettingsStore
 from mono365.current_data.service import CurrentDataService
-from mono365.graph.models import (
-    GraphConfiguration,
-    GraphConnection,
-    GraphConnectionState,
-)
+from mono365.graph.models import GraphConnection, GraphConnectionState
 from mono365.graph.session import GraphSessionService
 from mono365.reports.models import (
     CurrentSnapshotCatalog,
@@ -38,6 +41,7 @@ from mono365.ui.command_palette import CommandPalette
 from mono365.ui.commands import Command, CommandRegistry
 from mono365.ui.current_data_state import CurrentDataController
 from mono365.ui.current_search import CurrentDataSearchDialog
+from mono365.ui.deployment_setup import DeploymentSetupDialog
 from mono365.ui.graph_state import GraphStateController
 from mono365.ui.report_state import ReportStateController
 from mono365.ui.targets import TargetBasketDialog
@@ -62,6 +66,7 @@ class MainWindow(QMainWindow):
         paths: AppPaths | None = None,
         settings_store: SettingsStore | None = None,
         settings: AppSettings | None = None,
+        deployment_store: DeploymentConfigStore | None = None,
         graph_service: GraphSessionService | None = None,
     ) -> None:
         super().__init__()
@@ -69,11 +74,15 @@ class MainWindow(QMainWindow):
         self._settings_store = settings_store or SettingsStore(
             self._paths.settings_file
         )
+        self._deployment_store = deployment_store or DeploymentConfigStore(
+            self._paths.deployment_file
+        )
         self._settings = settings or self._load_settings()
+        self._deployment = self._load_deployment()
         self._targets = TargetSelectionStore()
         self._graph_controller = GraphStateController(
             graph_service
-            or GraphSessionService(self._graph_configuration(self._settings))
+            or GraphSessionService(graph_configuration_from(self._deployment))
         )
         self._current_data_controller = CurrentDataController(CurrentDataService())
         self._home_view = HomeView()
@@ -129,13 +138,16 @@ class MainWindow(QMainWindow):
             self._report_controller.test_candidate
         )
         self._settings_view.save_requested.connect(self._save_report_settings)
-        self._settings_view.graph_save_requested.connect(self._save_graph_settings)
+        self._settings_view.deployment_setup_requested.connect(
+            self._open_deployment_setup
+        )
         self._settings_view.graph_connect_requested.connect(
             self._graph_controller.connect_graph
         )
         self._settings_view.graph_sign_out_requested.connect(
             self._graph_controller.sign_out
         )
+        self._settings_view.set_deployment(self._deployment)
         self._graph_controller.connection_changed.connect(
             self._update_graph_connection
         )
@@ -332,8 +344,6 @@ class MainWindow(QMainWindow):
             report_source_mode=candidate.report_source_mode,
             external_report_source=candidate.external_report_source,
             confirm_destructive_actions=self._settings.confirm_destructive_actions,
-            graph_tenant_id=self._settings.graph_tenant_id,
-            graph_client_id=self._settings.graph_client_id,
         )
         try:
             self._settings_store.save(settings)
@@ -346,61 +356,55 @@ class MainWindow(QMainWindow):
         self._settings_view.set_report_source(settings)
         self._report_controller.configure(settings)
 
-    def _save_graph_settings(self, tenant_id: str, client_id: str) -> None:
+    def _load_deployment(self) -> DeploymentConfig | None:
         try:
-            configuration = GraphConfiguration(tenant_id, client_id)
-        except ValueError as error:
-            self._settings_view.graph_status.setText(str(error))
+            return self._deployment_store.load()
+        except RuntimeError:
+            return None
+
+    def _open_deployment_setup(self, _checked: bool = False) -> None:
+        dialog = DeploymentSetupDialog(self._deployment, self)
+        if dialog.exec() != dialog.DialogCode.Accepted:
             return
-        updated = AppSettings(
-            report_source_mode=self._settings.report_source_mode,
-            external_report_source=self._settings.external_report_source,
-            confirm_destructive_actions=self._settings.confirm_destructive_actions,
-            graph_tenant_id=configuration.tenant_id,
-            graph_client_id=configuration.client_id,
-        )
+        deployment = dialog.deployment
+        if deployment is None:
+            return
         try:
-            self._settings_store.save(updated)
+            self._deployment_store.save(deployment)
         except OSError as error:
             self._settings_view.graph_status.setText(
-                f"Could not save Graph configuration: {error}"
+                f"Could not save deployment configuration: {error}"
             )
             return
-        self._settings = updated
-        self._settings_view.set_settings(updated)
-        self._graph_controller.configure(configuration)
+        self._apply_deployment(deployment)
 
-    @staticmethod
-    def _graph_configuration(settings: AppSettings) -> GraphConfiguration | None:
-        if not settings.graph_tenant_id or not settings.graph_client_id:
-            return None
-        try:
-            return GraphConfiguration(
-                settings.graph_tenant_id,
-                settings.graph_client_id,
-            )
-        except ValueError:
-            return None
+    def _apply_deployment(self, deployment: DeploymentConfig) -> None:
+        previous_identity = deployment_identity(self._deployment)
+        self._deployment = deployment
+        self._settings_view.set_deployment(deployment)
+        if deployment_identity(deployment) != previous_identity:
+            self._graph_controller.configure(graph_configuration_from(deployment))
+        self._update_graph_connection(self._graph_controller.service.connection)
 
     def _update_graph_connection(self, connection: GraphConnection) -> None:
-        self._settings_view.update_graph_connection(connection)
-        self._home_view.update_graph_connection(connection)
+        self._settings_view.update_graph_connection(connection, self._deployment)
+        self._home_view.update_graph_connection(connection, self._deployment)
         session = connection.session
-        self._tenant_status.setText(
-            "Tenant: configured"
-            if connection.configured_tenant_id
-            else "Tenant: Not configured"
-        )
-        labels = {
-            GraphConnectionState.NOT_CONFIGURED: "Not configured",
-            GraphConnectionState.DISCONNECTED: "Disconnected",
-            GraphConnectionState.CONNECTING: "Connecting",
-            GraphConnectionState.CONNECTED: "Connected",
-            GraphConnectionState.PERMISSION_LIMITED: "Permission limited",
-            GraphConnectionState.WRONG_TENANT: "Wrong tenant",
-            GraphConnectionState.ERROR: "Error",
-        }
-        graph_text = labels[connection.state]
+        tenant_label = organization_label(self._deployment)
+        self._tenant_status.setText(f"Tenant: {tenant_label}")
+        if self._deployment is None:
+            graph_text = "Deployment not configured"
+        else:
+            labels = {
+                GraphConnectionState.NOT_CONFIGURED: "Disconnected",
+                GraphConnectionState.DISCONNECTED: "Disconnected",
+                GraphConnectionState.CONNECTING: "Connecting",
+                GraphConnectionState.CONNECTED: "Connected",
+                GraphConnectionState.PERMISSION_LIMITED: "Permission limited",
+                GraphConnectionState.WRONG_TENANT: "Wrong tenant",
+                GraphConnectionState.ERROR: "Error",
+            }
+            graph_text = labels[connection.state]
         if session and session.operator:
             username = (
                 session.operator.user_principal_name

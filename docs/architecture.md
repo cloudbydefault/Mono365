@@ -113,6 +113,11 @@ execution, verification, and structured audit result.
 
 ## Microsoft Graph core and live validation
 
+Deployment identity (`DeploymentConfig` / `deployment.json`) supplies the Entra
+application client ID and allowed tenant ID. Operators sign in with the system
+browser only; the normal Settings UI does not expose GUID entry fields.
+Advanced deployment setup is restricted to administrators preparing an install.
+
 Mono365 v0.4 is a tenant-bound MSAL public client. It uses
 `PublicClientApplication`, the system browser, `http://localhost`, and the
 configured tenant-specific authority. It has no client secret, certificate,
@@ -176,11 +181,17 @@ repository. `mono365.core.paths` is the single source of truth for these paths.
 
 ```text
 Mono365/
-├── config/   # user settings
-├── cache/    # replaceable application cache
-├── logs/     # application and job logs
-└── reports/  # local report snapshots
+├── deployment.json  # deployment identity (Entra app + allowed tenant)
+├── config/          # operator settings (settings.json)
+├── cache/           # replaceable application cache
+├── logs/            # application and job logs
+└── reports/         # local report snapshots
 ```
+
+Deployment identity (`deployment.json`) is separate from operator preferences
+(`config/settings.json`) and from the in-memory Graph session (browser sign-in,
+granted capabilities, tokens). Report source changes never alter deployment
+identity. Deployment setup never alters report settings.
 
 The root is `~/Library/Application Support/Mono365` on macOS and
 `%LOCALAPPDATA%\Mono365` on Windows. No real tenant data is committed.
@@ -188,7 +199,7 @@ The root is `~/Library/Application Support/Mono365` on macOS and
 ## Package responsibilities
 
 - `mono365.app`: application bootstrap and process lifecycle.
-- `mono365.core`: paths, settings persistence, and logging configuration.
+- `mono365.core`: paths, operator settings, deployment identity, and logging.
 - `mono365.reports`: source configuration, filename-only discovery, freshness,
   current catalog state, and compatible filename parsing.
 - `mono365.current_data`: lazy current-table loading, schema adapters, entity

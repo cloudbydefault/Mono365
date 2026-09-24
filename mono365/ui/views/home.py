@@ -14,6 +14,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from mono365.core.deployment import DeploymentConfig, organization_label
 from mono365.graph.models import GraphConnection, GraphConnectionState
 from mono365.reports.models import (
     CurrentSnapshotCatalog,
@@ -96,9 +97,24 @@ class HomeView(QWidget):
         layout.addWidget(self.catalog_summary)
         layout.addStretch()
 
-    def update_graph_connection(self, connection: GraphConnection) -> None:
+    def update_graph_connection(
+        self,
+        connection: GraphConnection,
+        deployment: DeploymentConfig | None,
+    ) -> None:
+        tenant_label = organization_label(deployment)
+        if deployment is None:
+            self.tenant_panel.set_content(
+                "Not configured",
+                "Deployment identity is not configured",
+            )
+            self.graph_panel.set_content(
+                "Deployment not configured",
+                "Sign in is unavailable until deployment setup completes",
+            )
+            return
         labels = {
-            GraphConnectionState.NOT_CONFIGURED: "Not configured",
+            GraphConnectionState.NOT_CONFIGURED: "Disconnected",
             GraphConnectionState.DISCONNECTED: "Disconnected",
             GraphConnectionState.CONNECTING: "Connecting",
             GraphConnectionState.CONNECTED: "Connected",
@@ -127,15 +143,10 @@ class HomeView(QWidget):
                 "Mismatch",
                 "Authenticated tenant was rejected",
             )
-        elif connection.configured_tenant_id:
-            self.tenant_panel.set_content(
-                "Configured",
-                "Tenant-bound Graph authority",
-            )
         else:
             self.tenant_panel.set_content(
-                "No tenant connected",
-                "Enter tenant and client IDs in Settings",
+                tenant_label,
+                "Tenant-bound deployment identity",
             )
         self.graph_panel.set_content(graph_value, graph_detail)
 

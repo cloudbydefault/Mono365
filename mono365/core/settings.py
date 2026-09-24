@@ -23,8 +23,6 @@ class AppSettings:
     report_source_mode: ReportSourceMode = ReportSourceMode.LOCAL
     external_report_source: str | None = None
     confirm_destructive_actions: bool = True
-    graph_tenant_id: str | None = None
-    graph_client_id: str | None = None
 
     @classmethod
     def from_mapping(cls, values: dict[str, Any]) -> AppSettings:
@@ -50,8 +48,6 @@ class AppSettings:
                 values.get("confirm_destructive_actions"),
                 default=True,
             ),
-            graph_tenant_id=_optional_string(values.get("graph_tenant_id")),
-            graph_client_id=_optional_string(values.get("graph_client_id")),
         )
 
 
@@ -80,8 +76,6 @@ class SettingsStore:
         payload = {
             "confirm_destructive_actions": settings.confirm_destructive_actions,
             "external_report_source": settings.external_report_source,
-            "graph_client_id": settings.graph_client_id,
-            "graph_tenant_id": settings.graph_tenant_id,
             "report_source_mode": settings.report_source_mode.value,
         }
         temporary_path.write_text(

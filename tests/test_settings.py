@@ -62,17 +62,11 @@ def test_unknown_settings_are_ignored(tmp_path: Path) -> None:
     assert SettingsStore(path).load() == AppSettings()
 
 
-def test_graph_configuration_round_trip_without_tokens(tmp_path: Path) -> None:
+def test_settings_save_does_not_persist_graph_identity_fields(tmp_path: Path) -> None:
     store = SettingsStore(tmp_path / "settings.json")
-    settings = AppSettings(
-        graph_tenant_id="11111111-1111-4111-8111-111111111111",
-        graph_client_id="22222222-2222-4222-8222-222222222222",
-    )
-
-    store.save(settings)
+    store.save(AppSettings(report_source_mode=ReportSourceMode.LOCAL))
     raw = store.path.read_text(encoding="utf-8")
-
-    assert store.load() == settings
+    assert "graph_tenant_id" not in raw
+    assert "graph_client_id" not in raw
     assert "access_token" not in raw
-    assert "refresh_token" not in raw
     assert "client_secret" not in raw
