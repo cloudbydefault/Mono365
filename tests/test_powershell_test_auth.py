@@ -9,15 +9,17 @@ from pathlib import Path
 import pytest
 
 from mono365.graph.auth_mode import AuthProvider, GraphAuthMode
+from mono365.graph.errors import GraphAuthError
 from mono365.graph.capabilities import GraphCapability
 from mono365.graph.models import GraphConnectionState, GraphSession
 from mono365.graph.session import GraphSessionService
 from mono365.powershell.test_sign_in import (
     MODULE_CHECK_SCRIPT,
-    RESULT_MARKER,
-    SIGN_IN_SCRIPT,
+    RESULT_FILE_NAME,
+    SCRIPT_FILE_NAME,
+    SIGN_IN_SCRIPT_TEMPLATE,
     PowerShellSignInRunner,
-    _extract_json_payload,
+    _read_sign_in_result_file,
     session_from_sign_in_result,
 )
 from mono365.targets.models import TargetIdentity, TargetType
@@ -45,10 +47,6 @@ def _json_result(**overrides: object) -> str:
     return json.dumps(payload, separators=(",", ":"))
 
 
-def _marked_stdout(*, prefix: str = "", suffix: str = "", **overrides: object) -> str:
-    return f"{prefix}{RESULT_MARKER}{_json_result(**overrides)}{suffix}"
-
-
 class FakeProcess:
     def __init__(self, returncode: int, stdout: str = "", stderr: str = "") -> None:
         self.returncode = returncode
@@ -60,22 +58,33 @@ def _runner(
     *,
     pwsh_available: bool = True,
     module_available: bool = True,
-    sign_in_stdout: str | None = None,
+    result_json: str | None = "_default",
+    write_result_file: bool = True,
     sign_in_returncode: int = 0,
     sign_in_stderr: str = "",
 ) -> PowerShellSignInRunner:
-    calls: list[tuple[list[str], str]] = []
+    calls: list[list[str]] = []
+    scripts_written: list[str] = []
 
-    def subprocess_runner(command: list[str], stdin: str) -> FakeProcess:
-        calls.append((command, stdin))
+    def subprocess_runner(command: list[str]) -> FakeProcess:
+        calls.append(command)
         if command and MODULE_CHECK_SCRIPT in command[-1]:
             return FakeProcess(0 if module_available else 1)
-        stdout = sign_in_stdout if sign_in_stdout is not None else _marked_stdout()
-        return FakeProcess(
-            sign_in_returncode,
-            stdout=stdout,
-            stderr=sign_in_stderr,
-        )
+        if "-File" in command:
+            file_index = command.index("-File")
+            script_path = Path(command[file_index + 1])
+            scripts_written.append(script_path.read_text(encoding="utf-8"))
+            result_index = command.index("-ResultPath")
+            result_path = Path(command[result_index + 1])
+            if write_result_file and result_json is not None:
+                body = _json_result() if result_json == "_default" else result_json
+                if body is not None:
+                    result_path.write_text(body, encoding="utf-8")
+            return FakeProcess(
+                sign_in_returncode,
+                stderr=sign_in_stderr,
+            )
+        return FakeProcess(1)
 
     runner = PowerShellSignInRunner(
         pwsh_executable="pwsh",
@@ -84,6 +93,7 @@ def _runner(
     if not pwsh_available:
         runner.pwsh_available = lambda: False  # type: ignore[method-assign]
     runner._calls = calls  # type: ignore[attr-defined]
+    runner._scripts_written = scripts_written  # type: ignore[attr-defined]
     return runner
 
 
@@ -113,72 +123,80 @@ def test_graph_authentication_module_missing_shows_install_hint() -> None:
     assert "Install-Module Microsoft.Graph.Authentication" in connection.safe_message or ""
 
 
-def test_sign_in_script_emits_result_marker() -> None:
-    assert RESULT_MARKER in SIGN_IN_SCRIPT
-    assert f"'{RESULT_MARKER}'" in SIGN_IN_SCRIPT or RESULT_MARKER in SIGN_IN_SCRIPT
+def test_sign_in_invokes_pwsh_file_not_stdin_command() -> None:
+    runner = _runner()
+    runner.sign_in()
+    command = runner._calls[-1]  # type: ignore[attr-defined]
+    assert command[:3] == ["pwsh", "-NoProfile", "-File"]
+    assert "-Command" not in command
+    assert command[-2] == "-ResultPath"
+    assert command[-1].endswith(RESULT_FILE_NAME)
 
 
-def test_extract_json_payload_marker_only() -> None:
-    payload = _extract_json_payload(_marked_stdout())
-    assert payload["tenant_id"] == TENANT
-
-
-def test_extract_json_payload_text_before_marker() -> None:
-    payload = _extract_json_payload(
-        _marked_stdout(prefix="Loading modules...\nWelcome to pwsh\n")
-    )
-    assert payload["account"] == "admin@example.test"
-
-
-def test_extract_json_payload_ansi_before_marker() -> None:
-    payload = _extract_json_payload(
-        _marked_stdout(prefix="\x1b[?1h\x1b[?1l")
-    )
-    assert payload["user"]["id"] == "operator-1"
-
-
-def test_extract_json_payload_trailing_noise_after_json() -> None:
-    payload = _extract_json_payload(
-        _marked_stdout(suffix="\x1b[0m\r\nDisconnected.\n")
-    )
-    assert payload["tenant_id"] == TENANT
-
-
-def test_extract_json_payload_ignores_unmarked_json_before_marker() -> None:
-    stdout = (
-        '{"noise":"decoy"}\n'
-        f"{RESULT_MARKER}{_json_result()}"
-    )
-    payload = _extract_json_payload(stdout)
-    assert payload["tenant_id"] == TENANT
-
-
-def test_extract_json_payload_rejects_missing_marker() -> None:
-    import pytest
-
-    with pytest.raises(ValueError, match="marker"):
-        _extract_json_payload(_json_result())
-
-
-def test_extract_json_payload_rejects_malformed_json_after_marker() -> None:
-    import pytest
-
-    with pytest.raises(json.JSONDecodeError):
-        _extract_json_payload(f"{RESULT_MARKER}{{'tenant_id':")
-
-
-def test_sign_in_script_uses_connect_mggraph_without_client_or_tenant() -> None:
-    lowered = SIGN_IN_SCRIPT.casefold()
-    connect_line = next(
-        line for line in lowered.splitlines() if "connect-mggraph" in line
-    )
-    assert "user.read" in connect_line
-    assert "-contextscope process" in connect_line
-    assert "clientid" not in connect_line.replace("-", "").replace("_", "")
-    assert "tenantid" not in connect_line.replace("-", "").replace("_", "")
-    assert "usedeviceauthentication" not in connect_line.replace("-", "").replace(
+def test_sign_in_script_content() -> None:
+    runner = _runner()
+    runner.sign_in()
+    script = runner._scripts_written[0]  # type: ignore[attr-defined]
+    lowered = script.casefold()
+    connect_region = lowered[
+        lowered.index("connect-mggraph") : lowered.index("get-mgcontext")
+    ]
+    assert "user.read" in connect_region
+    assert "-contextscope" in connect_region.replace(" ", "")
+    assert "process" in connect_region
+    assert "clientid" not in connect_region.replace("-", "").replace("_", "")
+    assert "tenantid" not in connect_region.replace("-", "").replace("_", "")
+    assert "usedeviceauthentication" not in connect_region.replace("-", "").replace(
         "_", ""
     )
+    assert SIGN_IN_SCRIPT_TEMPLATE.strip() in script
+
+
+def test_read_sign_in_result_file_parses_utf8_json(tmp_path: Path) -> None:
+    result_path = tmp_path / RESULT_FILE_NAME
+    result_path.write_text(_json_result(), encoding="utf-8")
+    parsed = _read_sign_in_result_file(result_path)
+    assert parsed.tenant_id == TENANT
+    assert parsed.user.user_principal_name == "admin@example.test"
+
+
+def test_missing_result_file_error() -> None:
+    runner = _runner(write_result_file=False)
+    service = GraphSessionService(None, powershell_runner=runner)
+    connection = service.connect()
+    assert connection.state is GraphConnectionState.ERROR
+    assert "no mono365 result was produced" in (connection.safe_message or "").casefold()
+
+
+def test_empty_result_file_rejected(tmp_path: Path) -> None:
+    result_path = tmp_path / RESULT_FILE_NAME
+    result_path.write_text("   ", encoding="utf-8")
+    with pytest.raises(GraphAuthError, match="invalid sign-in result"):
+        _read_sign_in_result_file(result_path)
+
+
+def test_malformed_json_rejected(tmp_path: Path) -> None:
+    result_path = tmp_path / RESULT_FILE_NAME
+    result_path.write_text("{not-json", encoding="utf-8")
+    with pytest.raises(GraphAuthError, match="invalid sign-in result"):
+        _read_sign_in_result_file(result_path)
+
+
+def test_missing_tenant_rejected(tmp_path: Path) -> None:
+    result_path = tmp_path / RESULT_FILE_NAME
+    result_path.write_text(
+        json.dumps({"account": "a@b.test", "user": {"id": "1"}}),
+        encoding="utf-8",
+    )
+    with pytest.raises(GraphAuthError, match="invalid sign-in result"):
+        _read_sign_in_result_file(result_path)
+
+
+def test_token_field_rejected(tmp_path: Path) -> None:
+    result_path = tmp_path / RESULT_FILE_NAME
+    result_path.write_text(_json_result(access_token="secret"), encoding="utf-8")
+    with pytest.raises(GraphAuthError, match="invalid sign-in result"):
+        _read_sign_in_result_file(result_path)
 
 
 def test_successful_sign_in_parses_context_and_me() -> None:
@@ -193,14 +211,30 @@ def test_successful_sign_in_parses_context_and_me() -> None:
     assert session.auth_provider is AuthProvider.POWERSHELL_TEST
     assert session.operator is not None
     assert session.operator.user_principal_name == "admin@example.test"
-    assert "access_token" not in _json_result().casefold()
 
 
-def test_token_fields_in_json_are_rejected() -> None:
-    runner = _runner(sign_in_stdout=_marked_stdout(access_token="secret"))
+def test_nonzero_powershell_exit_is_safe_error() -> None:
+    runner = _runner(sign_in_returncode=1, sign_in_stderr="Connect-MgGraph failed")
     service = GraphSessionService(None, powershell_runner=runner)
     connection = service.connect()
     assert connection.state is GraphConnectionState.ERROR
+    assert connection.safe_message
+
+
+def test_temp_directory_removed_after_success() -> None:
+    runner = _runner()
+    runner.sign_in()
+    assert runner.last_work_dir is not None
+    assert not Path(runner.last_work_dir).exists()
+    assert not (Path(runner.last_work_dir) / SCRIPT_FILE_NAME).exists()
+
+
+def test_temp_directory_removed_after_failure() -> None:
+    runner = _runner(sign_in_returncode=1)
+    service = GraphSessionService(None, powershell_runner=runner)
+    service.connect()
+    assert runner.last_work_dir is not None
+    assert not Path(runner.last_work_dir).exists()
 
 
 def test_powershell_test_session_not_production_eligible() -> None:
@@ -255,9 +289,7 @@ def test_sign_out_clears_test_identity_preserves_external_targets() -> None:
         Path("/reports/users.csv"),
         NOW,
     )
-    service.resolutions.put(
-        _verified_resolution(target),
-    )
+    service.resolutions.put(_verified_resolution(target))
     connection = service.sign_out()
     assert connection.state is GraphConnectionState.DISCONNECTED
     assert service.session is None
@@ -279,14 +311,6 @@ def test_deployment_still_uses_msal_path() -> None:
     assert connection.session.auth_provider is AuthProvider.DEPLOYMENT
     assert connection.auth_mode is GraphAuthMode.DEPLOYMENT
     assert service.resolver is not None
-
-
-def test_runner_invokes_pwsh_with_script_on_stdin() -> None:
-    runner = _runner()
-    runner.sign_in()
-    command, stdin = runner._calls[-1]  # type: ignore[attr-defined]
-    assert command[:2] == ["pwsh", "-NoProfile"]
-    assert SIGN_IN_SCRIPT.strip() in stdin
 
 
 def test_session_from_sign_in_result_never_exposes_token_text() -> None:

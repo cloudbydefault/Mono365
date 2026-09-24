@@ -6,9 +6,11 @@ import json
 import logging
 import shutil
 import subprocess
+import tempfile
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 from mono365.graph.auth_mode import AuthProvider
@@ -27,33 +29,56 @@ GRAPH_AUTH_MODULE_INSTALL_HINT = (
     "Install-Module Microsoft.Graph.Authentication -Scope CurrentUser"
 )
 
-RESULT_MARKER = "__MONO365_RESULT__"
+SIGN_IN_SCRIPT_TEMPLATE = """\
+param(
+    [Parameter(Mandatory=$true)]
+    [string]$ResultPath
+)
 
-SIGN_IN_SCRIPT = f"""\
 $ErrorActionPreference = 'Stop'
+
 Import-Module Microsoft.Graph.Authentication
-Connect-MgGraph -Scopes 'User.Read' -ContextScope Process -NoWelcome
-$context = Get-MgContext
-$me = Invoke-MgGraphRequest -Method GET -Uri 'https://graph.microsoft.com/v1.0/me?$select=id,displayName,userPrincipalName,mail'
-$result = @{{
-    tenant_id = [string]$context.TenantId
-    account = [string]$context.Account
-    scopes = @($context.Scopes)
-    user = $me
-}}
-$Json = $result | ConvertTo-Json -Depth 5 -Compress
-[Console]::Out.WriteLine('{RESULT_MARKER}' + $Json)
-Disconnect-MgGraph | Out-Null
+
+Connect-MgGraph `
+    -Scopes 'User.Read' `
+    -ContextScope Process `
+    -NoWelcome
+
+try {
+    $context = Get-MgContext
+
+    $me = Invoke-MgGraphRequest `
+        -Method GET `
+        -Uri 'https://graph.microsoft.com/v1.0/me?$select=id,displayName,userPrincipalName,mail'
+
+    $result = @{
+        tenant_id = [string]$context.TenantId
+        account   = [string]$context.Account
+        scopes    = @($context.Scopes)
+        user      = $me
+    }
+
+    $json = $result | ConvertTo-Json -Depth 5 -Compress
+
+    [System.IO.File]::WriteAllText(
+        $ResultPath,
+        $json,
+        [System.Text.UTF8Encoding]::new($false)
+    )
+}
+finally {
+    Disconnect-MgGraph -ErrorAction SilentlyContinue | Out-Null
+}
 """
+
+RESULT_FILE_NAME = "result.json"
+SCRIPT_FILE_NAME = "signin.ps1"
 
 MODULE_CHECK_SCRIPT = (
     "if (Get-Module Microsoft.Graph.Authentication -ListAvailable) { exit 0 } else { exit 1 }"
 )
 
-SubprocessRunner = Callable[
-    [Sequence[str], str],
-    subprocess.CompletedProcess[str],
-]
+SubprocessRunner = Callable[[Sequence[str]], subprocess.CompletedProcess[str]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,6 +100,7 @@ class PowerShellSignInRunner:
     ) -> None:
         self._pwsh = pwsh_executable
         self._subprocess_runner = subprocess_runner or _default_subprocess_runner
+        self.last_work_dir: str | None = None
 
     @property
     def pwsh_executable(self) -> str:
@@ -88,7 +114,6 @@ class PowerShellSignInRunner:
             return False
         completed = self._subprocess_runner(
             [self._pwsh, "-NoProfile", "-Command", MODULE_CHECK_SCRIPT],
-            "",
         )
         return completed.returncode == 0
 
@@ -106,42 +131,49 @@ class PowerShellSignInRunner:
         prerequisite = self.prerequisites_error()
         if prerequisite is not None:
             raise GraphAuthError(prerequisite)
-        completed = self._subprocess_runner(
-            [self._pwsh, "-NoProfile", "-Command", "-"],
-            SIGN_IN_SCRIPT,
-        )
-        if completed.returncode != 0:
-            raise GraphAuthError(
-                _failure_message(completed.stdout, completed.stderr, completed.returncode)
-            )
+        work_dir: str | None = None
         try:
-            payload = _extract_json_payload(completed.stdout)
-        except ValueError as error:
-            _log_sign_in_parse_diagnostics(
-                completed.stdout,
-                completed.stderr,
-                completed.returncode,
-                marker_present=RESULT_MARKER in completed.stdout,
-            )
-            if RESULT_MARKER not in completed.stdout:
-                raise GraphAuthError(
-                    "PowerShell sign-in completed but Mono365 could not read the "
-                    "structured result (marker missing)."
-                ) from error
-            raise GraphAuthError(
-                "PowerShell returned an invalid sign-in result."
-            ) from error
-        except json.JSONDecodeError as error:
-            _log_sign_in_parse_diagnostics(
-                completed.stdout,
-                completed.stderr,
-                completed.returncode,
-                marker_present=True,
-            )
-            raise GraphAuthError(
-                "PowerShell returned an invalid sign-in result."
-            ) from error
-        return _parse_sign_in_payload(payload)
+            with tempfile.TemporaryDirectory(prefix="mono365-pwsh-signin-") as temp_dir:
+                work_dir = temp_dir
+                script_path = Path(temp_dir) / SCRIPT_FILE_NAME
+                result_path = Path(temp_dir) / RESULT_FILE_NAME
+                script_path.write_text(SIGN_IN_SCRIPT_TEMPLATE, encoding="utf-8")
+                completed = self._subprocess_runner(
+                    [
+                        self._pwsh,
+                        "-NoProfile",
+                        "-File",
+                        str(script_path),
+                        "-ResultPath",
+                        str(result_path),
+                    ]
+                )
+                if completed.returncode != 0:
+                    _log_sign_in_diagnostics(
+                        completed.returncode,
+                        completed.stdout,
+                        completed.stderr,
+                        result_path.exists(),
+                    )
+                    raise GraphAuthError(
+                        _failure_message(
+                            completed.stdout,
+                            completed.stderr,
+                            completed.returncode,
+                        )
+                    )
+                try:
+                    return _read_sign_in_result_file(result_path)
+                except GraphAuthError:
+                    _log_sign_in_diagnostics(
+                        completed.returncode,
+                        completed.stdout,
+                        completed.stderr,
+                        result_path.exists(),
+                    )
+                    raise
+        finally:
+            self.last_work_dir = work_dir
 
 
 def session_from_sign_in_result(
@@ -162,46 +194,52 @@ def session_from_sign_in_result(
     )
 
 
-def _default_subprocess_runner(
-    command: Sequence[str],
-    stdin: str,
-) -> subprocess.CompletedProcess[str]:
+def _default_subprocess_runner(command: Sequence[str]) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         list(command),
-        input=stdin,
         capture_output=True,
         text=True,
         check=False,
     )
 
 
-def _extract_json_payload(stdout: str) -> dict[str, Any]:
-    marker_index = stdout.rfind(RESULT_MARKER)
-    if marker_index < 0:
-        raise ValueError("PowerShell result marker is missing from stdout")
-    payload_start = marker_index + len(RESULT_MARKER)
-    fragment = stdout[payload_start:].lstrip()
-    decoder = json.JSONDecoder()
-    payload, _end = decoder.raw_decode(fragment)
+def _read_sign_in_result_file(result_path: Path) -> PowerShellSignInResult:
+    if not result_path.is_file():
+        raise GraphAuthError(
+            "PowerShell sign-in completed but no Mono365 result was produced."
+        )
+    text = result_path.read_text(encoding="utf-8")
+    if not text.strip():
+        raise GraphAuthError("PowerShell returned an invalid sign-in result.")
+    try:
+        payload = json.loads(text)
+    except json.JSONDecodeError as error:
+        raise GraphAuthError(
+            "PowerShell returned an invalid sign-in result."
+        ) from error
     if not isinstance(payload, dict):
-        raise ValueError("PowerShell result JSON must be an object")
-    return payload
+        raise GraphAuthError("PowerShell returned an invalid sign-in result.")
+    try:
+        return _parse_sign_in_payload(payload)
+    except ValueError as error:
+        raise GraphAuthError(
+            "PowerShell returned an invalid sign-in result."
+        ) from error
 
 
-def _log_sign_in_parse_diagnostics(
+def _log_sign_in_diagnostics(
+    returncode: int,
     stdout: str,
     stderr: str,
-    returncode: int,
-    *,
-    marker_present: bool,
+    result_exists: bool,
 ) -> None:
     logger.debug(
-        "PowerShell sign-in parse failed returncode=%s marker_present=%s "
-        "stdout_len=%s stderr_len=%s",
+        "PowerShell sign-in failed returncode=%s stdout_len=%s stderr_len=%s "
+        "result_file_exists=%s",
         returncode,
-        marker_present,
         len(stdout),
         len(stderr),
+        result_exists,
     )
 
 
