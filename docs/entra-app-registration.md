@@ -1,28 +1,41 @@
 # Microsoft Entra app registration for Mono365
 
-Mono365 v0.4 uses direct Microsoft Graph REST requests (no Graph SDK, no
-PowerShell). It does not use a client secret, certificate, application
-permissions, username/password flow, or an embedded browser.
+Mono365 v0.4 uses direct Microsoft Graph REST requests (no Graph SDK in the
+Python client). It does not use a client secret, certificate, application
+permissions, username/password flow, or an embedded browser for deployment
+authentication.
 
-## Development testing without registration
+## Test mode without registration
 
 For local experimentation only, you can sign in **without** creating
 `deployment.json`:
 
-1. Open Mono365 **Settings**.
-2. Choose **Sign in with Microsoft** (development sign-in mode).
-3. Complete authentication in the system browser with a work or school account.
+1. Install [PowerShell 7](https://learn.microsoft.com/powershell/scripting/install/installing-powershell).
+2. Install the Graph authentication module (current user scope is fine):
 
-Mono365 uses Azure Identity's built-in development application
-(`InteractiveBrowserCredential` without an explicit client ID). Baseline
-connection requires only `User.Read`. Optional read capabilities may be
-permission-limited compared with a fully configured Mono365 app registration.
-Development-authenticated sessions are marked as non-production and must not be
-used for tenant mutations.
+   ```powershell
+   Install-Module Microsoft.Graph.Authentication -Scope CurrentUser
+   ```
 
-This path is temporary and intended for testing only. Before production use,
-register Mono365's own application and save deployment configuration as
-described below.
+3. Open Mono365 **Settings**.
+4. Choose **Sign in with Microsoft** (Coco-compatible test sign-in).
+
+Mono365 runs a one-shot PowerShell probe equivalent to:
+
+```powershell
+Connect-MgGraph -Scopes "User.Read" -ContextScope Process -NoWelcome
+Get-MgContext
+Invoke-MgGraphRequest GET https://graph.microsoft.com/v1.0/me
+Disconnect-MgGraph
+```
+
+No Mono365 client ID or tenant ID is passed. The Microsoft Graph PowerShell
+module uses its standard interactive delegated sign-in (browser account picker,
+MFA as required).
+
+Test sign-in records account and tenant context only. It does **not** enable
+live target validation through Mono365's Python Graph client or future tenant
+mutations. Configure deployment authentication before production use.
 
 ## Register the application (production / deployment)
 
@@ -74,39 +87,22 @@ committed to source control.
 
 ## Read-only delegated permissions
 
-Grant these delegated permissions. Tenant administrators can pre-consent them
-in Entra so operators never see extra prompts after the first sign-in:
+Grant only delegated permissions required for read-only validation in v0.4:
 
-- `User.Read` — required baseline for sign-in and `/me`
-- `User.Read.All` — live user resolution
-- `Device.Read.All` — directory-device resolution using `deviceId`
-- `DeviceManagementManagedDevices.Read.All` — Intune managed-device resolution
-- `DeviceManagementServiceConfig.Read.All` — Windows Autopilot identity
-  resolution
+| Permission | Purpose |
+| --- | --- |
+| `User.Read` | Baseline sign-in and operator identity |
+| `User.Read.All` | Resolve users for live validation |
+| `Device.Read.All` | Resolve Entra directory devices |
+| `DeviceManagementManagedDevices.Read.All` | Resolve Intune managed devices |
+| `DeviceManagementServiceConfig.Read.All` | Resolve Autopilot devices |
 
-Mono365's interactive sign-in requests only `User.Read`. Optional validation
-scopes are then detected silently from permissions that are already granted or
-admin-consented. Live target validation never opens additional consent prompts.
-If optional scopes are missing, Mono365 remains connected in permission-limited
-mode and only the available validation features work.
+Admin consent may be required for directory-wide read scopes. Mono365 requests
+only `User.Read` at interactive sign-in and probes optional scopes silently
+after connection in deployment mode.
 
-No `ReadWrite` permission is required. `Directory.Read.All` is not used as a
-shortcut. Future action versions will add narrowly scoped permissions
-incrementally. Do not pre-consent future write permissions for v0.4.
+## Token and secret handling
 
-## Session and tenant safety
-
-Sign-in opens the system browser through MSAL `PublicClientApplication` using
-the configured tenant-specific authority:
-
-`https://login.microsoftonline.com/{tenant-id}`
-
-Mono365 validates the authenticated tenant claim against the configured tenant
-when the session is established. Later silent access-token acquisition does not
-require a fresh ID token. A mismatch rejects the session and prevents live
-queries. Changing the configured tenant ID or client ID signs the session out.
-In-flight Graph connect/validate work is ignored after sign-out or a
-configuration change. Tokens stay in MSAL's in-memory cache for the application
-session, are never written to `settings.json` or `deployment.json`, and are
-cleared from Mono365 state on Sign Out. Restarting the application may require
-signing in again.
+Access tokens, refresh tokens, and MSAL account caches stay in process memory
+only for deployment sessions. They are never written to `settings.json` or
+`deployment.json`, and are not logged.

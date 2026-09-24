@@ -82,22 +82,21 @@ resolution, validation, preview, explicit execution, and verification.
 Operators sign in with **Sign in with Microsoft** through the system browser
 (Coco-style UX).
 
-**Development testing (no app registration):** If `deployment.json` is absent,
-Mono365 uses Azure Identity's built-in development application
-(`InteractiveBrowserCredential` with no explicit client ID). Choose a work or
-school account in the system browser, complete MFA, and connect with baseline
-`User.Read` only. This path is for experimentation and local testing—not
-production. Development sessions are not eligible for future tenant mutations.
+**Test mode (no app registration):** If `deployment.json` is absent, Mono365
+uses Coco-compatible **Connect-MgGraph** sign-in through PowerShell 7 and the
+`Microsoft.Graph.Authentication` module. The system browser opens for delegated
+`User.Read`; Mono365 records the authenticated account and tenant from
+`Get-MgContext` and `/me` only. This proves connectivity—it does not enable
+Python Graph REST live validation or production actions.
 
 **Production / deployment authentication:** Configure Mono365's own Entra app
 registration once through **Settings → Advanced deployment setup…** (see
 [docs/entra-app-registration.md](docs/entra-app-registration.md)). Deployment
 identity (tenant ID and client ID) lives in `deployment.json`, not in operator
-settings. Mono365 then uses MSAL with a tenant-specific authority and
-wrong-tenant protection.
+settings. Mono365 then uses MSAL with a tenant-specific authority, Python Graph
+REST, and wrong-tenant protection.
 
-Mono365 is a desktop public client using MSAL (deployment) or Azure Identity
-(development).
+Mono365 is a desktop public client using MSAL for deployment mode.
 Interactive sign-in requests only `User.Read`. Optional read capabilities are
 detected silently from already granted or admin-consented permissions; live
 validation never opens extra consent prompts. Tokens stay in memory only.

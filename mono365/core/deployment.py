@@ -105,12 +105,12 @@ def tenant_header_label(
     deployment: DeploymentConfig | None,
     *,
     session_tenant_id: str | None = None,
-    development: bool = False,
+    powershell_test: bool = False,
 ) -> str:
     if deployment is not None:
         return organization_label(deployment)
-    if development and session_tenant_id:
-        return f"Development ({session_tenant_id})"
+    if powershell_test and session_tenant_id:
+        return session_tenant_id
     return "Not connected"
 
 

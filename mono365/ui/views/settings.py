@@ -95,7 +95,7 @@ class SettingsView(QWidget):
         graph_title = QLabel("MICROSOFT 365")
         graph_title.setObjectName("PanelTitle")
         graph_layout.addWidget(graph_title)
-        self.graph_status = QLabel("Development sign-in available")
+        self.graph_status = QLabel("Coco-compatible test sign-in available")
         self.graph_status.setObjectName("Muted")
         self.graph_status.setWordWrap(True)
         graph_layout.addWidget(self.graph_status)
@@ -196,16 +196,16 @@ class SettingsView(QWidget):
             if connection is not None
             else GraphConnectionState.DISCONNECTED
         )
-        development = (
+        powershell_test = (
             connection is not None
-            and connection.auth_mode is GraphAuthMode.DEVELOPMENT
+            and connection.auth_mode is GraphAuthMode.POWERSHELL_TEST
         ) or deployment is None
         org = (
             organization_label(deployment)
             if deployment is not None
-            else "Development sign-in"
+            else "Coco-compatible test sign-in"
         )
-        connection_label = _connection_label(state, not development)
+        connection_label = _connection_label(state, not powershell_test)
         signed_in = "—"
         session = connection.session if connection is not None else None
         if session is not None and session.operator is not None:
@@ -219,7 +219,7 @@ class SettingsView(QWidget):
             lines.append(f"\nTenant\n{session.tenant_id}")
         if signed_in != "—":
             lines.append(f"\nSigned in\n{signed_in}")
-        if session is not None:
+        if session is not None and not powershell_test:
             granted = {capability.value for capability in session.granted_capabilities}
             lines.append(
                 "\nRead-only capabilities\n"
@@ -228,10 +228,8 @@ class SettingsView(QWidget):
                 f"Intune {'✓' if 'intune_managed_devices_read' in granted else '✕'} · "
                 f"Autopilot {'✓' if 'autopilot_devices_read' in granted else '✕'}"
             )
-        if development:
-            lines.append(
-                f"\n{_DEVELOPMENT_AUTH_NOTE}"
-            )
+        if powershell_test:
+            lines.append(f"\n{_POWERSHELL_TEST_AUTH_NOTE}")
         if connection is not None and connection.safe_message:
             lines.append(f"\n{connection.safe_message}")
         self.graph_status.setText("\n".join(lines))
@@ -316,9 +314,9 @@ class SettingsView(QWidget):
             self.feedback.setText("Report source saved. Refreshing catalog…")
 
 
-_DEVELOPMENT_AUTH_NOTE = (
-    "Development authentication is for testing only. Configure a Mono365 App "
-    "Registration before production use."
+_POWERSHELL_TEST_AUTH_NOTE = (
+    "PowerShell test sign-in proves account connectivity only. Configure a Mono365 "
+    "App Registration for deployment authentication and live target validation."
 )
 
 

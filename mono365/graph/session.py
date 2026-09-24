@@ -14,7 +14,6 @@ from mono365.graph.capabilities import (
 )
 from mono365.graph.client import GraphClient, HttpSession
 from mono365.graph.devices import GraphDevices
-from mono365.graph.dev_auth import CredentialFactory, DevelopmentAuthSession
 from mono365.graph.errors import GraphAuthError, GraphTenantMismatchError
 from mono365.graph.models import (
     GraphConfiguration,
@@ -26,28 +25,30 @@ from mono365.graph.models import (
 from mono365.graph.resolver import LiveTargetResolver
 from mono365.graph.store import LiveResolutionStore
 from mono365.graph.users import GraphUsers
+from mono365.powershell.test_sign_in import PowerShellSignInRunner, session_from_sign_in_result
 
 
 class GraphSessionService:
-    """Own one Graph session for deployment MSAL or development Azure Identity."""
+    """Own one Graph session for deployment MSAL or PowerShell test sign-in."""
 
     def __init__(
         self,
         configuration: GraphConfiguration | None,
         *,
         app_factory: AppFactory | None = None,
-        development_credential_factory: CredentialFactory | None = None,
+        powershell_runner: PowerShellSignInRunner | None = None,
         http: HttpSession | None = None,
         clock: Callable[[], datetime] | None = None,
         resolution_store: LiveResolutionStore | None = None,
     ) -> None:
         self._configuration = configuration
         self._app_factory = app_factory
-        self._development_credential_factory = development_credential_factory
+        self._powershell_runner = powershell_runner or PowerShellSignInRunner()
         self._http = http
         self._clock = clock or datetime.now
         self._generation = 0
         self._auth: GraphTokenProvider | None = None
+        self._test_session: GraphSession | None = None
         self._client: GraphClient | None = None
         self._resolver: LiveTargetResolver | None = None
         self.resolutions = resolution_store or LiveResolutionStore()
@@ -62,8 +63,12 @@ class GraphSessionService:
         return (
             GraphAuthMode.DEPLOYMENT
             if self._configuration is not None
-            else GraphAuthMode.DEVELOPMENT
+            else GraphAuthMode.POWERSHELL_TEST
         )
+
+    @property
+    def supports_live_validation(self) -> bool:
+        return self.auth_mode is GraphAuthMode.DEPLOYMENT
 
     @property
     def generation(self) -> int:
@@ -71,6 +76,8 @@ class GraphSessionService:
 
     @property
     def session(self) -> GraphSession | None:
+        if self._test_session is not None:
+            return self._test_session
         return self._auth.public_session if self._auth else None
 
     @property
@@ -89,7 +96,61 @@ class GraphSessionService:
         self.connection = self._disconnected_connection()
 
     def connect(self) -> GraphConnection:
-        mode = self.auth_mode
+        if self.auth_mode is GraphAuthMode.POWERSHELL_TEST:
+            return self._connect_powershell_test()
+        return self._connect_deployment()
+
+    def sign_out(self) -> GraphConnection:
+        self.invalidate()
+        if self._auth is not None:
+            self._auth.sign_out()
+        self._auth = None
+        self._test_session = None
+        self._client = None
+        self._resolver = None
+        self.resolutions.clear()
+        self.resolutions.set_tenant(None)
+        self.connection = self._disconnected_connection()
+        return self.connection
+
+    def _connect_powershell_test(self) -> GraphConnection:
+        mode = GraphAuthMode.POWERSHELL_TEST
+        self.connection = GraphConnection(
+            GraphConnectionState.CONNECTING,
+            auth_mode=mode,
+        )
+        self._auth = None
+        self._client = None
+        self._resolver = None
+        prerequisite = self._powershell_runner.prerequisites_error()
+        if prerequisite is not None:
+            self.connection = GraphConnection(
+                GraphConnectionState.ERROR,
+                safe_message=prerequisite,
+                auth_mode=mode,
+            )
+            return self.connection
+        try:
+            result = self._powershell_runner.sign_in()
+            session = session_from_sign_in_result(result, clock=self._clock)
+        except (GraphAuthError, RuntimeError, ValueError) as error:
+            self.connection = GraphConnection(
+                GraphConnectionState.ERROR,
+                safe_message=str(error),
+                auth_mode=mode,
+            )
+            return self.connection
+
+        self._test_session = session
+        self.connection = GraphConnection(
+            GraphConnectionState.CONNECTED,
+            session=session,
+            auth_mode=mode,
+        )
+        return self.connection
+
+    def _connect_deployment(self) -> GraphConnection:
+        mode = GraphAuthMode.DEPLOYMENT
         tenant_id = (
             self._configuration.tenant_id if self._configuration is not None else None
         )
@@ -98,7 +159,12 @@ class GraphSessionService:
             configured_tenant_id=tenant_id,
             auth_mode=mode,
         )
-        self._auth = self._create_auth_session()
+        self._test_session = None
+        self._auth = GraphAuthSession(
+            self._configuration,
+            app_factory=self._app_factory,
+            clock=self._clock,
+        )
         self._client = GraphClient(self._auth, http=self._http)
         try:
             self._auth.connect()
@@ -158,30 +224,6 @@ class GraphSessionService:
             auth_mode=mode,
         )
         return self.connection
-
-    def sign_out(self) -> GraphConnection:
-        self.invalidate()
-        if self._auth is not None:
-            self._auth.sign_out()
-        self._auth = None
-        self._client = None
-        self._resolver = None
-        self.resolutions.clear()
-        self.resolutions.set_tenant(None)
-        self.connection = self._disconnected_connection()
-        return self.connection
-
-    def _create_auth_session(self) -> GraphTokenProvider:
-        if self._configuration is not None:
-            return GraphAuthSession(
-                self._configuration,
-                app_factory=self._app_factory,
-                clock=self._clock,
-            )
-        return DevelopmentAuthSession(
-            credential_factory=self._development_credential_factory,
-            clock=self._clock,
-        )
 
     def _disconnected_connection(self) -> GraphConnection:
         mode = self.auth_mode

@@ -6,9 +6,11 @@ from collections.abc import Callable
 
 from PyQt6.QtCore import QObject, QRunnable, Qt, QThreadPool, pyqtSignal, pyqtSlot
 
+from mono365.graph.auth_mode import GraphAuthMode
 from mono365.graph.batch import BatchTargetValidator
 from mono365.graph.models import GraphConfiguration, GraphConnection
 from mono365.graph.session import GraphSessionService
+from mono365.powershell.test_sign_in import LIVE_VALIDATION_REQUIRES_DEPLOYMENT_MESSAGE
 from mono365.targets.models import TargetIdentity
 
 
@@ -89,6 +91,12 @@ class GraphStateController(QObject):
         self.connection_changed.emit(connection)
 
     def validate_targets(self, targets: tuple[TargetIdentity, ...]) -> None:
+        if self._service.auth_mode is GraphAuthMode.POWERSHELL_TEST:
+            self.operation_failed.emit(
+                "validate",
+                LIVE_VALIDATION_REQUIRES_DEPLOYMENT_MESSAGE,
+            )
+            return
         resolver = self._service.resolver
         if resolver is None:
             self.operation_failed.emit(

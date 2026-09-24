@@ -116,7 +116,7 @@ def test_normal_graph_panel_has_no_tenant_or_client_line_edits(
     assert "application" not in placeholders
 
 
-def test_deployment_missing_enables_development_sign_in(
+def test_deployment_missing_enables_powershell_test_sign_in(
     qapp: QApplication,
     tmp_path: Path,
 ) -> None:
@@ -124,7 +124,7 @@ def test_deployment_missing_enables_development_sign_in(
     paths.ensure_directories()
     window = MainWindow(paths, SettingsStore(paths.settings_file))
     assert window._settings_view.graph_connect_button.isEnabled()
-    assert "Development sign-in" in window._settings_view.graph_status.text()
+    assert "Coco-compatible test sign-in" in window._settings_view.graph_status.text()
     window.close()
 
 

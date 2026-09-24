@@ -391,11 +391,11 @@ class MainWindow(QMainWindow):
         self._settings_view.update_graph_connection(connection, self._deployment)
         self._home_view.update_graph_connection(connection, self._deployment)
         session = connection.session
-        development = connection.auth_mode is GraphAuthMode.DEVELOPMENT
+        powershell_test = connection.auth_mode is GraphAuthMode.POWERSHELL_TEST
         tenant_label = tenant_header_label(
             self._deployment,
             session_tenant_id=session.tenant_id if session else None,
-            development=development,
+            powershell_test=powershell_test,
         )
         self._tenant_status.setText(f"Tenant: {tenant_label}")
         labels = {

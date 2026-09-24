@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 from PyQt6.QtWidgets import QApplication
 
+from mono365.graph.auth_mode import GraphAuthMode
 from mono365.graph.models import (
     GraphConfiguration,
     GraphConnection,
@@ -54,6 +55,8 @@ class BlockingResolver:
 
 
 class ControllerService:
+    auth_mode = GraphAuthMode.DEPLOYMENT
+
     def __init__(self, resolver=None):
         self.resolver = resolver
         self.resolutions = LiveResolutionStore()

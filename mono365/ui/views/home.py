@@ -103,16 +103,19 @@ class HomeView(QWidget):
         connection: GraphConnection,
         deployment: DeploymentConfig | None,
     ) -> None:
-        development = connection.auth_mode is GraphAuthMode.DEVELOPMENT
+        powershell_test = connection.auth_mode is GraphAuthMode.POWERSHELL_TEST
         session = connection.session
         tenant_label = tenant_header_label(
             deployment,
             session_tenant_id=session.tenant_id if session else None,
-            development=development,
+            powershell_test=powershell_test,
         )
         if deployment is None and session is None:
             self.tenant_panel.set_content("Not connected", "Sign in with Microsoft")
-            self.graph_panel.set_content("Disconnected", "Development sign-in available")
+            self.graph_panel.set_content(
+                "Disconnected",
+                "Coco-compatible test sign-in available",
+            )
             return
         labels = {
             GraphConnectionState.NOT_CONFIGURED: "Disconnected",
@@ -146,8 +149,8 @@ class HomeView(QWidget):
             )
         else:
             detail = (
-                "Development browser authentication"
-                if development
+                "Coco-compatible PowerShell test sign-in"
+                if powershell_test
                 else "Tenant-bound deployment identity"
             )
             self.tenant_panel.set_content(tenant_label, detail)
