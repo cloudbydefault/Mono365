@@ -8,7 +8,7 @@ from datetime import datetime
 from mono365.graph.auth import AppFactory, GraphAuthSession
 from mono365.graph.capabilities import (
     GraphCapability,
-    READ_ONLY_VALIDATION_CAPABILITIES,
+    OPTIONAL_VALIDATION_CAPABILITIES,
 )
 from mono365.graph.client import GraphClient, HttpSession
 from mono365.graph.devices import GraphDevices
@@ -41,6 +41,7 @@ class GraphSessionService:
         self._app_factory = app_factory
         self._http = http
         self._clock = clock or datetime.now
+        self._generation = 0
         self._auth: GraphAuthSession | None = None
         self._client: GraphClient | None = None
         self._resolver: LiveTargetResolver | None = None
@@ -57,6 +58,10 @@ class GraphSessionService:
         return self._configuration
 
     @property
+    def generation(self) -> int:
+        return self._generation
+
+    @property
     def session(self) -> GraphSession | None:
         return self._auth.public_session if self._auth else None
 
@@ -64,25 +69,23 @@ class GraphSessionService:
     def resolver(self) -> LiveTargetResolver | None:
         return self._resolver
 
+    def invalidate(self) -> int:
+        self._generation += 1
+        return self._generation
+
     def configure(self, configuration: GraphConfiguration | None) -> None:
-        old_tenant = (
-            self._configuration.tenant_id if self._configuration is not None else None
-        )
-        new_tenant = configuration.tenant_id if configuration is not None else None
-        if old_tenant != new_tenant:
-            self.sign_out()
+        if configuration == self._configuration:
+            return
+        self.sign_out()
         self._configuration = configuration
         self.connection = GraphConnection(
             GraphConnectionState.DISCONNECTED
             if configuration
             else GraphConnectionState.NOT_CONFIGURED,
-            configured_tenant_id=new_tenant,
+            configured_tenant_id=configuration.tenant_id if configuration else None,
         )
 
-    def connect(
-        self,
-        capabilities: frozenset[GraphCapability] = READ_ONLY_VALIDATION_CAPABILITIES,
-    ) -> GraphConnection:
+    def connect(self) -> GraphConnection:
         configuration = self._configuration
         if configuration is None:
             self.connection = GraphConnection(GraphConnectionState.NOT_CONFIGURED)
@@ -100,16 +103,21 @@ class GraphSessionService:
         if self._client is None:
             self._client = GraphClient(self._auth, http=self._http)
         try:
-            session = self._auth.connect(capabilities)
+            self._auth.connect()
             operator_payload = self._client.get(
                 "/me",
                 capability=GraphCapability.SIGN_IN,
                 params={"$select": "id,displayName,userPrincipalName,mail"},
             )
             operator = _operator(operator_payload)
-            session = self._auth.set_operator(operator)
+            self._auth.set_operator(operator)
+            self._auth.probe_capabilities(OPTIONAL_VALIDATION_CAPABILITIES)
+            session = self._auth.public_session
+            if session is None:
+                raise GraphAuthError("Not connected to Microsoft Graph.")
         except GraphTenantMismatchError as error:
-            self._auth.sign_out()
+            if self._auth is not None:
+                self._auth.sign_out()
             self._auth = None
             self._client = None
             self._resolver = None
@@ -128,7 +136,7 @@ class GraphSessionService:
             )
             return self.connection
 
-        missing = capabilities - session.granted_capabilities
+        missing = OPTIONAL_VALIDATION_CAPABILITIES - session.granted_capabilities
         state = (
             GraphConnectionState.PERMISSION_LIMITED
             if missing
@@ -151,6 +159,7 @@ class GraphSessionService:
         return self.connection
 
     def sign_out(self) -> GraphConnection:
+        self.invalidate()
         if self._auth is not None:
             self._auth.sign_out()
         self._auth = None

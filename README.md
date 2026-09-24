@@ -80,9 +80,14 @@ resolution, validation, preview, explicit execution, and verification.
 ## Read-only Microsoft Graph validation
 
 Mono365 is a desktop public client using MSAL's system-browser interactive
-login and a tenant-specific authority. It uses no client secret, stores tokens
-only in memory, and calls Microsoft Graph v1.0 directly through a GET-only REST
-client. The configured tenant must match the authenticated tenant.
+login and a tenant-specific authority. Interactive sign-in requests only
+`User.Read`. Optional read capabilities are detected silently from already
+granted or admin-consented permissions; live validation never opens extra
+consent prompts. It uses no client secret, stores tokens only in memory, and
+calls Microsoft Graph v1.0 directly through a GET-only REST client. The
+configured tenant must match the authenticated tenant. If baseline sign-in
+succeeds but some validation scopes are missing, Mono365 stays connected in
+permission-limited mode.
 
 Target validation keeps snapshot and live models separate. Users resolve by
 strong object ID first, then UPN, with cautious unique mail fallback. Directory

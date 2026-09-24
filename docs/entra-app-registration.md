@@ -27,22 +27,25 @@ runtime settings and must not be committed to source control.
 
 ## Read-only delegated permissions
 
-Add only the delegated permissions needed by the v0.4 validation features:
+Grant these delegated permissions. Tenant administrators can pre-consent them
+in Entra so operators never see extra prompts after the first sign-in:
 
-- `User.Read` — sign-in and `/me`
+- `User.Read` — required baseline for sign-in and `/me`
 - `User.Read.All` — live user resolution
 - `Device.Read.All` — directory-device resolution using `deviceId`
 - `DeviceManagementManagedDevices.Read.All` — Intune managed-device resolution
 - `DeviceManagementServiceConfig.Read.All` — Windows Autopilot identity
   resolution
 
-No `ReadWrite` permission is required. `Directory.Read.All` is not used as a
-shortcut. Tenant policy may require administrator consent for some read scopes.
-Mono365 remains usable in permission-limited mode when only a subset has been
-consented.
+Mono365's interactive sign-in requests only `User.Read`. Optional validation
+scopes are then detected silently from permissions that are already granted or
+admin-consented. Live target validation never opens additional consent prompts.
+If optional scopes are missing, Mono365 remains connected in permission-limited
+mode and only the available validation features work.
 
-Future action versions will add narrowly scoped permissions incrementally. Do
-not pre-consent future write permissions for v0.4.
+No `ReadWrite` permission is required. `Directory.Read.All` is not used as a
+shortcut. Future action versions will add narrowly scoped permissions
+incrementally. Do not pre-consent future write permissions for v0.4.
 
 ## Session and tenant safety
 
@@ -51,8 +54,11 @@ the configured tenant-specific authority:
 
 `https://login.microsoftonline.com/{tenant-id}`
 
-Mono365 validates the authenticated tenant claim against the configured tenant.
-A mismatch rejects the session and prevents live queries. Tokens stay in MSAL's
-in-memory cache for the application session, are never written to
-`settings.json`, and are cleared from Mono365 state on Sign Out. Restarting the
-application may require signing in again.
+Mono365 validates the authenticated tenant claim against the configured tenant
+when the session is established. Later silent access-token acquisition does not
+require a fresh ID token. A mismatch rejects the session and prevents live
+queries. Changing the configured tenant ID or client ID signs the session out.
+In-flight Graph connect/validate work is ignored after sign-out or a
+configuration change. Tokens stay in MSAL's in-memory cache for the application
+session, are never written to `settings.json`, and are cleared from Mono365
+state on Sign Out. Restarting the application may require signing in again.

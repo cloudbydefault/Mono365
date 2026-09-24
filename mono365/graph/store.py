@@ -27,29 +27,33 @@ class LiveResolutionStore:
             self._tenant_id = normalized
             self.clear()
 
-    def put(self, resolution: LiveTargetResolution) -> None:
-        tenant = resolution.tenant_id.casefold() if resolution.tenant_id else None
-        if tenant != self._tenant_id:
-            self._tenant_id = tenant
-            self._results.clear()
-        self._results[resolution.target.selection_key] = resolution
-        self._notify()
+    def put(self, resolution: LiveTargetResolution) -> bool:
+        return self.put_many((resolution,))
 
-    def put_many(self, resolutions: Iterable[LiveTargetResolution]) -> None:
-        changed = False
-        for resolution in resolutions:
-            tenant = (
-                resolution.tenant_id.casefold()
-                if resolution.tenant_id
-                else self._tenant_id
-            )
-            if self._tenant_id is not None and tenant != self._tenant_id:
-                self._results.clear()
+    def put_many(self, resolutions: Iterable[LiveTargetResolution]) -> bool:
+        batch = tuple(resolutions)
+        if not batch:
+            return False
+        tenants = {
+            resolution.tenant_id.casefold()
+            for resolution in batch
+            if resolution.tenant_id
+        }
+        if len(tenants) > 1:
+            return False
+        tenant = next(iter(tenants)) if tenants else None
+        if (
+            self._tenant_id is not None
+            and tenant is not None
+            and tenant != self._tenant_id
+        ):
+            return False
+        if self._tenant_id is None and tenant is not None:
             self._tenant_id = tenant
+        for resolution in batch:
             self._results[resolution.target.selection_key] = resolution
-            changed = True
-        if changed:
-            self._notify()
+        self._notify()
+        return True
 
     def get(self, target: TargetIdentity) -> LiveTargetResolution | None:
         return self._results.get(target.selection_key)

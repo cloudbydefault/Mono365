@@ -78,6 +78,58 @@ def test_tenant_change_and_signout_clear_results_but_not_target_basket() -> None
     assert targets.count == 1
 
 
+def test_same_tenant_batch_is_accepted() -> None:
+    first, second = _target("1"), _target("2")
+    store = LiveResolutionStore()
+    store.set_tenant(TENANT_A)
+
+    accepted = store.put_many(
+        (
+            _resolution(first, TENANT_A, ResolutionStatus.VERIFIED),
+            _resolution(second, TENANT_A, ResolutionStatus.PERMISSION_MISSING),
+        )
+    )
+
+    assert accepted
+    assert tuple(item.target for item in store.snapshot()) == (first, second)
+
+
+def test_mixed_tenant_batch_is_rejected_without_switching_tenant() -> None:
+    first, second = _target("1"), _target("2")
+    store = LiveResolutionStore()
+    store.set_tenant(TENANT_A)
+    store.put(_resolution(first, TENANT_A, ResolutionStatus.VERIFIED))
+
+    accepted = store.put_many(
+        (
+            _resolution(first, TENANT_A, ResolutionStatus.VERIFIED_CHANGED),
+            _resolution(second, TENANT_B, ResolutionStatus.VERIFIED),
+        )
+    )
+
+    assert not accepted
+    remaining = store.snapshot()
+    assert len(remaining) == 1
+    assert remaining[0].target == first
+    assert remaining[0].status is ResolutionStatus.VERIFIED
+    assert store.tenant_id == TENANT_A
+
+
+def test_cross_tenant_batch_cannot_replace_active_tenant() -> None:
+    target = _target("1")
+    store = LiveResolutionStore()
+    store.set_tenant(TENANT_A)
+    store.put(_resolution(target, TENANT_A, ResolutionStatus.VERIFIED))
+
+    accepted = store.put_many(
+        (_resolution(target, TENANT_B, ResolutionStatus.VERIFIED_CHANGED),)
+    )
+
+    assert not accepted
+    assert store.get(target).status is ResolutionStatus.VERIFIED
+    assert store.tenant_id == TENANT_A
+
+
 def test_batch_validation_preserves_target_order() -> None:
     first, second = _target("1"), _target("2")
 

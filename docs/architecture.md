@@ -119,17 +119,22 @@ configured tenant-specific authority. It has no client secret, certificate,
 ROPC flow, or embedded browser. MSAL token state remains in memory and is not
 part of any UI/session model or settings file.
 
-`GraphCapability` is the central registry for delegated scopes. v0.4 requests
-only `User.Read`, `User.Read.All`, `Device.Read.All`,
-`DeviceManagementManagedDevices.Read.All`, and
-`DeviceManagementServiceConfig.Read.All`. No read-write scope is present.
-Partial consent creates a permission-limited session; resolvers that have their
-required capability continue to work.
+`GraphCapability` is the central registry for delegated scopes. Interactive
+sign-in requests only `User.Read`. Optional validation scopes (`User.Read.All`,
+`Device.Read.All`, `DeviceManagementManagedDevices.Read.All`, and
+`DeviceManagementServiceConfig.Read.All`) are probed with silent MSAL
+acquisition against already-granted or admin-consented permissions. No
+read-write scope is present. Missing optional consent creates a
+permission-limited session rather than failing sign-in; resolvers that have
+their required capability continue to work. Live validation never launches
+additional browser consent prompts.
 
 `GraphClient` exposes GET only. It injects authorization internally, uses
 bounded timeouts and retries for 429/502/503/504, respects `Retry-After`,
 allows one silent reacquisition after 401, parses safe Graph errors and request
-IDs, and never logs headers or tokens.
+IDs, and never logs headers or tokens. Silent token results do not require a
+fresh ID token; an established tenant-bound session is reused unless returned
+`tid` claims conflict.
 
 Snapshot `UserSummary` and `DeviceSummary` remain separate from `LiveUser`,
 `LiveDirectoryDevice`, `LiveManagedDevice`, and `LiveAutopilotDevice`.
@@ -146,10 +151,13 @@ distinct blocked states. Only verified and verified-changed results are marked
 eligible for a future action.
 
 `LiveResolutionStore` is tenant-scoped and session-only. It replaces stale
-results by target key, clears on sign-out or tenant change, retains validation
-timestamps, and never removes the independent snapshot Targets basket.
-`GraphStateController` runs browser sign-in and batch validation outside the Qt
-GUI thread. v0.4 implements no mutation, preview execution, or verification.
+results by target key, clears on sign-out or tenant/client-id change, rejects
+mixed-tenant batches, retains validation timestamps, and never removes the
+independent snapshot Targets basket. `GraphStateController` runs browser
+sign-in and batch validation outside the Qt GUI thread and drops results whose
+session or validation generation no longer matches the current configuration.
+Changing tenant ID or client ID resets authentication. v0.4 implements no
+mutation, preview execution, or verification.
 
 ## Integration boundaries
 

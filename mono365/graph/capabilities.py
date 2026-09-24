@@ -26,7 +26,18 @@ _SCOPES: dict[GraphCapability, str] = {
 }
 
 
-READ_ONLY_VALIDATION_CAPABILITIES = frozenset(GraphCapability)
+BASELINE_CAPABILITIES = frozenset({GraphCapability.SIGN_IN})
+OPTIONAL_VALIDATION_CAPABILITIES = frozenset(
+    {
+        GraphCapability.USERS_READ,
+        GraphCapability.ENTRA_DEVICES_READ,
+        GraphCapability.INTUNE_MANAGED_DEVICES_READ,
+        GraphCapability.AUTOPILOT_DEVICES_READ,
+    }
+)
+READ_ONLY_VALIDATION_CAPABILITIES = (
+    BASELINE_CAPABILITIES | OPTIONAL_VALIDATION_CAPABILITIES
+)
 
 
 def scope_for(capability: GraphCapability) -> str:
