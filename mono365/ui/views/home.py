@@ -1,11 +1,10 @@
-"""Operations dashboard landing view."""
+"""Action-first administration launcher."""
 
 from __future__ import annotations
 
-from datetime import datetime
-
 from PyQt6.QtCore import pyqtSignal
 from PyQt6.QtWidgets import (
+    QFrame,
     QGridLayout,
     QHBoxLayout,
     QLabel,
@@ -27,76 +26,79 @@ from mono365.ui.widgets import StatusPanel
 
 class HomeView(QWidget):
     refresh_requested = pyqtSignal()
+    revoke_sessions_requested = pyqtSignal()
+    disable_users_requested = pyqtSignal()
+    open_identity_requested = pyqtSignal()
+    open_access_requested = pyqtSignal()
+    open_devices_requested = pyqtSignal()
+    open_tools_requested = pyqtSignal()
 
     def __init__(self) -> None:
         super().__init__()
-        heading = QLabel("Operations overview")
+        heading = QLabel("Administration launcher")
         heading.setObjectName("PageTitle")
-        self.refresh_button = QPushButton("Refresh reports")
-        self.refresh_button.clicked.connect(self.refresh_requested.emit)
-        heading_row = QHBoxLayout()
-        heading_row.addWidget(heading)
-        heading_row.addStretch()
-        heading_row.addWidget(self.refresh_button)
-
         subheading = QLabel(
-            "Connect a tenant and report source to begin. "
-            "No operational data is simulated."
+            "Choose an operational action. Live Microsoft Graph is the source of truth; "
+            "report snapshots are optional context."
         )
         subheading.setObjectName("Muted")
+        subheading.setWordWrap(True)
 
-        status_grid = QGridLayout()
-        status_grid.setSpacing(12)
-        self.tenant_panel = StatusPanel(
-            "Tenant",
-            "No tenant connected",
-            "Live target not configured",
+        self.tenant_panel = StatusPanel("Tenant / Graph", "Disconnected", "Sign in from Settings")
+        self.context_panel = StatusPanel(
+            "Operational context",
+            "No report snapshots",
+            "Valid operating state without reports",
         )
-        self.graph_panel = StatusPanel(
-            "Graph connection",
-            "Disconnected",
-            "No authentication attempted",
-        )
-        status_grid.addWidget(self.tenant_panel, 0, 0)
-        status_grid.addWidget(self.graph_panel, 0, 1)
-        self.report_source_panel = StatusPanel(
-            "Report source",
-            "Not configured",
-            "Snapshots provide context only",
-        )
-        status_grid.addWidget(self.report_source_panel, 1, 0)
-        self.report_freshness_panel = StatusPanel(
-            "Report freshness",
-            "No data",
-            "No compatible snapshots found",
-        )
-        status_grid.addWidget(self.report_freshness_panel, 1, 1)
-        status_grid.addWidget(
-            StatusPanel("Recent operations", "No operations", "Audit results will appear here"),
-            2,
-            0,
-        )
-        status_grid.addWidget(
-            StatusPanel(
-                "Quick actions",
-                "Not available",
-                "Actions require live validation",
-            ),
-            2,
-            1,
-        )
-        self.catalog_summary = QLabel("Report catalog has not been refreshed.")
-        self.catalog_summary.setObjectName("Muted")
+
+        categories = QGridLayout()
+        categories.setSpacing(12)
+        categories.addWidget(self._category_card("Identity", "Users and sign-in operations", self.open_identity_requested), 0, 0)
+        categories.addWidget(self._category_card("Access", "Groups, packages, permissions", self.open_access_requested), 0, 1)
+        categories.addWidget(self._category_card("Devices", "Entra and Intune devices", self.open_devices_requested), 1, 0)
+        categories.addWidget(self._category_card("Tools", "Utilities and comparisons", self.open_tools_requested), 1, 1)
+
+        quick = QLabel("Quick actions")
+        quick.setObjectName("SectionTitle")
+        self.revoke_button = QPushButton("Revoke user sessions")
+        self.disable_button = QPushButton("Disable users")
+        quick_row = QHBoxLayout()
+        quick_row.addWidget(self.revoke_button)
+        quick_row.addWidget(self.disable_button)
+        quick_row.addStretch()
+        self.revoke_button.clicked.connect(self.revoke_sessions_requested.emit)
+        self.disable_button.clicked.connect(self.disable_users_requested.emit)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(32, 30, 32, 30)
-        layout.setSpacing(8)
-        layout.addLayout(heading_row)
+        layout.setSpacing(12)
+        layout.addWidget(heading)
         layout.addWidget(subheading)
-        layout.addSpacing(14)
-        layout.addLayout(status_grid)
-        layout.addWidget(self.catalog_summary)
+        layout.addSpacing(8)
+        status_row = QHBoxLayout()
+        status_row.addWidget(self.tenant_panel)
+        status_row.addWidget(self.context_panel)
+        layout.addLayout(status_row)
+        layout.addSpacing(16)
+        layout.addLayout(categories)
+        layout.addSpacing(12)
+        layout.addWidget(quick)
+        layout.addLayout(quick_row)
         layout.addStretch()
+
+    def _category_card(self, title: str, detail: str, signal) -> QFrame:
+        frame = QFrame()
+        frame.setObjectName("CategoryCard")
+        frame_layout = QVBoxLayout(frame)
+        frame_layout.addWidget(QLabel(title))
+        muted = QLabel(detail)
+        muted.setObjectName("Muted")
+        muted.setWordWrap(True)
+        frame_layout.addWidget(muted)
+        button = QPushButton(f"Open {title}")
+        button.clicked.connect(signal.emit)
+        frame_layout.addWidget(button)
+        return frame
 
     def update_graph_connection(
         self,
@@ -110,13 +112,6 @@ class HomeView(QWidget):
             session_tenant_id=session.tenant_id if session else None,
             powershell_test=powershell_test,
         )
-        if deployment is None and session is None:
-            self.tenant_panel.set_content("Not connected", "Sign in with Microsoft")
-            self.graph_panel.set_content(
-                "Disconnected",
-                "PowerShell test sign-in available",
-            )
-            return
         labels = {
             GraphConnectionState.NOT_CONFIGURED: "Disconnected",
             GraphConnectionState.DISCONNECTED: "Disconnected",
@@ -127,89 +122,58 @@ class HomeView(QWidget):
             GraphConnectionState.ERROR: "Error",
         }
         graph_value = labels[connection.state]
-        session = connection.session
-        username = None
-        if session is not None and session.operator is not None:
-            username = (
-                session.operator.user_principal_name
-                or session.operator.display_name
-            )
-        graph_detail = connection.safe_message or "No authentication attempted"
-        if username:
-            graph_detail = username
-        elif connection.state is GraphConnectionState.DISCONNECTED:
-            graph_detail = "Sign in from Settings to validate targets"
-        elif connection.state is GraphConnectionState.PERMISSION_LIMITED:
-            graph_detail = "Some read-only capabilities are unavailable"
-
+        if session and session.operator:
+            username = session.operator.user_principal_name or session.operator.display_name
+            if username:
+                graph_value = f"{graph_value} · {username}"
+        detail = (
+            "PowerShell test sign-in (actions disabled)"
+            if powershell_test
+            else "Deployment MSAL · production actions when permitted"
+        )
         if connection.state is GraphConnectionState.WRONG_TENANT:
             self.tenant_panel.set_content(
-                "Mismatch",
+                "Wrong tenant",
                 "Authenticated tenant was rejected",
             )
         else:
-            detail = (
-                "PowerShell test sign-in"
-                if powershell_test
-                else "Tenant-bound deployment identity"
-            )
-            self.tenant_panel.set_content(tenant_label, detail)
-        self.graph_panel.set_content(graph_value, graph_detail)
+            self.tenant_panel.set_content(tenant_label, f"{graph_value}\n{detail}")
+        actions_enabled = (
+            session is not None
+            and session.allows_production_actions
+            and connection.state
+            in {
+                GraphConnectionState.CONNECTED,
+                GraphConnectionState.PERMISSION_LIMITED,
+            }
+        )
+        self.revoke_button.setEnabled(actions_enabled)
+        self.disable_button.setEnabled(actions_enabled)
 
     def set_refreshing(self, refreshing: bool) -> None:
-        self.refresh_button.setEnabled(not refreshing)
-        self.refresh_button.setText("Refreshing…" if refreshing else "Refresh reports")
+        pass
 
     def update_catalog(self, catalog: CurrentSnapshotCatalog) -> None:
-        self.set_refreshing(False)
         if catalog.source_state is ReportSourceState.NOT_CONFIGURED:
-            self.report_source_panel.set_content(
-                "Not configured",
-                "Choose a report folder in Settings.",
+            self.context_panel.set_content(
+                "No report snapshots",
+                "You can still run live actions",
             )
-            self.report_freshness_panel.set_content("No data", "Report source not configured")
-        elif catalog.source_state is ReportSourceState.UNAVAILABLE:
-            self.report_source_panel.set_content(
-                "Source unavailable",
-                str(catalog.source_directory or "Configured folder cannot be accessed"),
+            return
+        if catalog.source_state is ReportSourceState.UNAVAILABLE:
+            self.context_panel.set_content(
+                "Report source unavailable",
+                "Live actions remain available",
             )
-            self.report_freshness_panel.set_content(
-                "Unavailable",
-                "The configured report folder cannot be scanned.",
-            )
-        else:
-            source_detail = (
-                str(catalog.source_directory)
-                if catalog.source_label == "Shared reports"
-                else f"{catalog.family_count} report families"
-            )
-            self.report_source_panel.set_content(catalog.source_label, source_detail)
-            freshness = catalog.freshness(now=catalog.scanned_at)
-            freshness_label = {
-                FreshnessState.NO_DATA: "No data",
-                FreshnessState.FRESH: "Fresh",
-                FreshnessState.AGING: "Aging",
-                FreshnessState.STALE: "Stale",
-            }[freshness]
-            newest = catalog.newest_snapshot_timestamp
-            freshness_detail = (
-                f"Newest snapshot: {_format_timestamp(newest)}"
-                if newest is not None
-                else "No compatible snapshots found"
-            )
-            self.report_freshness_panel.set_content(
-                freshness_label,
-                freshness_detail,
-            )
-
-        self.catalog_summary.setText(
-            f"{catalog.family_count} families · "
-            f"{catalog.total_compatible_snapshots} compatible snapshots · "
-            f"Last refresh {_format_timestamp(catalog.scanned_at)}"
+            return
+        freshness = catalog.freshness(now=catalog.scanned_at)
+        freshness_label = {
+            FreshnessState.NO_DATA: "No data",
+            FreshnessState.FRESH: "Fresh",
+            FreshnessState.AGING: "Aging",
+            FreshnessState.STALE: "Stale",
+        }[freshness]
+        self.context_panel.set_content(
+            f"{catalog.family_count} report families · {freshness_label}",
+            "Optional operational context only",
         )
-
-
-def _format_timestamp(value: datetime | None) -> str:
-    if value is None:
-        return "Unavailable"
-    return f"{value.day} {value.strftime('%b %Y · %H:%M')}"

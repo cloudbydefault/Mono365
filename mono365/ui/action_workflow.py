@@ -1,0 +1,149 @@
+"""Dialogs for action target entry and execution confirmation."""
+
+from __future__ import annotations
+
+from PyQt6.QtWidgets import (
+    QDialog,
+    QDialogButtonBox,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QMessageBox,
+    QPushButton,
+    QTextEdit,
+    QVBoxLayout,
+)
+
+from mono365.actions.definitions import ACTION_DISABLE_USERS, ACTION_REVOKE_SESSIONS
+from mono365.actions.plan import ActionPlan, TargetEligibility
+from mono365.targets.models import TargetType
+from mono365.targets.selection import TargetSelectionStore
+
+
+class ActionTargetChooserDialog(QDialog):
+    def __init__(
+        self,
+        action_label: str,
+        targets: TargetSelectionStore,
+        parent=None,
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(action_label)
+        self._paste_result: str | None = None
+        self._use_basket = False
+        basket_count = len(
+            tuple(item for item in targets.snapshot() if item.target_type is TargetType.USER)
+        )
+
+        layout = QVBoxLayout(self)
+        layout.addWidget(
+            QLabel(
+                "Add live user targets by pasting UPNs or Entra object IDs. "
+                "Report snapshots are optional."
+            )
+        )
+        self._paste = QTextEdit()
+        self._paste.setPlaceholderText("user@contoso.com\n11111111-1111-4111-8111-111111111111")
+        layout.addWidget(self._paste)
+
+        buttons = QHBoxLayout()
+        use_basket = QPushButton(f"Use selected targets ({basket_count})")
+        use_basket.setEnabled(basket_count > 0)
+        use_basket.clicked.connect(self._choose_basket)
+        continue_button = QPushButton("Continue with pasted users")
+        continue_button.clicked.connect(self._choose_paste)
+        buttons.addWidget(use_basket)
+        buttons.addStretch()
+        buttons.addWidget(continue_button)
+        layout.addLayout(buttons)
+
+        cancel = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
+        cancel.rejected.connect(self.reject)
+        layout.addWidget(cancel)
+        self._targets = targets
+
+    def _choose_basket(self) -> None:
+        self._use_basket = True
+        self.accept()
+
+    def _choose_paste(self) -> None:
+        self._paste_result = self._paste.toPlainText()
+        self.accept()
+
+    @property
+    def use_basket(self) -> bool:
+        return self._use_basket
+
+    @property
+    def pasted_text(self) -> str:
+        return self._paste_result or ""
+
+
+class ActionConfirmDialog(QDialog):
+    def __init__(self, plan: ActionPlan, parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Confirm action")
+        layout = QVBoxLayout(self)
+        layout.addWidget(QLabel(f"Action: {plan.action_label}"))
+        layout.addWidget(QLabel(f"Targets: {plan.eligible_target_count}"))
+        layout.addWidget(QLabel(f"Tenant: {plan.tenant_id}"))
+        layout.addWidget(
+            QLabel(
+                "This will change live Microsoft 365 state for the selected users."
+            )
+        )
+        warnings = _plan_warnings(plan)
+        if warnings:
+            warning_box = QLabel("\n".join(warnings))
+            warning_box.setWordWrap(True)
+            layout.addWidget(warning_box)
+        self._typed: QLineEdit | None = None
+        if plan.action_id == ACTION_DISABLE_USERS:
+            layout.addWidget(QLabel("Type DISABLE to confirm:"))
+            self._typed = QLineEdit()
+            layout.addWidget(self._typed)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Yes | QDialogButtonBox.StandardButton.Cancel
+        )
+        if plan.action_id == ACTION_DISABLE_USERS:
+            buttons.button(QDialogButtonBox.StandardButton.Yes).setText("Execute")
+            buttons.button(QDialogButtonBox.StandardButton.Yes).setEnabled(False)
+            self._typed.textChanged.connect(
+                lambda text: buttons.button(
+                    QDialogButtonBox.StandardButton.Yes
+                ).setEnabled(text.strip().upper() == "DISABLE")
+            )
+        else:
+            buttons.button(QDialogButtonBox.StandardButton.Yes).setText("Execute")
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+
+def _plan_warnings(plan: ActionPlan) -> tuple[str, ...]:
+    messages: list[str] = []
+    for item in plan.targets:
+        for warning in item.warnings:
+            label = item.target.user_principal_name or item.target.display_name or "Target"
+            messages.append(f"{label}: {warning}")
+    if plan.action_id == ACTION_REVOKE_SESSIONS and not any(
+        "Mono365 session" in message for message in messages
+    ):
+        operator_id = plan.operator.object_id
+        for item in plan.targets:
+            target_id = item.target.object_id
+            if (
+                target_id
+                and target_id.casefold() == operator_id.casefold()
+                and item.eligibility is TargetEligibility.ELIGIBLE
+            ):
+                messages.append(
+                    "The signed-in operator is included. The current Mono365 "
+                    "session may be affected."
+                )
+                break
+    return tuple(messages)
+
+
+def inform_action_blocked(parent, message: str) -> None:
+    QMessageBox.warning(parent, "Action blocked", message)

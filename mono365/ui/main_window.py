@@ -38,6 +38,11 @@ from mono365.reports.models import (
 )
 from mono365.reports.presentation import format_settings_scan_summary
 from mono365.reports.service import CurrentSnapshotService
+from mono365.actions.audit import ActionAuditStore
+from mono365.actions.definitions import ACTION_DISABLE_USERS, ACTION_REVOKE_SESSIONS
+from mono365.actions.plan import ActionStatus
+from mono365.ui.action_state import ActionFlowController
+from mono365.ui.action_workflow import ActionConfirmDialog, ActionTargetChooserDialog, inform_action_blocked
 from mono365.ui.command_palette import CommandPalette
 from mono365.ui.commands import Command, CommandRegistry
 from mono365.ui.current_data_state import CurrentDataController
@@ -49,6 +54,7 @@ from mono365.ui.targets import TargetBasketDialog
 from mono365.ui.views.access import AccessView
 from mono365.ui.views.action_center import ActionCenterView
 from mono365.ui.views.activity import ActivityView
+from mono365.ui.views.tools import ToolsView
 from mono365.ui.views.devices import DevicesView
 from mono365.ui.views.exchange import ExchangeView
 from mono365.ui.views.groups import GroupsView
@@ -81,10 +87,14 @@ class MainWindow(QMainWindow):
         self._settings = settings or self._load_settings()
         self._deployment = self._load_deployment()
         self._targets = TargetSelectionStore()
-        self._graph_controller = GraphStateController(
-            graph_service
-            or GraphSessionService(graph_configuration_from(self._deployment))
+        graph_service = graph_service or GraphSessionService(
+            graph_configuration_from(self._deployment)
         )
+        self._graph_controller = GraphStateController(graph_service)
+        self._audit_store = ActionAuditStore(self._paths.activity_audit_file)
+        self._action_flow = ActionFlowController(graph_service, self._audit_store)
+        self._action_center_view = ActionCenterView()
+        self._activity_view = ActivityView(self._audit_store)
         self._current_data_controller = CurrentDataController(CurrentDataService())
         self._home_view = HomeView()
         self._identities_view = IdentitiesView(
@@ -93,6 +103,7 @@ class MainWindow(QMainWindow):
             self._graph_controller.service.resolutions,
             graph=self._graph_controller,
         )
+        self._tools_view = ToolsView()
         self._devices_view = DevicesView(
             self._current_data_controller,
             self._targets,
@@ -134,6 +145,34 @@ class MainWindow(QMainWindow):
         self._palette_shortcut = QShortcut(QKeySequence(shortcut_sequence), self)
         self._palette_shortcut.activated.connect(self._palette.open)
 
+        self._home_view.revoke_sessions_requested.connect(
+            lambda: self._start_action(ACTION_REVOKE_SESSIONS)
+        )
+        self._home_view.disable_users_requested.connect(
+            lambda: self._start_action(ACTION_DISABLE_USERS)
+        )
+        self._home_view.open_identity_requested.connect(
+            lambda: self.navigate_to("identities")
+        )
+        self._home_view.open_access_requested.connect(
+            lambda: self.navigate_to("access")
+        )
+        self._home_view.open_devices_requested.connect(
+            lambda: self.navigate_to("devices")
+        )
+        self._home_view.open_tools_requested.connect(
+            lambda: self.navigate_to("tools")
+        )
+        self._identities_view.action_requested.connect(self._start_action)
+        self._action_center_view.set_execute_handler(self._confirm_and_execute)
+        self._action_flow.plan_changed.connect(self._action_plan_changed)
+        self._action_flow.preflight_changed.connect(self._action_preflight_changed)
+        self._action_flow.preparation_started.connect(self._action_preparation_started)
+        self._action_flow.preparation_failed.connect(self._action_preparation_failed)
+        self._action_flow.busy_changed.connect(self._action_busy_changed)
+        self._action_flow.execution_completed.connect(self._action_execution_done)
+        self._action_flow.execution_failed.connect(self._action_execution_failed)
+        self._action_flow.audit_warning.connect(self._action_audit_warning)
         self._home_view.refresh_requested.connect(self._report_controller.refresh)
         self._settings_view.test_requested.connect(
             self._report_controller.test_candidate
@@ -196,6 +235,22 @@ class MainWindow(QMainWindow):
                 keywords=("selected mode", "basket"),
             )
         )
+        self._commands.register(
+            Command(
+                command_id="action.revoke_sessions",
+                label="Revoke user sessions",
+                handler=lambda: self._start_action(ACTION_REVOKE_SESSIONS),
+                keywords=("identity", "sessions", "revoke"),
+            )
+        )
+        self._commands.register(
+            Command(
+                command_id="action.disable_users",
+                label="Disable users",
+                handler=lambda: self._start_action(ACTION_DISABLE_USERS),
+                keywords=("identity", "disable", "users"),
+            )
+        )
         self._targets.subscribe(self._targets_changed)
 
         self.navigate_to("home")
@@ -218,17 +273,30 @@ class MainWindow(QMainWindow):
 
         primary = (
             ("home", "Home", self._home_view),
-            ("identities", "Identities", self._identities_view),
-            ("groups", "Groups", GroupsView()),
-            ("devices", "Devices", self._devices_view),
+            ("identities", "Identity", self._identities_view),
             ("access", "Access", AccessView()),
-            ("exchange", "Exchange", ExchangeView()),
+            ("devices", "Devices", self._devices_view),
+            ("tools", "Tools", self._tools_view),
         )
         secondary = (
-            ("action_center", "Action Center", ActionCenterView()),
-            ("activity", "Activity", ActivityView()),
+            ("action_center", "Action Center", self._action_center_view),
+            ("activity", "Activity", self._activity_view),
             ("settings", "Settings", self._settings_view),
         )
+        for key, label, view in (
+            ("groups", "Groups", GroupsView()),
+            ("exchange", "Exchange", ExchangeView()),
+        ):
+            index = self._stack.addWidget(view)
+            self._view_indexes[key] = index
+            self._commands.register(
+                Command(
+                    command_id=f"navigate.{key}",
+                    label=f"Go to {label}",
+                    handler=lambda section=key: self.navigate_to(section),
+                    keywords=("navigation", label),
+                )
+            )
 
         for key, label, factory in primary:
             layout.addWidget(self._add_section(key, label, factory))
@@ -484,3 +552,92 @@ class MainWindow(QMainWindow):
     def _targets_changed(self, targets: tuple[TargetIdentity, ...]) -> None:
         if hasattr(self, "_targets_button"):
             self._targets_button.setText(f"Targets: {len(targets)}")
+
+    def _start_action(self, action_id: str) -> None:
+        session = self._graph_controller.service.session
+        if session is None or not session.allows_production_actions:
+            inform_action_blocked(
+                self,
+                "Deployment authentication is required for production actions.",
+            )
+            return
+        try:
+            self._action_flow.start_action(action_id)
+        except ValueError as error:
+            inform_action_blocked(self, str(error))
+            return
+        self.navigate_to("action_center")
+        dialog = ActionTargetChooserDialog(
+            self._action_flow.plan.action_label if self._action_flow.plan else action_id,
+            self._targets,
+            self,
+        )
+        if dialog.exec() != dialog.DialogCode.Accepted:
+            self._action_flow.clear_plan()
+            self._action_center_view.show_plan(None, None)
+            return
+        try:
+            if dialog.use_basket:
+                self._action_flow.prepare_basket_targets(self._targets.snapshot())
+            else:
+                self._action_flow.prepare_manual_input(dialog.pasted_text)
+        except ValueError as error:
+            inform_action_blocked(self, str(error))
+            self._action_flow.clear_plan()
+            return
+
+    def _action_plan_changed(self, plan) -> None:
+        self._refresh_action_center()
+
+    def _action_preflight_changed(self, _preflight) -> None:
+        self._refresh_action_center()
+
+    def _action_preparation_started(self) -> None:
+        self._action_center_view.set_busy(
+            True,
+            message="Preparing preview… resolving live targets.",
+        )
+
+    def _action_preparation_failed(self, message: str) -> None:
+        inform_action_blocked(self, message)
+
+    def _action_busy_changed(self, busy: bool) -> None:
+        if busy and self._action_flow.plan and self._action_flow.plan.status is ActionStatus.EXECUTING:
+            self._action_center_view.set_busy(True, message="Executing action…")
+        elif not busy:
+            self._refresh_action_center()
+
+    def _refresh_action_center(self) -> None:
+        self._action_center_view.show_plan(
+            self._action_flow.plan,
+            self._action_flow.preflight,
+            execution=self._action_flow.last_execution,
+            busy=self._action_flow.busy,
+        )
+
+    def _confirm_and_execute(self) -> None:
+        plan = self._action_flow.plan
+        if plan is None or not plan.ready_to_confirm:
+            return
+        if plan.status is not ActionStatus.PREVIEW_READY:
+            self._action_flow.refresh_preflight()
+            plan = self._action_flow.plan
+        if plan is None or plan.status is not ActionStatus.PREVIEW_READY:
+            inform_action_blocked(self, "Resolve blocked targets before executing.")
+            return
+        dialog = ActionConfirmDialog(plan, self)
+        if dialog.exec() != dialog.DialogCode.Accepted:
+            return
+        self._action_flow.confirm_plan()
+        self._action_flow.execute()
+
+    def _action_execution_done(self, _outcome) -> None:
+        self._refresh_action_center()
+        self._activity_view.refresh()
+
+    def _action_execution_failed(self, message: str) -> None:
+        self._refresh_action_center()
+        inform_action_blocked(self, message)
+
+    def _action_audit_warning(self, message: str) -> None:
+        inform_action_blocked(self, message)

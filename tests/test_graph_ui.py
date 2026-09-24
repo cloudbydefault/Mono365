@@ -96,7 +96,7 @@ def test_header_connection_and_wrong_tenant_states(
     )
     assert window._graph_status.text() == "Graph: Wrong tenant"
     assert "Wrong tenant" in window._settings_view.graph_status.text()
-    assert window._home_view.graph_panel.value_label.text() == "Wrong tenant"
+    assert "Wrong tenant" in window._home_view.tenant_panel.value_label.text()
     window.close()
 
 

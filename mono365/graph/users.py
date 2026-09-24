@@ -9,7 +9,9 @@ from mono365.graph.client import GraphClient
 from mono365.graph.models import LiveUser
 
 
-_SELECT = "id,displayName,userPrincipalName,mail,accountEnabled,userType"
+_SELECT = (
+    "id,displayName,userPrincipalName,mail,accountEnabled,userType,externalUserState"
+)
 
 
 class GraphUsers:
@@ -23,6 +25,22 @@ class GraphUsers:
             params={"$select": _SELECT},
         )
         return _live_user(payload)
+
+    def find_by_upn(self, upn: str) -> tuple[LiveUser, ...]:
+        escaped = upn.replace("'", "''")
+        payload = self._client.get(
+            "/users",
+            capability=GraphCapability.USERS_READ,
+            params={
+                "$filter": f"userPrincipalName eq '{escaped}'",
+                "$select": _SELECT,
+                "$top": "2",
+            },
+        )
+        values = payload.get("value")
+        if not isinstance(values, list):
+            return ()
+        return tuple(_live_user(item) for item in values if isinstance(item, dict))
 
     def find_by_mail(self, mail: str) -> tuple[LiveUser, ...]:
         escaped = mail.replace("'", "''")
@@ -56,6 +74,7 @@ def _live_user(payload: dict[str, object]) -> LiveUser:
             else None
         ),
         user_type=_text(payload.get("userType")),
+        external_user_state=_text(payload.get("externalUserState")),
     )
 
 

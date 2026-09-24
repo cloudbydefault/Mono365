@@ -42,6 +42,10 @@ class AppPaths:
     def deployment_file(self) -> Path:
         return self.root / "deployment.json"
 
+    @property
+    def activity_audit_file(self) -> Path:
+        return self.config / "activity_audit.jsonl"
+
     def ensure_directories(self) -> None:
         """Create the runtime directory layout when the application starts."""
 

@@ -15,9 +15,9 @@ Status definitions:
 
 - Create User — **PLANNED**
 - Invite Guest — **PLANNED**
-- Offboard Users — **FOUNDATION** (targets and provenance only)
-- Revoke User Sessions — **FOUNDATION**
-- Disable Users — **FOUNDATION**
+- Offboard Users — **FOUNDATION** (launcher visible; not implemented)
+- Revoke User Sessions — **IMPLEMENTED** (live Graph, preview, confirmation, audit)
+- Disable Users — **IMPLEMENTED** (live Graph, preview, typed confirmation, verify)
 - Delete Users — **FOUNDATION**
 - Reset Password — **FOUNDATION**
 - Temporary Access Pass — **FOUNDATION**
@@ -67,6 +67,8 @@ Status definitions:
 - Tenant-changing Graph and Exchange actions — **PLANNED** behind explicit
   resolution, validation, preview, execution, verification, and audit stages.
 
-Mono365 now validates snapshot targets against live Microsoft 365 before future
-actions. This does not make any Coco mutation implemented: v0.4 ends at
-read-only validation and preserves every action as FOUNDATION or PLANNED.
+Mono365 preserves Coco's fast operational launcher workflow while using live
+Graph validation, explicit preview, confirmation, execution, verification where
+meaningful, and structured audit. v0.5 implements the first Identity mutations
+(Revoke User Sessions and Disable Users); other Coco operations remain
+FOUNDATION or PLANNED.

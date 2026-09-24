@@ -106,6 +106,34 @@ Admin consent may be required for directory-wide read scopes. Mono365 requests
 only `User.Read` at interactive sign-in and probes optional scopes silently
 after connection in deployment mode.
 
+## Action permissions (v0.5)
+
+Production Identity actions use separate least-privilege delegated permissions.
+Grant these only when operators should run mutations from Mono365:
+
+| Permission | Purpose |
+| --- | --- |
+| `User.RevokeSessions.All` | Revoke user sign-in sessions |
+| `User.EnableDisableAccount.All` | Disable user accounts |
+
+`User.Read.All` remains required for Disable User live state and post-change
+verification (`accountEnabled`). These action permissions require administrator
+consent. Mono365 probes them silently after deployment sign-in; it does not
+prompt for them during baseline `User.Read` interactive login.
+
+Do not substitute broader permissions such as `Directory.ReadWrite.All` or
+`User.ReadWrite.All` when these scoped permissions are sufficient.
+
+Disable User also requires a supported Microsoft Entra administrator role in
+addition to the delegated Graph permissions above. Mono365 does not infer
+operator roles in v0.5; Graph `403` responses are shown as safe authorization
+failures.
+
+- For ordinary user accounts, **User Administrator** is the least-privileged
+  supported Entra role for disabling accounts.
+- For privileged administrator accounts, **Privileged Authentication
+  Administrator** is required, subject to Entra sensitive-action rules.
+
 ## Token and secret handling
 
 Access tokens, refresh tokens, and MSAL account caches stay in process memory
