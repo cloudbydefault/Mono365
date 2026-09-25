@@ -480,11 +480,13 @@ class MainWindow(QMainWindow):
         self._settings_view.set_deployment(deployment)
         if deployment_identity(deployment) != previous_identity:
             self._action_flow.clear_ephemeral_credentials()
+            self._action_flow.clear_password_reset_configuration()
             self._graph_controller.configure(graph_configuration_from(deployment))
         self._update_graph_connection(self._graph_controller.service.connection)
 
     def _handle_graph_sign_out(self) -> None:
         self._action_flow.clear_ephemeral_credentials()
+        self._action_flow.clear_password_reset_configuration()
         self._graph_controller.sign_out()
 
     def _update_graph_connection(self, connection: GraphConnection) -> None:
@@ -621,8 +623,9 @@ class MainWindow(QMainWindow):
     def _action_plan_changed(self, plan) -> None:
         self._refresh_action_center()
 
-    def _action_preflight_changed(self, _preflight) -> None:
+    def _action_preflight_changed(self, preflight) -> None:
         self._refresh_action_center()
+        self._maybe_prompt_password_reset_options(preflight)
 
     def _action_preparation_started(self) -> None:
         self._action_center_view.set_busy(
@@ -640,16 +643,52 @@ class MainWindow(QMainWindow):
             self._refresh_action_center()
 
     def _refresh_action_center(self) -> None:
+        plan = self._action_flow.plan
+        password_ready = True
+        summary = None
+        if plan is not None and plan.action_id == ACTION_RESET_PASSWORD:
+            password_ready = self._action_flow.password_reset_configured
+            summary = self._action_flow.password_reset_preview_summary
         self._action_center_view.show_plan(
             self._action_flow.plan,
             self._action_flow.preflight,
             execution=self._action_flow.last_execution,
             busy=self._action_flow.busy,
+            password_reset_summary=summary,
+            password_reset_ready=password_ready,
         )
+
+    def _maybe_prompt_password_reset_options(self, preflight) -> None:
+        plan = self._action_flow.plan
+        if plan is None or plan.action_id != ACTION_RESET_PASSWORD:
+            return
+        if preflight is None or not preflight.ready_for_preview:
+            return
+        if self._action_flow.password_reset_configured:
+            return
+        from mono365.ui.password_reset_dialog import PasswordResetOptionsDialog
+
+        dialog = PasswordResetOptionsDialog(plan.targets, self)
+        if dialog.exec() != dialog.DialogCode.Accepted or dialog.options is None:
+            self._action_flow.clear_plan()
+            self._action_center_view.show_plan(None, None)
+            return
+        self._action_flow.configure_password_reset(
+            dialog.options,
+            manual_password=dialog.manual_password,
+        )
+        dialog.deleteLater()
+        self._refresh_action_center()
 
     def _confirm_and_execute(self) -> None:
         plan = self._action_flow.plan
         if plan is None or not plan.ready_to_confirm:
+            return
+        if (
+            plan.action_id == ACTION_RESET_PASSWORD
+            and not self._action_flow.password_reset_configured
+        ):
+            inform_action_blocked(self, "Configure password reset options before executing.")
             return
         if plan.status is not ActionStatus.PREVIEW_READY:
             self._action_flow.refresh_preflight()

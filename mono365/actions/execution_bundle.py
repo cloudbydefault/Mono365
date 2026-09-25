@@ -20,6 +20,7 @@ class BoundActionExecution:
     mutation: GraphMutationClient
     users: GraphUsers
     auth_ops: GraphAuthOperations
+    password_reset_by_target: dict[str, str] | None = None
 
 
 @dataclass(frozen=True, slots=True)

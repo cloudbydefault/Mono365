@@ -84,7 +84,7 @@ def _reset_post_result(**kwargs) -> GraphMutationResult:
         "success": True,
         "status": 202,
         "request_id": "rid",
-        "payload": {"newPassword": SENTINEL},
+        "payload": None,
         "location": LOCATION,
     }
     defaults.update(kwargs)
@@ -106,14 +106,13 @@ def test_capability_mapping() -> None:
     )
 
 
-def test_synced_user_password_reset_blocked() -> None:
+def test_synced_user_password_reset_not_blocked() -> None:
     reason = reset_password_block_reason(
         _user(on_premises_sync_enabled=True),
         operator_object_id=OPERATOR,
         target_object_id=TARGET,
     )
-    assert reason is not None
-    assert "on-premises" in reason
+    assert reason is None
 
 
 def test_location_preserves_query_and_validates_user() -> None:
@@ -196,7 +195,7 @@ def test_reset_case_a_verified_success() -> None:
         AuthOperationStatus.SUCCEEDED
     )
     outcome = execute_reset_password(
-        _target(), mutation, auth_ops, operation_id="op-1"
+        _target(), mutation, auth_ops, operation_id="op-1", new_password=SENTINEL
     )
     auth_ops.poll_until_terminal.assert_called_once_with(
         LOCATION,
@@ -217,7 +216,9 @@ def test_reset_case_b_acknowledged_delayed() -> None:
         AuthOperationStatus.RUNNING,
         "Password reset was accepted and is still processing.",
     )
-    outcome = execute_reset_password(_target(), mutation, auth_ops, operation_id="op-1")
+    outcome = execute_reset_password(
+        _target(), mutation, auth_ops, operation_id="op-1", new_password=SENTINEL
+    )
     assert outcome.result.verification is VerificationState.ACKNOWLEDGED_DELAYED
     assert outcome.credential is not None
     assert "processing" in (outcome.result.safe_error or "").casefold()
@@ -231,47 +232,28 @@ def test_reset_case_c_unverified_poll_unknown() -> None:
         AuthOperationStatus.UNKNOWN,
         "Password reset status could not be verified.",
     )
-    outcome = execute_reset_password(_target(), mutation, auth_ops, operation_id="op-1")
+    outcome = execute_reset_password(
+        _target(), mutation, auth_ops, operation_id="op-1", new_password=SENTINEL
+    )
     assert outcome.result.outcome is TargetOutcome.UNCERTAIN
     assert outcome.result.verification is VerificationState.UNCERTAIN
     assert outcome.credential is not None
     assert outcome.credential.status_note is not None
-    assert "unverified" in outcome.credential.status_note.casefold()
+    assert "could not be verified" in outcome.credential.status_note.casefold()
 
 
 def test_reset_case_c_no_location_with_password() -> None:
     mutation = MagicMock()
     mutation.post.return_value = _reset_post_result(location=None)
     outcome = execute_reset_password(
-        _target(), mutation, MagicMock(), operation_id="op-1"
+        _target(),
+        mutation,
+        MagicMock(),
+        operation_id="op-1",
+        new_password=SENTINEL,
     )
     assert outcome.result.verification is VerificationState.ACKNOWLEDGED_DELAYED
     assert outcome.credential is not None
-
-
-def test_reset_case_b_lro_succeeded_without_generated_password() -> None:
-    mutation = MagicMock()
-    mutation.post.return_value = _reset_post_result(payload={})
-    auth_ops = MagicMock()
-    auth_ops.poll_until_terminal.return_value = AuthOperationPollResult(
-        AuthOperationStatus.SUCCEEDED
-    )
-    outcome = execute_reset_password(_target(), mutation, auth_ops, operation_id="op-1")
-    assert outcome.result.outcome is TargetOutcome.UNCERTAIN
-    assert outcome.result.verification is VerificationState.UNCERTAIN
-    assert outcome.credential is None
-    assert "generated" in (outcome.result.safe_error or "").casefold()
-
-
-def test_reset_case_d_no_location_without_password() -> None:
-    mutation = MagicMock()
-    mutation.post.return_value = _reset_post_result(location=None, payload={})
-    outcome = execute_reset_password(
-        _target(), mutation, MagicMock(), operation_id="op-1"
-    )
-    assert outcome.result.outcome is TargetOutcome.UNCERTAIN
-    assert outcome.result.verification is VerificationState.UNCERTAIN
-    assert outcome.credential is None
 
 
 def test_reset_case_e_lro_failed_discards_password() -> None:
@@ -282,7 +264,9 @@ def test_reset_case_e_lro_failed_discards_password() -> None:
         AuthOperationStatus.FAILED,
         "Password reset failed.",
     )
-    outcome = execute_reset_password(_target(), mutation, auth_ops, operation_id="op-1")
+    outcome = execute_reset_password(
+        _target(), mutation, auth_ops, operation_id="op-1", new_password=SENTINEL
+    )
     assert outcome.result.outcome is TargetOutcome.FAILED
     assert outcome.credential is None
 
@@ -294,7 +278,9 @@ def test_reset_passes_retry_after_to_poller() -> None:
     auth_ops.poll_until_terminal.return_value = AuthOperationPollResult(
         AuthOperationStatus.SUCCEEDED
     )
-    execute_reset_password(_target(), mutation, auth_ops, operation_id="op-1")
+    execute_reset_password(
+        _target(), mutation, auth_ops, operation_id="op-1", new_password=SENTINEL
+    )
     auth_ops.poll_until_terminal.assert_called_once_with(
         LOCATION,
         expected_user_object_id=TARGET,
@@ -314,13 +300,14 @@ def test_password_reset_endpoint_and_secret_extraction() -> None:
         mutation,
         auth_ops,
         operation_id="op-1",
+        new_password=SENTINEL,
     )
     path = mutation.post.call_args.args[0]
     assert password_reset_path(TARGET).endswith(
         "28c10230-6103-485e-b985-444c60001490/resetPassword"
     )
     assert path == password_reset_path(TARGET)
-    assert mutation.post.call_args.kwargs["json_body"] == {}
+    assert mutation.post.call_args.kwargs["json_body"] == {"newPassword": SENTINEL}
     assert SENTINEL not in repr(outcome.credential)
     assert outcome.result.requested_change == "Reset password"
 
@@ -335,8 +322,9 @@ def test_password_reset_network_ambiguity_is_uncertain() -> None:
         mutation,
         MagicMock(),
         operation_id="op-1",
+        new_password=SENTINEL,
     )
-    assert outcome.credential is None
+    assert outcome.credential is not None
     assert outcome.result.outcome.value == "uncertain"
 
 
@@ -380,6 +368,7 @@ def test_sentinel_pipeline_through_executor_audit_and_action_center(
         mutation,
         MagicMock(),
         auth_ops=auth_ops,
+        password_reset_by_target={TARGET: SENTINEL},
     )
     assert credentials[0].secret_value == SENTINEL
     assert SENTINEL not in repr(finished)

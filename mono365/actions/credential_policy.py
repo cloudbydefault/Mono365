@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from mono365.graph.models import LiveUser
 
-_SYNCED_PASSWORD_MESSAGE = (
-    "This user is synchronized from on-premises. Mono365 v0.6 does not yet "
-    "submit administrator-defined passwords for hybrid password reset."
+SYNCED_PASSWORD_WRITEBACK_WARNING = (
+    "This account is synchronized from on-premises. Password reset requires "
+    "Microsoft Entra password writeback to be configured and permitted."
 )
 _EXTERNAL_PASSWORD_MESSAGE = (
     "Password reset must be performed in the user's home tenant."
@@ -34,8 +34,6 @@ def reset_password_block_reason(
         return None
     if target_object_id.casefold() == operator_object_id.casefold():
         return _SELF_PASSWORD_MESSAGE
-    if user.on_premises_sync_enabled is True:
-        return _SYNCED_PASSWORD_MESSAGE
     if user.external_user_state is not None:
         return _EXTERNAL_PASSWORD_MESSAGE
     if user.user_type is not None and user.user_type.casefold() == "guest":

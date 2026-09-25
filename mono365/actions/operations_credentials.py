@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
-from urllib.parse import quote
 
 from mono365.actions.ephemeral import EphemeralCredential, EphemeralCredentialKind
 from mono365.actions.plan import (
@@ -29,7 +28,7 @@ from mono365.graph.mutation import GraphMutationClient
 
 _PERMISSION_MESSAGE = (
     "The delegated permission or signed-in administrator role may not permit "
-    "this operation for the selected user."
+    "password reset for this user."
 )
 _UNCERTAIN_MESSAGE = (
     "Microsoft Graph did not return a definitive result. Verify the target "
@@ -38,15 +37,11 @@ _UNCERTAIN_MESSAGE = (
 _PASSWORD_DETAIL = "Temporary password generated and shown securely."
 _TAP_DETAIL = "Temporary Access Pass created and shown securely."
 _UNVERIFIED_RESET_NOTE = (
-    "A temporary password was returned, but the final reset status could not "
-    "be verified. Treat it as unverified until you confirm sign-in behavior."
+    "Reset outcome could not be verified. This may be the user's new password. "
+    "Do not retry blindly."
 )
 _PROCESSING_MESSAGE = "Password reset was accepted and is still processing."
-_MISSING_GENERATED_PASSWORD_MESSAGE = (
-    "Microsoft Graph reported that the reset completed, but the generated "
-    "temporary password was not returned. Verify the account before attempting "
-    "another reset."
-)
+_VERIFIED_STATUS_NOTE = "Verified · Change required at next sign-in"
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,61 +56,54 @@ def execute_reset_password(
     auth_ops: GraphAuthOperations,
     *,
     operation_id: str,
+    new_password: str,
 ) -> CredentialTargetOutcome:
     assert target.object_id is not None
     path = password_reset_path(target.object_id)
+    pre_state = _pre_state(target)
     try:
         result = mutation.post(
             path,
             capability=GraphCapability.USER_RESET_PASSWORD,
-            json_body={},
+            json_body={"newPassword": new_password},
         )
     except GraphPermissionError:
         return CredentialTargetOutcome(
-            _failed(target, _PERMISSION_MESSAGE, None),
+            _failed(target, _PERMISSION_MESSAGE, None, pre_state=pre_state),
         )
     except GraphNetworkError as error:
-        return CredentialTargetOutcome(
-            _uncertain(
-                target,
-                error.details.message or _UNCERTAIN_MESSAGE,
-                None,
-                requested_change="Reset password",
-            ),
+        return _uncertain_with_password(
+            target,
+            error.details.message or _UNCERTAIN_MESSAGE,
+            None,
+            operation_id=operation_id,
+            new_password=new_password,
+            pre_state=pre_state,
         )
     except GraphRequestError as error:
         return CredentialTargetOutcome(
-            _failed(target, error.details.message, error.details.request_id),
+            _failed(target, error.details.message, error.details.request_id, pre_state=pre_state),
         )
 
-    secret = _extract_password(result.payload)
-    credential = _password_credential(target, operation_id, secret) if secret else None
+    credential = _password_credential(
+        target,
+        operation_id,
+        new_password,
+        status_note=_VERIFIED_STATUS_NOTE,
+    )
 
     if not result.location:
-        if secret:
-            return CredentialTargetOutcome(
-                ActionTargetResult(
-                    target=target,
-                    outcome=TargetOutcome.SUCCEEDED,
-                    verification=VerificationState.ACKNOWLEDGED_DELAYED,
-                    request_id=result.request_id,
-                    pre_state="Cloud-managed account",
-                    requested_change="Reset password",
-                    safe_error=_PROCESSING_MESSAGE,
-                ),
-                credential,
-            )
         return CredentialTargetOutcome(
             ActionTargetResult(
                 target=target,
-                outcome=TargetOutcome.UNCERTAIN,
-                verification=VerificationState.UNCERTAIN,
+                outcome=TargetOutcome.SUCCEEDED,
+                verification=VerificationState.ACKNOWLEDGED_DELAYED,
                 request_id=result.request_id,
-                pre_state="Cloud-managed account",
+                pre_state=pre_state,
                 requested_change="Reset password",
-                safe_error=_UNCERTAIN_MESSAGE,
+                safe_error=_PROCESSING_MESSAGE,
             ),
-            credential=None,
+            credential,
         )
 
     poll = auth_ops.poll_until_terminal(
@@ -130,31 +118,19 @@ def execute_reset_password(
                 target,
                 poll.safe_error or "Password reset failed.",
                 result.request_id,
+                pre_state=pre_state,
             ),
             credential=None,
         )
 
     if poll.status is AuthOperationStatus.SUCCEEDED:
-        if credential is None:
-            return CredentialTargetOutcome(
-                ActionTargetResult(
-                    target=target,
-                    outcome=TargetOutcome.UNCERTAIN,
-                    verification=VerificationState.UNCERTAIN,
-                    request_id=result.request_id,
-                    pre_state="Cloud-managed account",
-                    requested_change="Reset password",
-                    safe_error=_MISSING_GENERATED_PASSWORD_MESSAGE,
-                ),
-                credential=None,
-            )
         return CredentialTargetOutcome(
             ActionTargetResult(
                 target=target,
                 outcome=TargetOutcome.SUCCEEDED,
                 verification=VerificationState.VERIFIED_SUCCESS,
                 request_id=result.request_id,
-                pre_state="Cloud-managed account",
+                pre_state=pre_state,
                 requested_change="Reset password",
                 safe_error=_PASSWORD_DETAIL,
             ),
@@ -162,46 +138,45 @@ def execute_reset_password(
         )
 
     if poll.status is AuthOperationStatus.RUNNING:
+        delayed = EphemeralCredential(
+            operation_id=credential.operation_id,
+            target_object_id=credential.target_object_id,
+            target_upn=credential.target_upn,
+            target_display_name=credential.target_display_name,
+            kind=credential.kind,
+            secret_value=credential.secret_value,
+            status_note="Accepted — reset is still processing",
+        )
         return CredentialTargetOutcome(
             ActionTargetResult(
                 target=target,
                 outcome=TargetOutcome.SUCCEEDED,
                 verification=VerificationState.ACKNOWLEDGED_DELAYED,
                 request_id=result.request_id,
-                pre_state="Cloud-managed account",
+                pre_state=pre_state,
                 requested_change="Reset password",
                 safe_error=poll.safe_error or _PROCESSING_MESSAGE,
             ),
-            credential,
+            delayed,
         )
 
     if poll.status is AuthOperationStatus.UNKNOWN:
-        unverified = credential
-        if unverified is not None:
-            unverified = EphemeralCredential(
-                operation_id=unverified.operation_id,
-                target_object_id=unverified.target_object_id,
-                target_upn=unverified.target_upn,
-                target_display_name=unverified.target_display_name,
-                kind=unverified.kind,
-                secret_value=unverified.secret_value,
-                status_note=_UNVERIFIED_RESET_NOTE,
-            )
-        return CredentialTargetOutcome(
-            ActionTargetResult(
-                target=target,
-                outcome=TargetOutcome.UNCERTAIN,
-                verification=VerificationState.UNCERTAIN,
-                request_id=result.request_id,
-                pre_state="Cloud-managed account",
-                requested_change="Reset password",
-                safe_error=poll.safe_error or _UNVERIFIED_RESET_NOTE,
-            ),
-            unverified,
+        return _uncertain_with_password(
+            target,
+            poll.safe_error or _UNVERIFIED_RESET_NOTE,
+            result.request_id,
+            operation_id=operation_id,
+            new_password=new_password,
+            pre_state=pre_state,
         )
 
     return CredentialTargetOutcome(
-        _failed(target, "Password reset returned an unexpected status.", result.request_id),
+        _failed(
+            target,
+            "Password reset returned an unexpected status.",
+            result.request_id,
+            pre_state=pre_state,
+        ),
         credential=None,
     )
 
@@ -267,10 +242,18 @@ def execute_create_tap(
     )
 
 
+def _pre_state(target: ActionTarget) -> str:
+    from mono365.actions.credential_policy import password_current_state
+
+    return password_current_state(target.live_user)
+
+
 def _password_credential(
     target: ActionTarget,
     operation_id: str,
     secret: str,
+    *,
+    status_note: str,
 ) -> EphemeralCredential:
     assert target.object_id is not None
     return EphemeralCredential(
@@ -280,15 +263,37 @@ def _password_credential(
         target_display_name=target.display_name,
         kind=EphemeralCredentialKind.PASSWORD,
         secret_value=secret,
-        status_note="Generated by Microsoft 365",
+        status_note=status_note,
     )
 
 
-def _extract_password(payload: dict[str, object] | None) -> str | None:
-    if not isinstance(payload, dict):
-        return None
-    value = payload.get("newPassword")
-    return value if isinstance(value, str) and value else None
+def _uncertain_with_password(
+    target: ActionTarget,
+    message: str,
+    request_id: str | None,
+    *,
+    operation_id: str,
+    new_password: str,
+    pre_state: str,
+) -> CredentialTargetOutcome:
+    credential = _password_credential(
+        target,
+        operation_id,
+        new_password,
+        status_note=_UNVERIFIED_RESET_NOTE,
+    )
+    return CredentialTargetOutcome(
+        ActionTargetResult(
+            target=target,
+            outcome=TargetOutcome.UNCERTAIN,
+            verification=VerificationState.UNCERTAIN,
+            safe_error=message or _UNVERIFIED_RESET_NOTE,
+            request_id=request_id,
+            pre_state=pre_state,
+            requested_change="Reset password",
+        ),
+        credential,
+    )
 
 
 def _extract_tap(payload: dict[str, object] | None) -> str | None:
@@ -328,6 +333,8 @@ def _failed(
     target: ActionTarget,
     message: str,
     request_id: str | None,
+    *,
+    pre_state: str | None = None,
 ) -> ActionTargetResult:
     return ActionTargetResult(
         target=target,
@@ -335,6 +342,7 @@ def _failed(
         verification=VerificationState.NOT_APPLICABLE,
         safe_error=message,
         request_id=request_id,
+        pre_state=pre_state,
     )
 
 

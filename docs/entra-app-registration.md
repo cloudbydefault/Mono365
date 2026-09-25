@@ -137,11 +137,15 @@ failures.
   Administrator** is required, subject to Entra sensitive-action rules.
 
 Reset Password and Temporary Access Pass are role-sensitive operations.
-Mono365 v0.6 uses Microsoft-generated cloud passwords only; on-premises
-synchronized users are blocked for password reset. Self-service reset for
-the signed-in operator and external B2B guests are blocked. Generated passwords
-and TAP codes are shown once in memory and are never written to audit logs,
-settings, or disk.
+Mono365 v0.6 submits an administrator-provided temporary password through
+`resetPassword(newPassword)`. Microsoft Graph requires the user to change that
+password at next sign-in. Graph validates tenant banned-password and password
+policy; Mono365 does not infer policy or administrator roles. Self-service reset
+for the signed-in operator and external B2B guests are blocked. Synchronized
+on-premises users may be eligible when Entra password writeback is configured;
+Mono365 does not query writeback configuration and surfaces Graph/LRO failures
+safely when reset cannot complete. Passwords and TAP codes are shown once in
+memory and are never written to audit logs, settings, or disk.
 
 Temporary Access Pass lifetime and one-time use are controlled by tenant TAP
 policy. Creating a new TAP can replace an existing usable TAP for the user.

@@ -6,6 +6,7 @@ from collections.abc import Callable
 from datetime import datetime
 
 from mono365.actions.credential_policy import (
+    SYNCED_PASSWORD_WRITEBACK_WARNING,
     password_current_state,
     reset_password_block_reason,
     tap_block_reason,
@@ -192,6 +193,7 @@ class ActionEngine:
         users: GraphUsers,
         *,
         auth_ops: GraphAuthOperations | None = None,
+        password_reset_by_target: dict[str, str] | None = None,
     ) -> tuple[ActionPlan, ActionExecutionResult, tuple[EphemeralCredential, ...]]:
         if plan.execution_started:
             if plan.status is not ActionStatus.EXECUTING:
@@ -240,11 +242,18 @@ class ActionEngine:
             elif running.action_id == ACTION_DISABLE_USERS:
                 results.append(execute_disable_user(item.target, mutation, users))
             elif running.action_id == ACTION_RESET_PASSWORD:
+                object_id = item.target.object_id
+                if object_id is None or password_reset_by_target is None:
+                    raise ValueError("Password reset secrets are missing for execution.")
+                new_password = password_reset_by_target.get(object_id)
+                if not new_password:
+                    raise ValueError("Password reset secret missing for target.")
                 outcome = execute_reset_password(
                     item.target,
                     mutation,
                     auth_ops,
                     operation_id=running.operation_id,
+                    new_password=new_password,
                 )
                 results.append(outcome.result)
                 if outcome.credential is not None:
@@ -559,10 +568,13 @@ def _preview_targets(
                 "may be affected.",
             )
         if plan.action_id == ACTION_RESET_PASSWORD:
-            warnings = (
+            warning_parts = [
                 "A new temporary password will replace the current password. The "
                 "user will be required to change it at next sign-in.",
-            )
+            ]
+            if target.live_user and target.live_user.on_premises_sync_enabled is True:
+                warning_parts.append(SYNCED_PASSWORD_WRITEBACK_WARNING)
+            warnings = tuple(warning_parts)
         if plan.action_id == ACTION_CREATE_TAP:
             warnings = (
                 "Creating a new Temporary Access Pass can replace an existing "

@@ -181,9 +181,19 @@ def _parse_status(payload: object) -> AuthOperationStatus:
 
 
 def _safe_failure_message(payload: dict[str, object]) -> str:
+    detail = payload.get("statusDetail")
+    if isinstance(detail, str) and detail.strip():
+        return _sanitize_diagnostic(detail.strip())
     error = payload.get("error")
     if isinstance(error, dict):
         message = error.get("message")
         if isinstance(message, str) and message.strip():
-            return message
+            return _sanitize_diagnostic(message.strip())
     return "Password reset failed."
+
+
+def _sanitize_diagnostic(message: str, *, max_length: int = 280) -> str:
+    cleaned = " ".join(message.split())
+    if len(cleaned) > max_length:
+        return cleaned[: max_length - 1] + "…"
+    return cleaned

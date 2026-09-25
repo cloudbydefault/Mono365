@@ -9,8 +9,15 @@ from dataclasses import dataclass
 from PyQt6.QtCore import QObject, QRunnable, Qt, QThreadPool, pyqtSignal, pyqtSlot
 
 from mono365.actions.audit import ActionAuditStore
+from mono365.actions.definitions import ACTION_RESET_PASSWORD, build_default_registry
 from mono365.actions.ephemeral import EphemeralCredentialStore
-from mono365.actions.definitions import build_default_registry
+from mono365.actions.password_reset_config import (
+    PasswordResetExecutionInput,
+    PasswordResetMode,
+    PasswordResetOptions,
+    format_password_reset_preview_summary,
+)
+from mono365.actions.password_reset_generator import generate_passwords_for_targets
 from mono365.actions.engine import ActionEngine
 from mono365.actions.execution_bundle import ActionExecutionOutcome, BoundActionExecution
 from mono365.actions.plan import (
@@ -18,6 +25,7 @@ from mono365.actions.plan import (
     ActionPlan,
     ActionPreflight,
     ActionStatus,
+    TargetEligibility,
 )
 from mono365.actions.resolution import parse_identifier_lines
 from mono365.graph.auth_operations import GraphAuthOperations
@@ -111,6 +119,7 @@ class ActionFlowController(QObject):
         self._preparation_token = 0
         self._workers: set[_ActionWorker] = set()
         self._ephemeral = EphemeralCredentialStore()
+        self._password_reset_input: PasswordResetExecutionInput | None = None
 
     @property
     def plan(self) -> ActionPlan | None:
@@ -135,6 +144,34 @@ class ActionFlowController(QObject):
     def clear_ephemeral_credentials(self) -> None:
         self._ephemeral.clear()
 
+    @property
+    def password_reset_configured(self) -> bool:
+        return self._password_reset_input is not None
+
+    @property
+    def password_reset_preview_summary(self) -> str | None:
+        if self._password_reset_input is None:
+            return None
+        return format_password_reset_preview_summary(self._password_reset_input.options)
+
+    def configure_password_reset(
+        self,
+        options: PasswordResetOptions,
+        *,
+        manual_password: str = "",
+    ) -> None:
+        if self._password_reset_input is not None:
+            self._password_reset_input.clear_secrets()
+        self._password_reset_input = PasswordResetExecutionInput(
+            options=options,
+            manual_password=manual_password,
+        )
+
+    def clear_password_reset_configuration(self) -> None:
+        if self._password_reset_input is not None:
+            self._password_reset_input.clear_secrets()
+        self._password_reset_input = None
+
     def start_action(self, action_id: str) -> None:
         if self._busy:
             raise ValueError(_BUSY_ACTION_MESSAGE)
@@ -144,6 +181,7 @@ class ActionFlowController(QObject):
         self._preparation_token += 1
         self._last_execution = None
         self._ephemeral.clear()
+        self.clear_password_reset_configuration()
         self._plan = self._engine.create_plan(action_id, session)
         self._preflight = None
         self.plan_changed.emit(self._plan)
@@ -187,9 +225,15 @@ class ActionFlowController(QObject):
             raise ValueError("Plan is not ready to execute.")
         if not plan.confirmed:
             raise ValueError("Plan must be confirmed before execution.")
+        if plan.action_id == ACTION_RESET_PASSWORD and self._password_reset_input is None:
+            raise ValueError("Password reset options are not configured.")
         session = self._require_session()
         if session.tenant_id.casefold() != plan.tenant_id.casefold():
             raise ValueError("Authenticated tenant does not match the action plan.")
+
+        password_reset_by_target = None
+        if plan.action_id == ACTION_RESET_PASSWORD:
+            password_reset_by_target = self._build_password_reset_secrets(plan)
 
         executing = plan.with_execution_started()
         self._plan = executing
@@ -203,6 +247,7 @@ class ActionFlowController(QObject):
             mutation=self._graph.mutation_client(),
             users=self._graph.graph_users(),
             auth_ops=GraphAuthOperations(self._graph.graph_client()),
+            password_reset_by_target=password_reset_by_target,
         )
         worker = _ActionWorker(
             lambda: self._run_execution(bound),
@@ -232,9 +277,37 @@ class ActionFlowController(QObject):
         self._preflight = None
         self._last_execution = None
         self._ephemeral.clear()
+        self.clear_password_reset_configuration()
         if self._busy:
             self._set_busy(False)
         self.plan_changed.emit(None)
+
+    def _build_password_reset_secrets(self, plan: ActionPlan) -> dict[str, str]:
+        assert self._password_reset_input is not None
+        eligible = [
+            item
+            for item in plan.targets
+            if item.eligibility is TargetEligibility.ELIGIBLE
+        ]
+        options = self._password_reset_input.options
+        manual = (
+            self._password_reset_input.manual_password
+            if options.mode is PasswordResetMode.MANUAL
+            else None
+        )
+        passwords = generate_passwords_for_targets(
+            options,
+            target_count=len(eligible),
+            manual_password=manual,
+        )
+        self._password_reset_input.clear_secrets()
+        mapping: dict[str, str] = {}
+        for item, password in zip(eligible, passwords, strict=True):
+            object_id = item.target.object_id
+            if object_id is None:
+                raise ValueError("Eligible reset target is missing an object ID.")
+            mapping[object_id] = password
+        return mapping
 
     def _prepare_manual(self, text: str) -> PreparationResult:
         plan = self._require_plan()
@@ -316,6 +389,7 @@ class ActionFlowController(QObject):
             bound.mutation,
             bound.users,
             auth_ops=bound.auth_ops,
+            password_reset_by_target=bound.password_reset_by_target,
         )
         return self._finalize_execution(finished, execution, credentials)
 
@@ -399,6 +473,7 @@ class ActionFlowController(QObject):
         assert isinstance(value, ActionExecutionOutcome)
         if value.ephemeral_credentials:
             self._ephemeral.set_credentials(value.ephemeral_credentials)
+        self.clear_password_reset_configuration()
         self._plan = value.plan
         self._last_execution = value.execution
         self._set_busy(False)
