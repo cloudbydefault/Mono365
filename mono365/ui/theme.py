@@ -28,6 +28,7 @@ def apply_theme(application: QApplication) -> None:
     palette.setColor(QPalette.ColorRole.PlaceholderText, QColor(COLORS["muted"]))
     palette.setColor(QPalette.ColorRole.Text, QColor(COLORS["text"]))
     palette.setColor(QPalette.ColorRole.Base, QColor(COLORS["surface"]))
+    palette.setColor(QPalette.ColorRole.Window, QColor(COLORS["background"]))
     application.setPalette(palette)
     application.setStyleSheet(
         f"""
@@ -36,7 +37,15 @@ def apply_theme(application: QApplication) -> None:
             font-family: "Inter", "Segoe UI", "SF Pro Text", sans-serif;
             font-size: 13px;
         }}
-        QMainWindow, QDialog, QWidget#AppRoot {{
+        QMainWindow, QDialog, QWidget#AppRoot, QWidget#SettingsPage,
+        QWidget#PageScrollContent {{
+            background: {COLORS["background"]};
+        }}
+        QScrollArea, QScrollArea#SettingsScrollArea {{
+            background: {COLORS["background"]};
+            border: none;
+        }}
+        QScrollArea QAbstractScrollArea::viewport {{
             background: {COLORS["background"]};
         }}
         QWidget#Sidebar {{
