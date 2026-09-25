@@ -334,8 +334,6 @@ class ActionFlowController(QObject):
                 "The Microsoft 365 action finished, but the local audit log could "
                 "not be written. Review application logs; do not retry blindly."
             )
-        if ephemeral_credentials:
-            self._ephemeral.set_credentials(ephemeral_credentials)
         return ActionExecutionOutcome(
             plan=finished,
             execution=execution,
@@ -399,6 +397,8 @@ class ActionFlowController(QObject):
     def _execution_done(self, worker: _ActionWorker, value: object) -> None:
         self._workers.discard(worker)
         assert isinstance(value, ActionExecutionOutcome)
+        if value.ephemeral_credentials:
+            self._ephemeral.set_credentials(value.ephemeral_credentials)
         self._plan = value.plan
         self._last_execution = value.execution
         self._set_busy(False)

@@ -479,6 +479,7 @@ class MainWindow(QMainWindow):
         self._deployment = deployment
         self._settings_view.set_deployment(deployment)
         if deployment_identity(deployment) != previous_identity:
+            self._action_flow.clear_ephemeral_credentials()
             self._graph_controller.configure(graph_configuration_from(deployment))
         self._update_graph_connection(self._graph_controller.service.connection)
 
@@ -670,6 +671,7 @@ class MainWindow(QMainWindow):
 
             dialog = CredentialCreatedDialog(outcome.ephemeral_credentials, self)
             dialog.exec()
+            dialog.deleteLater()
             self._action_flow.clear_ephemeral_credentials()
 
     def _action_execution_failed(self, message: str) -> None:
