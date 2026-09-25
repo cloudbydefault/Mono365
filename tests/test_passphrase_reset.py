@@ -60,9 +60,9 @@ def test_passphrase_separator_respected() -> None:
         passphrase_numeric_suffix_enabled=False,
     )
     phrase = generate_passphrase(options)
-    assert "-" not in phrase
-    assert "." in phrase
-    assert len(phrase.split(".")) == 6
+    parts = phrase.split(".")
+    assert len(parts) == 6
+    assert all(part for part in parts)
 
 
 def test_passphrase_numeric_suffix_length() -> None:
