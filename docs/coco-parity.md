@@ -19,8 +19,8 @@ Status definitions:
 - Revoke User Sessions — **IMPLEMENTED** (live Graph, preview, confirmation, audit)
 - Disable Users — **IMPLEMENTED** (live Graph, preview, typed confirmation, verify)
 - Delete Users — **FOUNDATION**
-- Reset Password — **FOUNDATION**
-- Temporary Access Pass — **FOUNDATION**
+- Reset user password(s) — **IMPLEMENTED**
+- Temporary Access Pass — **IMPLEMENTED**
 
 ## Access and Exchange
 

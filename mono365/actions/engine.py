@@ -5,12 +5,25 @@ from __future__ import annotations
 from collections.abc import Callable
 from datetime import datetime
 
+from mono365.actions.credential_policy import (
+    password_current_state,
+    reset_password_block_reason,
+    tap_block_reason,
+)
 from mono365.actions.definitions import (
+    ACTION_CREATE_TAP,
     ACTION_DISABLE_USERS,
+    ACTION_RESET_PASSWORD,
     ACTION_REVOKE_SESSIONS,
     capabilities_for_action,
 )
+from mono365.actions.ephemeral import EphemeralCredential
 from mono365.actions.operations import execute_disable_user, execute_revoke_sessions
+from mono365.actions.operations_credentials import (
+    execute_create_tap,
+    execute_reset_password,
+)
+from mono365.graph.auth_operations import GraphAuthOperations
 from mono365.actions.plan import (
     ActionExecutionResult,
     ActionPlan,
@@ -177,7 +190,9 @@ class ActionEngine:
         session: GraphSession,
         mutation: GraphMutationClient,
         users: GraphUsers,
-    ) -> tuple[ActionPlan, ActionExecutionResult]:
+        *,
+        auth_ops: GraphAuthOperations | None = None,
+    ) -> tuple[ActionPlan, ActionExecutionResult, tuple[EphemeralCredential, ...]]:
         if plan.execution_started:
             if plan.status is not ActionStatus.EXECUTING:
                 raise ValueError("This operation has already finished.")
@@ -194,7 +209,10 @@ class ActionEngine:
         if missing:
             raise ValueError("Missing action permissions.")
 
+        if auth_ops is None:
+            raise ValueError("Authentication operation client is required.")
         results: list[ActionTargetResult] = []
+        credentials: list[EphemeralCredential] = []
         for item in running.targets:
             if item.eligibility is TargetEligibility.NO_CHANGE:
                 results.append(
@@ -221,6 +239,25 @@ class ActionEngine:
                 results.append(execute_revoke_sessions(item.target, mutation))
             elif running.action_id == ACTION_DISABLE_USERS:
                 results.append(execute_disable_user(item.target, mutation, users))
+            elif running.action_id == ACTION_RESET_PASSWORD:
+                outcome = execute_reset_password(
+                    item.target,
+                    mutation,
+                    auth_ops,
+                    operation_id=running.operation_id,
+                )
+                results.append(outcome.result)
+                if outcome.credential is not None:
+                    credentials.append(outcome.credential)
+            elif running.action_id == ACTION_CREATE_TAP:
+                outcome = execute_create_tap(
+                    item.target,
+                    mutation,
+                    operation_id=running.operation_id,
+                )
+                results.append(outcome.result)
+                if outcome.credential is not None:
+                    credentials.append(outcome.credential)
             else:
                 raise ValueError(f"Unsupported action: {running.action_id}")
 
@@ -233,7 +270,7 @@ class ActionEngine:
             target_results=tuple(results),
             completed_at=self._clock(),
         )
-        return finished, execution
+        return finished, execution, tuple(credentials)
 
     def blocked_execution(
         self,
@@ -445,6 +482,42 @@ def _preview_targets(
                     )
                 )
                 continue
+        if plan.action_id == ACTION_RESET_PASSWORD:
+            block_reason = reset_password_block_reason(
+                target.live_user,
+                operator_object_id=operator_id,
+                target_object_id=target.object_id,
+            )
+            if block_reason:
+                preview.append(
+                    ActionPlanTarget(
+                        target=target,
+                        eligibility=TargetEligibility.BLOCKED_EXTERNAL,
+                        live_state=_live_state(target),
+                        current_state=password_current_state(target.live_user),
+                        planned_change=_planned_change(plan.action_id),
+                        block_reason=block_reason,
+                    )
+                )
+                continue
+        if plan.action_id == ACTION_CREATE_TAP:
+            block_reason = tap_block_reason(
+                target.live_user,
+                operator_object_id=operator_id,
+                target_object_id=target.object_id,
+            )
+            if block_reason:
+                preview.append(
+                    ActionPlanTarget(
+                        target=target,
+                        eligibility=TargetEligibility.BLOCKED_EXTERNAL,
+                        live_state=_live_state(target),
+                        current_state="Authentication credential state not modified yet",
+                        planned_change=_planned_change(plan.action_id),
+                        block_reason=block_reason,
+                    )
+                )
+                continue
         if (
             plan.action_id == ACTION_DISABLE_USERS
             and target.object_id
@@ -485,14 +558,29 @@ def _preview_targets(
                 "This target is the signed-in operator; the current Mono365 session "
                 "may be affected.",
             )
+        if plan.action_id == ACTION_RESET_PASSWORD:
+            warnings = (
+                "A new temporary password will replace the current password. The "
+                "user will be required to change it at next sign-in.",
+            )
+        if plan.action_id == ACTION_CREATE_TAP:
+            warnings = (
+                "Creating a new Temporary Access Pass can replace an existing "
+                "usable TAP for this user.",
+            )
+        current_state = "Sessions active"
+        if plan.action_id == ACTION_DISABLE_USERS:
+            current_state = _account_state(target)
+        elif plan.action_id == ACTION_RESET_PASSWORD:
+            current_state = password_current_state(target.live_user)
+        elif plan.action_id == ACTION_CREATE_TAP:
+            current_state = "Authentication credential state not modified yet"
         preview.append(
             ActionPlanTarget(
                 target=target,
                 eligibility=TargetEligibility.ELIGIBLE,
                 live_state=_live_state(target),
-                current_state=_account_state(target)
-                if plan.action_id == ACTION_DISABLE_USERS
-                else "Sessions active",
+                current_state=current_state,
                 planned_change=_planned_change(plan.action_id),
                 warnings=warnings,
             )
@@ -645,4 +733,8 @@ def _planned_change(action_id: str) -> str:
         return "Revoke sign-in sessions"
     if action_id == ACTION_DISABLE_USERS:
         return "Disabled"
+    if action_id == ACTION_RESET_PASSWORD:
+        return "Reset password"
+    if action_id == ACTION_CREATE_TAP:
+        return "Create Temporary Access Pass"
     return "—"

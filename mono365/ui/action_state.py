@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from PyQt6.QtCore import QObject, QRunnable, Qt, QThreadPool, pyqtSignal, pyqtSlot
 
 from mono365.actions.audit import ActionAuditStore
+from mono365.actions.ephemeral import EphemeralCredentialStore
 from mono365.actions.definitions import build_default_registry
 from mono365.actions.engine import ActionEngine
 from mono365.actions.execution_bundle import ActionExecutionOutcome, BoundActionExecution
@@ -19,6 +20,7 @@ from mono365.actions.plan import (
     ActionStatus,
 )
 from mono365.actions.resolution import parse_identifier_lines
+from mono365.graph.auth_operations import GraphAuthOperations
 from mono365.graph.errors import GraphNotConnectedError
 from mono365.graph.models import GraphSession
 from mono365.graph.session import GraphSessionService
@@ -108,6 +110,7 @@ class ActionFlowController(QObject):
         self._busy = False
         self._preparation_token = 0
         self._workers: set[_ActionWorker] = set()
+        self._ephemeral = EphemeralCredentialStore()
 
     @property
     def plan(self) -> ActionPlan | None:
@@ -125,6 +128,13 @@ class ActionFlowController(QObject):
     def busy(self) -> bool:
         return self._busy
 
+    @property
+    def ephemeral_credentials(self):
+        return self._ephemeral.credentials
+
+    def clear_ephemeral_credentials(self) -> None:
+        self._ephemeral.clear()
+
     def start_action(self, action_id: str) -> None:
         if self._busy:
             raise ValueError(_BUSY_ACTION_MESSAGE)
@@ -133,6 +143,7 @@ class ActionFlowController(QObject):
             raise ValueError("Connect to Microsoft Graph before starting an action.")
         self._preparation_token += 1
         self._last_execution = None
+        self._ephemeral.clear()
         self._plan = self._engine.create_plan(action_id, session)
         self._preflight = None
         self.plan_changed.emit(self._plan)
@@ -191,6 +202,7 @@ class ActionFlowController(QObject):
             graph_generation=self._graph.generation,
             mutation=self._graph.mutation_client(),
             users=self._graph.graph_users(),
+            auth_ops=GraphAuthOperations(self._graph.graph_client()),
         )
         worker = _ActionWorker(
             lambda: self._run_execution(bound),
@@ -219,6 +231,7 @@ class ActionFlowController(QObject):
         self._plan = None
         self._preflight = None
         self._last_execution = None
+        self._ephemeral.clear()
         if self._busy:
             self._set_busy(False)
         self.plan_changed.emit(None)
@@ -297,18 +310,20 @@ class ActionFlowController(QObject):
             )
             return self._finalize_execution(finished, execution)
 
-        finished, execution = self._engine.execute(
+        finished, execution, credentials = self._engine.execute(
             bound.plan,
             bound.session,
             bound.mutation,
             bound.users,
+            auth_ops=bound.auth_ops,
         )
-        return self._finalize_execution(finished, execution)
+        return self._finalize_execution(finished, execution, credentials)
 
     def _finalize_execution(
         self,
         finished: ActionPlan,
         execution: ActionExecutionResult,
+        ephemeral_credentials: tuple = (),
     ) -> ActionExecutionOutcome:
         audit_warning = None
         try:
@@ -319,10 +334,13 @@ class ActionFlowController(QObject):
                 "The Microsoft 365 action finished, but the local audit log could "
                 "not be written. Review application logs; do not retry blindly."
             )
+        if ephemeral_credentials:
+            self._ephemeral.set_credentials(ephemeral_credentials)
         return ActionExecutionOutcome(
             plan=finished,
             execution=execution,
             audit_warning=audit_warning,
+            ephemeral_credentials=ephemeral_credentials,
         )
 
     def _run_preflight(self, session: GraphSession) -> None:

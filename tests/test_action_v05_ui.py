@@ -7,7 +7,12 @@ from pathlib import Path
 import pytest
 from PyQt6.QtWidgets import QApplication, QLabel, QPushButton
 
-from mono365.actions.definitions import ACTION_DISABLE_USERS, ACTION_REVOKE_SESSIONS
+from mono365.actions.definitions import (
+    ACTION_CREATE_TAP,
+    ACTION_DISABLE_USERS,
+    ACTION_RESET_PASSWORD,
+    ACTION_REVOKE_SESSIONS,
+)
 from mono365.core.paths import AppPaths
 from mono365.ui.main_window import MainWindow
 from mono365.core.settings import SettingsStore
@@ -46,10 +51,10 @@ def test_identity_action_launcher_has_only_v05_active(qapp, tmp_path: Path) -> N
     buttons = {button.text(): button for button in window._identities_view.findChildren(QPushButton)}
     assert buttons["Revoke user sessions"].isEnabled()
     assert buttons["Disable users"].isEnabled()
+    assert buttons["Reset passwords"].isEnabled()
+    assert buttons["Temporary Access Pass"].isEnabled()
     assert not buttons["Offboard users"].isEnabled()
     assert not buttons["Delete users"].isEnabled()
-    assert not buttons["Reset passwords"].isEnabled()
-    assert not buttons["Temporary Access Pass"].isEnabled()
 
 
 def test_command_palette_registers_actions(qapp, tmp_path: Path) -> None:
@@ -59,3 +64,5 @@ def test_command_palette_registers_actions(qapp, tmp_path: Path) -> None:
     ids = {command.command_id for command in window._commands.search()}
     assert "action.revoke_sessions" in ids
     assert "action.disable_users" in ids
+    assert "action.reset_password" in ids
+    assert "action.create_tap" in ids

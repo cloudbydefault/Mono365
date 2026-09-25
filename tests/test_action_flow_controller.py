@@ -117,6 +117,9 @@ class FakeGraphService:
     def graph_users(self):
         return self.users
 
+    def graph_client(self):
+        return MagicMock()
+
 
 class HoldPool:
     def __init__(self) -> None:
@@ -189,7 +192,7 @@ def test_audit_failure_preserves_execution_result(qapp) -> None:
         ),
         completed_at=NOW,
     )
-    controller._engine.execute = MagicMock(return_value=(finished, execution))
+    controller._engine.execute = MagicMock(return_value=(finished, execution, ()))
     warnings: list[str] = []
     controller.audit_warning.connect(warnings.append, Qt.ConnectionType.DirectConnection)
     controller.execute()
@@ -200,6 +203,7 @@ def test_audit_failure_preserves_execution_result(qapp) -> None:
         graph_generation=service.generation,
         mutation=service.mutation,
         users=service.users,
+        auth_ops=MagicMock(),
     )
     outcome = controller._run_execution(bound)
     controller._execution_done(pool.worker, outcome)

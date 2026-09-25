@@ -115,6 +115,8 @@ Grant these only when operators should run mutations from Mono365:
 | --- | --- |
 | `User.RevokeSessions.All` | Revoke user sign-in sessions |
 | `User.EnableDisableAccount.All` | Disable user accounts |
+| `UserAuthenticationMethod.ReadWrite.All` | Reset passwords (Microsoft-generated password mode) |
+| `UserAuthMethod-TAP.ReadWrite.All` | Create Temporary Access Passes |
 
 `User.Read.All` remains required for Disable User live state and post-change
 verification (`accountEnabled`). These action permissions require administrator
@@ -133,6 +135,16 @@ failures.
   supported Entra role for disabling accounts.
 - For privileged administrator accounts, **Privileged Authentication
   Administrator** is required, subject to Entra sensitive-action rules.
+
+Reset Password and Temporary Access Pass are role-sensitive operations.
+Mono365 v0.6 uses Microsoft-generated cloud passwords only; on-premises
+synchronized users are blocked for password reset. Self-service reset for
+the signed-in operator and external B2B guests are blocked. Generated passwords
+and TAP codes are shown once in memory and are never written to audit logs,
+settings, or disk.
+
+Temporary Access Pass lifetime and one-time use are controlled by tenant TAP
+policy. Creating a new TAP can replace an existing usable TAP for the user.
 
 ## Token and secret handling
 

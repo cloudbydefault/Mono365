@@ -39,7 +39,12 @@ from mono365.reports.models import (
 from mono365.reports.presentation import format_settings_scan_summary
 from mono365.reports.service import CurrentSnapshotService
 from mono365.actions.audit import ActionAuditStore
-from mono365.actions.definitions import ACTION_DISABLE_USERS, ACTION_REVOKE_SESSIONS
+from mono365.actions.definitions import (
+    ACTION_CREATE_TAP,
+    ACTION_DISABLE_USERS,
+    ACTION_RESET_PASSWORD,
+    ACTION_REVOKE_SESSIONS,
+)
 from mono365.actions.plan import ActionStatus
 from mono365.ui.action_state import ActionFlowController
 from mono365.ui.action_workflow import ActionConfirmDialog, ActionTargetChooserDialog, inform_action_blocked
@@ -151,6 +156,12 @@ class MainWindow(QMainWindow):
         self._home_view.disable_users_requested.connect(
             lambda: self._start_action(ACTION_DISABLE_USERS)
         )
+        self._home_view.reset_password_requested.connect(
+            lambda: self._start_action(ACTION_RESET_PASSWORD)
+        )
+        self._home_view.create_tap_requested.connect(
+            lambda: self._start_action(ACTION_CREATE_TAP)
+        )
         self._home_view.open_identity_requested.connect(
             lambda: self.navigate_to("identities")
         )
@@ -249,6 +260,22 @@ class MainWindow(QMainWindow):
                 label="Disable users",
                 handler=lambda: self._start_action(ACTION_DISABLE_USERS),
                 keywords=("identity", "disable", "users"),
+            )
+        )
+        self._commands.register(
+            Command(
+                command_id="action.reset_password",
+                label="Reset password",
+                handler=lambda: self._start_action(ACTION_RESET_PASSWORD),
+                keywords=("identity", "password", "reset"),
+            )
+        )
+        self._commands.register(
+            Command(
+                command_id="action.create_tap",
+                label="Temporary Access Pass",
+                handler=lambda: self._start_action(ACTION_CREATE_TAP),
+                keywords=("identity", "tap", "temporary access pass"),
             )
         )
         self._targets.subscribe(self._targets_changed)
@@ -631,9 +658,15 @@ class MainWindow(QMainWindow):
         self._action_flow.confirm_plan()
         self._action_flow.execute()
 
-    def _action_execution_done(self, _outcome) -> None:
+    def _action_execution_done(self, outcome) -> None:
         self._refresh_action_center()
         self._activity_view.refresh()
+        if outcome.ephemeral_credentials:
+            from mono365.ui.credential_result import CredentialCreatedDialog
+
+            dialog = CredentialCreatedDialog(outcome.ephemeral_credentials, self)
+            dialog.exec()
+            self._action_flow.clear_ephemeral_credentials()
 
     def _action_execution_failed(self, message: str) -> None:
         self._refresh_action_center()

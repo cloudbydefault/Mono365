@@ -1,9 +1,12 @@
 from datetime import datetime
+from unittest.mock import MagicMock
 
 import pytest
 
 from mono365.actions.definitions import (
+    ACTION_CREATE_TAP,
     ACTION_DISABLE_USERS,
+    ACTION_RESET_PASSWORD,
     ACTION_REVOKE_SESSIONS,
     build_default_registry,
 )
@@ -79,7 +82,12 @@ class FakeMutation:
 def test_registry_has_unique_v05_actions() -> None:
     registry = build_default_registry()
     ids = {item.action_id for item in registry.all()}
-    assert ids == {ACTION_REVOKE_SESSIONS, ACTION_DISABLE_USERS}
+    assert ids == {
+        ACTION_REVOKE_SESSIONS,
+        ACTION_DISABLE_USERS,
+        ACTION_RESET_PASSWORD,
+        ACTION_CREATE_TAP,
+    }
 
 
 def test_powershell_session_blocked_for_plan() -> None:
@@ -252,9 +260,29 @@ def test_execution_cannot_run_twice() -> None:
     )
     plan = plan.with_status(ActionStatus.PREVIEW_READY).with_confirmed()
     mutation = FakeMutation()
-    finished, _ = engine.execute(plan, session, mutation, FakeUsers({TARGET: _live_user()}))
+    from mono365.graph.auth_operations import AuthOperationPollResult, AuthOperationStatus, GraphAuthOperations
+
+    class _NoPoll:
+        def poll_until_terminal(self, location: str) -> AuthOperationPollResult:
+            return AuthOperationPollResult(AuthOperationStatus.SUCCEEDED)
+
+    auth_ops = GraphAuthOperations(MagicMock())  # type: ignore[name-defined]
+    auth_ops.poll_until_terminal = _NoPoll().poll_until_terminal  # type: ignore[method-assign]
+    finished, _, _ = engine.execute(
+        plan,
+        session,
+        mutation,
+        FakeUsers({TARGET: _live_user()}),
+        auth_ops=auth_ops,
+    )
     with pytest.raises(ValueError, match="already finished"):
-        engine.execute(finished, session, mutation, FakeUsers({TARGET: _live_user()}))
+        engine.execute(
+            finished,
+            session,
+            mutation,
+            FakeUsers({TARGET: _live_user()}),
+            auth_ops=auth_ops,
+        )
 
 
 def test_mixed_ineligible_bulk_blocks_preview() -> None:

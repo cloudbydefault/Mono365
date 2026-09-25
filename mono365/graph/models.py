@@ -82,6 +82,7 @@ class LiveUser:
     account_enabled: bool | None
     user_type: str | None
     external_user_state: str | None = None
+    on_premises_sync_enabled: bool | None = None
 
 
 @dataclass(frozen=True, slots=True)
