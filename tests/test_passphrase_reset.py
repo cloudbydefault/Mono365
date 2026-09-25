@@ -39,7 +39,8 @@ def test_third_party_notices_documents_eff_wordlist() -> None:
     text = NOTICES.read_text(encoding="utf-8")
     assert "EFF" in text
     assert "eff_large_wordlist" in text
-    assert "CC0" in text or "Creative Commons" in text
+    assert "CC BY 3.0" in text or "Attribution 3.0" in text
+    assert "creativecommons.org/licenses/by/3.0" in text
 
 
 def test_passphrase_word_count_exact() -> None:
