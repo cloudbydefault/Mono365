@@ -24,7 +24,7 @@ from mono365.actions.password_reset_generator import (
     generate_strong_password,
 )
 from mono365.actions.operations_credentials import execute_reset_password
-from mono365.actions.plan import ActionPlanTarget, TargetEligibility
+from mono365.actions.plan import ActionPlan, ActionPlanTarget, TargetEligibility
 from mono365.actions.targets import ActionTarget, ActionTargetOrigin
 from mono365.graph.auth_operations import AuthOperationPollResult, AuthOperationStatus
 from mono365.graph.errors import GraphNetworkError, GraphErrorDetails
@@ -74,7 +74,7 @@ def _target(user: LiveUser | None = None) -> ActionTarget:
 
 def _preview_reset_plan() -> ActionPlan:
     from mono365.actions.models import RiskLevel
-    from mono365.actions.plan import ActionPlan, ActionStatus
+    from mono365.actions.plan import ActionStatus
     from mono365.actions.definitions import ACTION_RESET_PASSWORD, capabilities_for_action
     from tests.test_credential_actions import _executable_reset_plan
 
