@@ -42,6 +42,35 @@ class PasswordResetExecutionInput:
         )
 
 
+def validate_password_reset_options(
+    options: PasswordResetOptions,
+    *,
+    target_count: int,
+    manual_password: str = "",
+) -> None:
+    if options.mode is PasswordResetMode.PASSPHRASE:
+        raise ValueError("Passphrase mode is not available in this release.")
+    if options.mode is PasswordResetMode.MANUAL:
+        if target_count != 1:
+            raise ValueError("Manual password mode requires exactly one eligible target.")
+        if len(manual_password) < 8:
+            raise ValueError("Manual passwords must contain at least 8 characters.")
+        return
+    if options.mode is PasswordResetMode.STRONG:
+        if options.length < 12 or options.length > 64:
+            raise ValueError("Password length must be between 12 and 64.")
+        selected = sum(
+            (
+                options.include_uppercase,
+                options.include_lowercase,
+                options.include_numbers,
+                options.include_symbols,
+            )
+        )
+        if selected < 2:
+            raise ValueError("Select at least two character categories.")
+
+
 def format_password_reset_preview_summary(options: PasswordResetOptions) -> str:
     lines = [
         "Password mode: "
@@ -51,7 +80,6 @@ def format_password_reset_preview_summary(options: PasswordResetOptions) -> str:
             PasswordResetMode.MANUAL: "Manual",
         }[options.mode],
         "Change at next sign-in: Required",
-        f"Unique per user: {'Yes' if options.unique_per_user else 'No'}",
     ]
     if options.mode is PasswordResetMode.STRONG:
         lines.insert(1, f"Length: {options.length}")
@@ -66,6 +94,8 @@ def format_password_reset_preview_summary(options: PasswordResetOptions) -> str:
             categories.append("symbols")
         if categories:
             lines.insert(2, f"Character classes: {', '.join(categories)}")
+        lines.append("Unique per user: Yes")
     elif options.mode is PasswordResetMode.PASSPHRASE:
         lines.insert(1, f"Words: {options.passphrase_word_count}")
+        lines.append("Unique per user: Yes")
     return "\n".join(lines)

@@ -16,6 +16,7 @@ from mono365.actions.password_reset_config import (
     PasswordResetMode,
     PasswordResetOptions,
     format_password_reset_preview_summary,
+    validate_password_reset_options,
 )
 from mono365.actions.password_reset_generator import generate_passwords_for_targets
 from mono365.actions.engine import ActionEngine
@@ -231,9 +232,14 @@ class ActionFlowController(QObject):
         if session.tenant_id.casefold() != plan.tenant_id.casefold():
             raise ValueError("Authenticated tenant does not match the action plan.")
 
-        password_reset_by_target = None
-        if plan.action_id == ACTION_RESET_PASSWORD:
-            password_reset_by_target = self._build_password_reset_secrets(plan)
+        password_reset_by_target: dict[str, str] | None = None
+        try:
+            if plan.action_id == ACTION_RESET_PASSWORD:
+                password_reset_by_target = self._build_password_reset_secrets(plan)
+        except ValueError:
+            if self._password_reset_input is not None:
+                self._password_reset_input.clear_secrets()
+            raise
 
         executing = plan.with_execution_started()
         self._plan = executing
@@ -293,12 +299,18 @@ class ActionFlowController(QObject):
         manual = (
             self._password_reset_input.manual_password
             if options.mode is PasswordResetMode.MANUAL
-            else None
+            else ""
         )
-        passwords = generate_passwords_for_targets(
+        validate_password_reset_options(
             options,
             target_count=len(eligible),
             manual_password=manual,
+        )
+        manual_for_generator = manual if options.mode is PasswordResetMode.MANUAL else None
+        passwords = generate_passwords_for_targets(
+            options,
+            target_count=len(eligible),
+            manual_password=manual_for_generator,
         )
         self._password_reset_input.clear_secrets()
         mapping: dict[str, str] = {}
@@ -362,36 +374,40 @@ class ActionFlowController(QObject):
         self._pool.start(worker)
 
     def _run_execution(self, bound: BoundActionExecution) -> ActionExecutionOutcome:
-        if self._graph.generation != bound.graph_generation:
-            finished, execution = self._engine.blocked_execution(
-                bound.plan,
-                reason="Graph session changed before execution could start.",
-            )
-            return self._finalize_execution(finished, execution)
+        try:
+            if self._graph.generation != bound.graph_generation:
+                finished, execution = self._engine.blocked_execution(
+                    bound.plan,
+                    reason="Graph session changed before execution could start.",
+                )
+                return self._finalize_execution(finished, execution)
 
-        current = self._graph.session
-        if current is None:
-            finished, execution = self._engine.blocked_execution(
-                bound.plan,
-                reason="Graph session is no longer connected.",
-            )
-            return self._finalize_execution(finished, execution)
-        if current.tenant_id.casefold() != bound.session.tenant_id.casefold():
-            finished, execution = self._engine.blocked_execution(
-                bound.plan,
-                reason="Authenticated tenant no longer matches this action plan.",
-            )
-            return self._finalize_execution(finished, execution)
+            current = self._graph.session
+            if current is None:
+                finished, execution = self._engine.blocked_execution(
+                    bound.plan,
+                    reason="Graph session is no longer connected.",
+                )
+                return self._finalize_execution(finished, execution)
+            if current.tenant_id.casefold() != bound.session.tenant_id.casefold():
+                finished, execution = self._engine.blocked_execution(
+                    bound.plan,
+                    reason="Authenticated tenant no longer matches this action plan.",
+                )
+                return self._finalize_execution(finished, execution)
 
-        finished, execution, credentials = self._engine.execute(
-            bound.plan,
-            bound.session,
-            bound.mutation,
-            bound.users,
-            auth_ops=bound.auth_ops,
-            password_reset_by_target=bound.password_reset_by_target,
-        )
-        return self._finalize_execution(finished, execution, credentials)
+            finished, execution, credentials = self._engine.execute(
+                bound.plan,
+                bound.session,
+                bound.mutation,
+                bound.users,
+                auth_ops=bound.auth_ops,
+                password_reset_by_target=bound.password_reset_by_target,
+            )
+            return self._finalize_execution(finished, execution, credentials)
+        finally:
+            if bound.password_reset_by_target is not None:
+                bound.password_reset_by_target.clear()
 
     def _finalize_execution(
         self,

@@ -675,7 +675,7 @@ class MainWindow(QMainWindow):
             return
         self._action_flow.configure_password_reset(
             dialog.options,
-            manual_password=dialog.manual_password,
+            manual_password=dialog.take_manual_password(),
         )
         dialog.deleteLater()
         self._refresh_action_center()
@@ -700,7 +700,11 @@ class MainWindow(QMainWindow):
         if dialog.exec() != dialog.DialogCode.Accepted:
             return
         self._action_flow.confirm_plan()
-        self._action_flow.execute()
+        try:
+            self._action_flow.execute()
+        except ValueError as error:
+            inform_action_blocked(self, str(error))
+            self._refresh_action_center()
 
     def _action_execution_done(self, outcome) -> None:
         self._refresh_action_center()

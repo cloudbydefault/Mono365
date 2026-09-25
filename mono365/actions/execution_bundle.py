@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from mono365.actions.ephemeral import EphemeralCredential
 from mono365.actions.plan import ActionExecutionResult, ActionPlan
@@ -20,7 +20,13 @@ class BoundActionExecution:
     mutation: GraphMutationClient
     users: GraphUsers
     auth_ops: GraphAuthOperations
-    password_reset_by_target: dict[str, str] | None = None
+    password_reset_by_target: dict[str, str] | None = field(default=None, repr=False)
+
+    def __repr__(self) -> str:
+        return (
+            f"BoundActionExecution(plan={self.plan.operation_id!r}, "
+            f"password_reset_by_target=redacted)"
+        )
 
 
 @dataclass(frozen=True, slots=True)

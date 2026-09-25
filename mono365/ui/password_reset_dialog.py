@@ -2,24 +2,28 @@
 
 from __future__ import annotations
 
-from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
     QCheckBox,
     QDialog,
     QDialogButtonBox,
     QFormLayout,
     QGroupBox,
-    QHBoxLayout,
     QLabel,
     QLineEdit,
+    QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QRadioButton,
     QSpinBox,
     QVBoxLayout,
+    QWidget,
 )
 
-from mono365.actions.password_reset_config import PasswordResetMode, PasswordResetOptions
+from mono365.actions.password_reset_config import (
+    PasswordResetMode,
+    PasswordResetOptions,
+    validate_password_reset_options,
+)
 from mono365.actions.password_reset_generator import generate_strong_password
 from mono365.actions.plan import ActionPlanTarget, TargetEligibility
 
@@ -66,10 +70,11 @@ class PasswordResetOptionsDialog(QDialog):
         )
         self._unique = QCheckBox("Generate one unique password per user")
         self._unique.setChecked(True)
-        if self._bulk:
-            self._unique.setChecked(True)
-            self._unique.setEnabled(False)
+        self._unique.setEnabled(False)
         general_layout.addWidget(self._unique)
+        general_layout.addWidget(
+            QLabel("Mono365 generates a separate password for every user.")
+        )
         layout.addWidget(general)
 
         mode_box = QGroupBox("Password mode")
@@ -81,17 +86,16 @@ class PasswordResetOptionsDialog(QDialog):
         self._mode_passphrase.setEnabled(False)
         if self._bulk:
             self._mode_manual.setEnabled(False)
-            self._manual_hint = QLabel(
-                "Manual password mode is available for a single user only."
+            mode_layout.addWidget(
+                QLabel("Manual password mode is available for a single user only.")
             )
-            mode_layout.addWidget(self._manual_hint)
         mode_layout.addWidget(self._mode_strong)
         mode_layout.addWidget(self._mode_passphrase)
         mode_layout.addWidget(self._mode_manual)
         layout.addWidget(mode_box)
 
-        strong_box = QGroupBox("Strong password options")
-        strong_form = QFormLayout(strong_box)
+        self._strong_box = QGroupBox("Strong password options")
+        strong_form = QFormLayout(self._strong_box)
         self._length = QSpinBox()
         self._length.setRange(12, 64)
         self._length.setValue(14)
@@ -103,23 +107,23 @@ class PasswordResetOptionsDialog(QDialog):
         for box in (self._upper, self._lower, self._numbers, self._symbols):
             box.setChecked(True)
             strong_form.addRow(box)
-        layout.addWidget(strong_box)
+        layout.addWidget(self._strong_box)
 
-        example_box = QGroupBox("Example")
-        example_layout = QVBoxLayout(example_box)
+        self._example_box = QGroupBox("Example")
+        example_layout = QVBoxLayout(self._example_box)
         example_layout.addWidget(
             QLabel("Example only — this password will not be used.")
         )
         self._example = QLineEdit()
         self._example.setReadOnly(True)
         example_layout.addWidget(self._example)
-        preview_button = QPushButton("Generate preview")
-        preview_button.clicked.connect(self._generate_preview)
-        example_layout.addWidget(preview_button)
-        layout.addWidget(example_box)
+        self._preview_button = QPushButton("Generate preview")
+        self._preview_button.clicked.connect(self._generate_preview)
+        example_layout.addWidget(self._preview_button)
+        layout.addWidget(self._example_box)
 
-        manual_box = QGroupBox("Manual password")
-        manual_layout = QFormLayout(manual_box)
+        self._manual_box = QGroupBox("Manual password")
+        manual_layout = QFormLayout(self._manual_box)
         self._manual_password_field = QLineEdit()
         self._manual_password_field.setEchoMode(QLineEdit.EchoMode.Password)
         self._manual_confirm_field = QLineEdit()
@@ -132,7 +136,7 @@ class PasswordResetOptionsDialog(QDialog):
         manual_layout.addRow(
             QLabel("Microsoft Graph will validate the password against tenant policy.")
         )
-        layout.addWidget(manual_box)
+        layout.addWidget(self._manual_box)
 
         self._mode_strong.toggled.connect(self._update_mode_visibility)
         self._mode_manual.toggled.connect(self._update_mode_visibility)
@@ -150,16 +154,31 @@ class PasswordResetOptionsDialog(QDialog):
     def options(self) -> PasswordResetOptions | None:
         return self._accepted_options
 
-    @property
-    def manual_password(self) -> str:
-        return self._manual_password
+    def take_manual_password(self) -> str:
+        value = self._manual_password
+        self._manual_password = ""
+        return value
 
     def _update_mode_visibility(self) -> None:
         strong = self._mode_strong.isChecked()
         manual = self._mode_manual.isChecked() and self._mode_manual.isEnabled()
+        self._strong_box.setEnabled(strong)
+        self._length.setEnabled(strong)
+        self._upper.setEnabled(strong)
+        self._lower.setEnabled(strong)
+        self._numbers.setEnabled(strong)
+        self._symbols.setEnabled(strong)
+        self._example_box.setEnabled(strong)
+        self._preview_button.setEnabled(strong)
+        if not strong:
+            self._example.clear()
+        self._manual_box.setEnabled(manual)
         self._manual_password_field.setEnabled(manual)
         self._manual_confirm_field.setEnabled(manual)
         self._show_manual.setEnabled(manual)
+        if not manual:
+            self._manual_password_field.clear()
+            self._manual_confirm_field.clear()
 
     def _toggle_manual_visibility(self, checked: bool) -> None:
         mode = (
@@ -169,14 +188,19 @@ class PasswordResetOptionsDialog(QDialog):
         self._manual_confirm_field.setEchoMode(mode)
 
     def _generate_preview(self) -> None:
+        options = self._current_options()
         try:
-            sample = generate_strong_password(self._current_options(for_preview=True))
+            validate_password_reset_options(
+                options,
+                target_count=len(self._eligible),
+            )
+            sample = generate_strong_password(options)
         except ValueError:
             self._example.clear()
             return
         self._example.setText(sample)
 
-    def _current_options(self, *, for_preview: bool = False) -> PasswordResetOptions:
+    def _current_options(self) -> PasswordResetOptions:
         mode = PasswordResetMode.STRONG
         if self._mode_manual.isChecked():
             mode = PasswordResetMode.MANUAL
@@ -192,16 +216,36 @@ class PasswordResetOptionsDialog(QDialog):
 
     def _accept_options(self) -> None:
         options = self._current_options()
+        manual_password = ""
         if options.mode is PasswordResetMode.MANUAL:
-            password = self._manual_password_field.text()
+            manual_password = self._manual_password_field.text()
             confirm = self._manual_confirm_field.text()
-            if len(password) < 8:
+            if len(manual_password) < 8:
+                QMessageBox.warning(
+                    self,
+                    "Invalid password",
+                    "Manual passwords must contain at least 8 characters.",
+                )
                 return
-            if password != confirm:
+            if manual_password != confirm:
+                QMessageBox.warning(
+                    self,
+                    "Invalid password",
+                    "Password and confirmation do not match.",
+                )
                 return
-            self._manual_password = password
-        else:
-            self._manual_password = ""
+        try:
+            validate_password_reset_options(
+                options,
+                target_count=len(self._eligible),
+                manual_password=manual_password,
+            )
+        except ValueError as error:
+            QMessageBox.warning(self, "Invalid password options", str(error))
+            return
+        self._manual_password = (
+            manual_password if options.mode is PasswordResetMode.MANUAL else ""
+        )
         self._accepted_options = options
         self._scrub_fields()
         self.accept()

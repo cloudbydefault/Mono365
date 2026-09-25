@@ -10,10 +10,13 @@ from mono365.actions.credential_policy import (
     SYNCED_PASSWORD_WRITEBACK_WARNING,
     reset_password_block_reason,
 )
+from mono365.actions.execution_bundle import BoundActionExecution
 from mono365.actions.password_reset_config import (
     PasswordResetExecutionInput,
     PasswordResetMode,
     PasswordResetOptions,
+    format_password_reset_preview_summary,
+    validate_password_reset_options,
 )
 from mono365.actions.password_reset_generator import (
     PasswordGeneratorError,
@@ -66,6 +69,29 @@ def _target(user: LiveUser | None = None) -> ActionTarget:
         user_principal_name=live.user_principal_name,
         origin=ActionTargetOrigin.MANUAL_LIVE,
         live_user=live,
+    )
+
+
+def _preview_reset_plan() -> ActionPlan:
+    from mono365.actions.models import RiskLevel
+    from mono365.actions.plan import ActionPlan, ActionStatus
+    from mono365.actions.definitions import ACTION_RESET_PASSWORD, capabilities_for_action
+    from tests.test_credential_actions import _executable_reset_plan
+
+    base = _executable_reset_plan()
+    return ActionPlan(
+        operation_id=base.operation_id,
+        action_id=ACTION_RESET_PASSWORD,
+        action_label=base.action_label,
+        tenant_id=base.tenant_id,
+        operator=base.operator,
+        created_at=base.created_at,
+        targets=base.targets,
+        risk_level=RiskLevel.SENSITIVE,
+        status=ActionStatus.PREVIEW_READY,
+        required_capabilities=capabilities_for_action(ACTION_RESET_PASSWORD),
+        confirmed=True,
+        execution_started=False,
     )
 
 
@@ -210,3 +236,126 @@ def test_password_reset_dialog_bulk_disables_manual(qapp) -> None:
     targets = (_plan_target(), _plan_target(_user(id="cccccccc-cccc-4ccc-8ccc-cccccccccccc")))
     dialog = PasswordResetOptionsDialog(targets)
     assert not dialog._mode_manual.isEnabled()
+
+
+def test_bound_action_execution_repr_redacts_password_map() -> None:
+    from tests.test_action_flow_controller import _preview_plan, _session
+
+    bound = BoundActionExecution(
+        plan=_preview_plan(),
+        session=_session(),
+        graph_generation=1,
+        mutation=MagicMock(),
+        users=MagicMock(),
+        auth_ops=MagicMock(),
+        password_reset_by_target={TARGET: SENTINEL},
+    )
+    text = repr(bound)
+    assert SENTINEL not in text
+    assert "redacted" in text
+
+
+def test_validate_strong_requires_two_categories() -> None:
+    options = PasswordResetOptions(
+        include_uppercase=True,
+        include_lowercase=False,
+        include_numbers=False,
+        include_symbols=False,
+    )
+    with pytest.raises(ValueError, match="two character"):
+        validate_password_reset_options(options, target_count=1)
+
+
+def test_manual_summary_omits_unique_per_user() -> None:
+    summary = format_password_reset_preview_summary(
+        PasswordResetOptions(mode=PasswordResetMode.MANUAL)
+    )
+    assert "Unique per user" not in summary
+
+
+def test_dialog_take_manual_password_clears_internal_copy(qapp) -> None:
+    dialog = PasswordResetOptionsDialog((_plan_target(),))
+    dialog._manual_password = SENTINEL
+    assert dialog.take_manual_password() == SENTINEL
+    assert dialog.take_manual_password() == ""
+    assert dialog._manual_password == ""
+
+
+def test_password_reset_dialog_unique_checkbox_disabled(qapp) -> None:
+    dialog = PasswordResetOptionsDialog((_plan_target(),))
+    assert dialog._unique.isChecked()
+    assert not dialog._unique.isEnabled()
+
+
+def test_password_execution_map_cleared_after_run(qapp) -> None:
+    from mono365.actions.definitions import ACTION_RESET_PASSWORD
+    from mono365.actions.execution_bundle import BoundActionExecution
+    from mono365.actions.plan import ActionStatus
+    from mono365.ui.action_state import ActionFlowController
+    from tests.test_action_flow_controller import FakeGraphService, _preview_plan
+
+    service = FakeGraphService()
+    controller = ActionFlowController(service, MagicMock())
+    plan = _preview_plan()
+    plan = plan.with_status(ActionStatus.PREVIEW_READY)
+    controller._plan = plan
+    password_map = {TARGET: SENTINEL}
+    bound = BoundActionExecution(
+        plan=plan.with_execution_started(),
+        session=service.session,
+        graph_generation=service.generation,
+        mutation=service.mutation,
+        users=service.users,
+        auth_ops=MagicMock(),
+        password_reset_by_target=password_map,
+    )
+    controller._engine.execute = MagicMock(
+        return_value=(bound.plan, MagicMock(), ())
+    )
+    controller._run_execution(bound)
+    assert password_map == {}
+
+
+def test_controller_rejects_invalid_strong_options_before_graph(qapp) -> None:
+    from mono365.actions.plan import ActionStatus
+    from mono365.ui.action_state import ActionFlowController
+    from tests.test_action_flow_controller import FakeGraphService
+    service = FakeGraphService()
+    controller = ActionFlowController(service, MagicMock())
+    controller._plan = _preview_reset_plan()
+    controller.configure_password_reset(
+        PasswordResetOptions(
+            include_uppercase=True,
+            include_lowercase=False,
+            include_numbers=False,
+            include_symbols=False,
+        )
+    )
+    with pytest.raises(ValueError, match="two character"):
+        controller.execute()
+    assert controller.plan.status is not ActionStatus.EXECUTING
+
+
+def test_main_window_handles_execute_value_error(qapp) -> None:
+    from unittest.mock import MagicMock, patch
+
+    from mono365.ui.main_window import MainWindow
+
+    window = MainWindow.__new__(MainWindow)
+    window._action_flow = MagicMock()
+    window._action_flow.plan = _preview_reset_plan()
+    window._action_flow.password_reset_configured = True
+    window._action_flow.preflight = MagicMock()
+    window._action_flow.busy = False
+    window._refresh_action_center = MagicMock()
+    window._action_flow.execute.side_effect = ValueError(
+        "Select at least two character categories."
+    )
+    with patch("mono365.ui.main_window.ActionConfirmDialog") as dialog_cls:
+        dialog_cls.return_value.exec.return_value = (
+            dialog_cls.return_value.DialogCode.Accepted
+        )
+        with patch("mono365.ui.main_window.inform_action_blocked") as inform:
+            MainWindow._confirm_and_execute(window)
+            inform.assert_called_once()
+    window._action_flow.execute.assert_called_once()
