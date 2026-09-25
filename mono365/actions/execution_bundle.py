@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 
 from mono365.actions.ephemeral import EphemeralCredential
 from mono365.actions.plan import ActionExecutionResult, ActionPlan
+from mono365.actions.tap_config import TapOptions
 from mono365.graph.models import GraphSession
 from mono365.graph.auth_operations import GraphAuthOperations
 from mono365.graph.mutation import GraphMutationClient
@@ -21,6 +22,7 @@ class BoundActionExecution:
     users: GraphUsers
     auth_ops: GraphAuthOperations
     password_reset_by_target: dict[str, str] | None = field(default=None, repr=False)
+    tap_options: TapOptions | None = None
 
     def __repr__(self) -> str:
         return (
@@ -35,3 +37,4 @@ class ActionExecutionOutcome:
     execution: ActionExecutionResult
     audit_warning: str | None = None
     ephemeral_credentials: tuple[EphemeralCredential, ...] = ()
+    tap_copy_to_clipboard: bool = False

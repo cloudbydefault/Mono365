@@ -96,6 +96,8 @@ class ActionCenterView(QWidget):
         busy: bool = False,
         password_reset_summary: str | None = None,
         password_reset_ready: bool = True,
+        tap_summary: str | None = None,
+        tap_ready: bool = True,
     ) -> None:
         self._busy = busy
         if plan is None:
@@ -113,6 +115,8 @@ class ActionCenterView(QWidget):
         ]
         if password_reset_summary:
             meta_lines.append(password_reset_summary)
+        if tap_summary:
+            meta_lines.append(tap_summary)
         self._meta.setText("\n".join(meta_lines))
         if plan.action_id == "identity.revoke_sessions":
             self._note.setText(
@@ -157,6 +161,7 @@ class ActionCenterView(QWidget):
         self._execute.setEnabled(
             plan.ready_to_confirm
             and password_reset_ready
+            and tap_ready
             and not executing
             and not finished
         )

@@ -38,6 +38,7 @@ from mono365.actions.plan import (
     new_operation_id,
 )
 from mono365.actions.registry import ActionRegistry
+from mono365.actions.tap_config import TapOptions
 from mono365.actions.resolution import resolve_manual_users
 from mono365.actions.user_policy import revoke_sessions_block_reason
 from mono365.actions.targets import ActionTarget, ActionTargetOrigin
@@ -194,6 +195,7 @@ class ActionEngine:
         *,
         auth_ops: GraphAuthOperations | None = None,
         password_reset_by_target: dict[str, str] | None = None,
+        tap_options: TapOptions | None = None,
     ) -> tuple[ActionPlan, ActionExecutionResult, tuple[EphemeralCredential, ...]]:
         if plan.execution_started:
             if plan.status is not ActionStatus.EXECUTING:
@@ -259,10 +261,14 @@ class ActionEngine:
                 if outcome.credential is not None:
                     credentials.append(outcome.credential)
             elif running.action_id == ACTION_CREATE_TAP:
+                if tap_options is None:
+                    raise ValueError("Temporary Access Pass options are missing for execution.")
                 outcome = execute_create_tap(
                     item.target,
                     mutation,
                     operation_id=running.operation_id,
+                    lifetime_minutes=tap_options.lifetime_minutes,
+                    is_usable_once=tap_options.is_usable_once,
                 )
                 results.append(outcome.result)
                 if outcome.credential is not None:

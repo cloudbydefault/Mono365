@@ -186,14 +186,21 @@ def execute_create_tap(
     mutation: GraphMutationClient,
     *,
     operation_id: str,
+    lifetime_minutes: int | None = None,
+    is_usable_once: bool | None = None,
 ) -> CredentialTargetOutcome:
     assert target.object_id is not None
     path = tap_create_path(target.object_id)
+    json_body: dict[str, object] = {}
+    if lifetime_minutes is not None:
+        json_body["lifetimeInMinutes"] = lifetime_minutes
+    if is_usable_once is not None:
+        json_body["isUsableOnce"] = is_usable_once
     try:
         result = mutation.post(
             path,
             capability=GraphCapability.USER_TAP_READWRITE,
-            json_body={},
+            json_body=json_body,
         )
     except GraphPermissionError:
         return CredentialTargetOutcome(_failed(target, _PERMISSION_MESSAGE, None))

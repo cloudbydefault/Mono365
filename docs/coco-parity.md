@@ -20,7 +20,7 @@ Status definitions:
 - Disable Users — **IMPLEMENTED** (live Graph, preview, typed confirmation, verify)
 - Delete Users — **FOUNDATION**
 - Reset user password(s) — **IMPLEMENTED** (strong, passphrase, and manual modes; live Graph validation; Action Center + typed RESET confirmation)
-- Temporary Access Pass — **IMPLEMENTED**
+- Temporary Access Pass — **IMPLEMENTED** (options dialog, Action Center preview, typed TAP confirmation)
 
 ## Access and Exchange
 

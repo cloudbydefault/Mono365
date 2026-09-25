@@ -340,8 +340,18 @@ def test_tap_creation_extracts_secret() -> None:
             "isUsableOnce": True,
         },
     )
-    outcome = execute_create_tap(_target(), mutation, operation_id="op-1")
+    outcome = execute_create_tap(
+        _target(),
+        mutation,
+        operation_id="op-1",
+        lifetime_minutes=60,
+        is_usable_once=True,
+    )
     assert mutation.post.call_args.args[0] == tap_create_path(TARGET)
+    assert mutation.post.call_args.kwargs["json_body"] == {
+        "lifetimeInMinutes": 60,
+        "isUsableOnce": True,
+    }
     assert outcome.credential is not None
     assert outcome.credential.kind is EphemeralCredentialKind.TEMPORARY_ACCESS_PASS
     assert outcome.credential.secret_value == SENTINEL

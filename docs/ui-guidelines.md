@@ -37,6 +37,10 @@ production actions.
 Before live mutation testing on a changed dialog:
 
 1. Visual smoke test on macOS at default size.
-2. Confirm no overlap/clipping with Strong, Passphrase, and Manual modes.
-3. For one-time credential result dialogs, visually verify Copy / Copy all layout on macOS before release.
-3. Confirm scrollbars appear only when needed.
+2. Confirm no overlap/clipping with Strong, Passphrase, and Manual password-reset modes.
+3. Temporary Access Pass uses its own options dialog before Action Center preview; confirm that layout at default size.
+4. For one-time credential result dialogs, visually verify Copy / Copy all layout on macOS before release.
+5. Confirm scrollbars appear only when needed.
+
+Credential actions (password reset and TAP) always use an options dialog first, then
+Action Center preview, typed confirmation, and execution.
