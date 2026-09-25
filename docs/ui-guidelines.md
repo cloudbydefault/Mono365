@@ -1,0 +1,41 @@
+# Mono365 UI guidelines
+
+Short rules for dialogs and views. Apply before shipping UI that operators use for
+production actions.
+
+## Layout and sizing
+
+- Every dialog must render correctly at its **default** size without clipped or
+  overlapping controls.
+- Define sensible **minimum** dimensions; remain resizable when content can grow.
+- Prefer natural `sizeHint` / `minimumSizeHint` and spacing over fixed heights on
+  group boxes.
+- Test **default**, **minimum**, and **expanded** window sizes on macOS (native font
+  metrics differ from Linux CI).
+
+## Mode-specific content
+
+- Hide panels that do not apply to the current mode. Do not merely disable large
+  sections that still consume vertical space.
+- Use `QStackedWidget` or equivalent when modes are mutually exclusive.
+
+## Controls
+
+- Avoid horizontally expanding small inputs (`QSpinBox`, short numeric fields). Use
+  `QSizePolicy.Fixed` and a modest maximum width.
+- Helper text: muted style, `wordWrap` enabled, placed directly under the related
+  control.
+
+## Scroll areas
+
+- Use a `QScrollArea` when form content can exceed typical laptop height.
+- Set `widgetResizable(True)`; keep primary action buttons outside the scroll area.
+- Match the dark theme on the viewport (`PageScrollContent`, `SettingsScrollArea`).
+
+## Quality gate
+
+Before live mutation testing on a changed dialog:
+
+1. Visual smoke test on macOS at default size.
+2. Confirm no overlap/clipping with Strong and Manual (or other) modes.
+3. Confirm scrollbars appear only when needed.

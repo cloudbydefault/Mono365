@@ -4,7 +4,7 @@ from datetime import datetime
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtWidgets import QApplication, QDialogButtonBox
 
 from mono365.actions.credential_policy import (
     SYNCED_PASSWORD_WRITEBACK_WARNING,
@@ -224,12 +224,47 @@ def test_lro_failed_discards_password() -> None:
     assert "Example failure reason" in (outcome.result.safe_error or "")
 
 
+def test_password_reset_dialog_layout_defaults(qapp) -> None:
+    dialog = PasswordResetOptionsDialog((_plan_target(),))
+    assert dialog.minimumWidth() >= 880
+    assert dialog.minimumHeight() >= 620
+    assert dialog.width() >= 900
+    assert dialog._user_list.maximumHeight() <= 110
+    assert dialog._user_list.minimumHeight() >= 60
+    assert dialog._length.maximumWidth() <= 160
+    assert dialog._force_change_helper.wordWrap()
+    assert dialog._scroll_area.objectName() == "SettingsScrollArea"
+    assert dialog._scroll_area.widgetResizable()
+
+
+def test_password_reset_dialog_strong_mode_stack(qapp) -> None:
+    dialog = PasswordResetOptionsDialog((_plan_target(),))
+    assert dialog._mode_stack.currentIndex() == 0
+    assert dialog._mode_stack.currentWidget() is dialog._strong_page
+
+
+def test_password_reset_dialog_manual_mode_stack(qapp) -> None:
+    dialog = PasswordResetOptionsDialog((_plan_target(),))
+    dialog._mode_manual.setChecked(True)
+    dialog._update_mode_stack()
+    assert dialog._mode_stack.currentIndex() == 1
+    assert dialog._mode_stack.currentWidget() is dialog._manual_page
+
+
+def test_password_reset_dialog_has_bottom_actions(qapp) -> None:
+    dialog = PasswordResetOptionsDialog((_plan_target(),))
+    box = dialog.findChild(QDialogButtonBox)
+    assert box is not None
+    assert box.button(QDialogButtonBox.StandardButton.Ok).text() == "Continue to preview"
+
+
 def test_password_reset_dialog_force_change_disabled(qapp) -> None:
     dialog = PasswordResetOptionsDialog((_plan_target(),))
     assert dialog._force_change.isChecked()
     assert not dialog._force_change.isEnabled()
     assert dialog._mode_strong.isChecked()
     assert dialog._length.value() == 14
+    assert not dialog._mode_passphrase.isEnabled()
 
 
 def test_password_reset_dialog_bulk_disables_manual(qapp) -> None:

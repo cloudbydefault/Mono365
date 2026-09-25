@@ -2,19 +2,24 @@
 
 from __future__ import annotations
 
+from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
     QCheckBox,
     QDialog,
     QDialogButtonBox,
     QFormLayout,
     QGroupBox,
+    QHBoxLayout,
     QLabel,
     QLineEdit,
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QRadioButton,
+    QScrollArea,
+    QSizePolicy,
     QSpinBox,
+    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -27,6 +32,9 @@ from mono365.actions.password_reset_config import (
 from mono365.actions.password_reset_generator import generate_strong_password
 from mono365.actions.plan import ActionPlanTarget, TargetEligibility
 
+_STRONG_MODE_INDEX = 0
+_MANUAL_MODE_INDEX = 1
+
 
 class PasswordResetOptionsDialog(QDialog):
     def __init__(
@@ -36,8 +44,8 @@ class PasswordResetOptionsDialog(QDialog):
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Reset password options")
-        self.resize(980, 660)
-        self.setMinimumSize(900, 600)
+        self.resize(1000, 720)
+        self.setMinimumSize(880, 620)
         self._eligible = tuple(
             item for item in targets if item.eligibility is TargetEligibility.ELIGIBLE
         )
@@ -45,85 +53,129 @@ class PasswordResetOptionsDialog(QDialog):
         self._accepted_options: PasswordResetOptions | None = None
         self._manual_password = ""
 
-        layout = QVBoxLayout(self)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(16, 16, 16, 16)
+        outer.setSpacing(12)
+
+        self._scroll_area = QScrollArea()
+        self._scroll_area.setObjectName("SettingsScrollArea")
+        self._scroll_area.setWidgetResizable(True)
+        self._scroll_area.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        self._scroll_area.setFrameShape(QScrollArea.Shape.NoFrame)
+
+        content = QWidget()
+        content.setObjectName("PageScrollContent")
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(4, 4, 12, 4)
+        layout.setSpacing(14)
+
         layout.addWidget(QLabel("Selected user(s)"))
-        user_list = QPlainTextEdit()
-        user_list.setReadOnly(True)
-        user_list.setMaximumHeight(120)
+        self._user_list = QPlainTextEdit()
+        self._user_list.setReadOnly(True)
+        self._user_list.setMinimumHeight(60)
+        self._user_list.setMaximumHeight(110)
         lines = []
         for item in self._eligible:
             target = item.target
             name = target.display_name or "—"
             upn = target.user_principal_name or "—"
             lines.append(f"{name} — {upn}")
-        user_list.setPlainText("\n".join(lines) or "—")
-        layout.addWidget(user_list)
+        self._user_list.setPlainText("\n".join(lines) or "—")
+        layout.addWidget(self._user_list)
 
         general = QGroupBox("General options")
         general_layout = QVBoxLayout(general)
+        general_layout.setSpacing(6)
         self._force_change = QCheckBox("Force user to change password at next sign-in")
         self._force_change.setChecked(True)
         self._force_change.setEnabled(False)
         general_layout.addWidget(self._force_change)
-        general_layout.addWidget(
-            QLabel("Required by the Microsoft Graph password reset flow.")
+        self._force_change_helper = _muted_label(
+            "Required by the Microsoft Graph password reset flow."
         )
+        general_layout.addWidget(self._force_change_helper)
         self._unique = QCheckBox("Generate one unique password per user")
         self._unique.setChecked(True)
         self._unique.setEnabled(False)
         general_layout.addWidget(self._unique)
-        general_layout.addWidget(
-            QLabel("Mono365 generates a separate password for every user.")
+        self._unique_helper = _muted_label(
+            "Mono365 generates a separate password for every user."
         )
+        general_layout.addWidget(self._unique_helper)
         layout.addWidget(general)
 
         mode_box = QGroupBox("Password mode")
         mode_layout = QVBoxLayout(mode_box)
+        mode_layout.setSpacing(4)
         self._mode_strong = QRadioButton("Generate strong password")
-        self._mode_passphrase = QRadioButton("Generate passphrase (Coming next)")
+        self._mode_passphrase = QRadioButton("Generate passphrase — Coming next")
         self._mode_manual = QRadioButton("Enter password manually")
         self._mode_strong.setChecked(True)
         self._mode_passphrase.setEnabled(False)
         if self._bulk:
             self._mode_manual.setEnabled(False)
             mode_layout.addWidget(
-                QLabel("Manual password mode is available for a single user only.")
+                _muted_label("Manual password mode is available for a single user only.")
             )
         mode_layout.addWidget(self._mode_strong)
         mode_layout.addWidget(self._mode_passphrase)
         mode_layout.addWidget(self._mode_manual)
         layout.addWidget(mode_box)
 
+        self._mode_stack = QStackedWidget()
+        self._strong_page = QWidget()
+        strong_page_layout = QVBoxLayout(self._strong_page)
+        strong_page_layout.setContentsMargins(0, 0, 0, 0)
+        strong_page_layout.setSpacing(14)
+
         self._strong_box = QGroupBox("Strong password options")
-        strong_form = QFormLayout(self._strong_box)
+        strong_inner = QVBoxLayout(self._strong_box)
+        strong_inner.setSpacing(8)
+        length_row = QHBoxLayout()
+        length_row.addWidget(QLabel("Length:"))
         self._length = QSpinBox()
         self._length.setRange(12, 64)
         self._length.setValue(14)
-        strong_form.addRow("Length:", self._length)
+        self._length.setMaximumWidth(100)
+        self._length.setSizePolicy(
+            QSizePolicy.Policy.Fixed,
+            QSizePolicy.Policy.Fixed,
+        )
+        length_row.addWidget(self._length)
+        length_row.addStretch(1)
+        strong_inner.addLayout(length_row)
         self._upper = QCheckBox("Uppercase letters")
         self._lower = QCheckBox("Lowercase letters")
         self._numbers = QCheckBox("Numbers")
         self._symbols = QCheckBox("Symbols")
         for box in (self._upper, self._lower, self._numbers, self._symbols):
             box.setChecked(True)
-            strong_form.addRow(box)
-        layout.addWidget(self._strong_box)
+            strong_inner.addWidget(box)
+        strong_page_layout.addWidget(self._strong_box)
 
         self._example_box = QGroupBox("Example")
         example_layout = QVBoxLayout(self._example_box)
+        example_layout.setSpacing(8)
         example_layout.addWidget(
-            QLabel("Example only — this password will not be used.")
+            _muted_label("Example only — this password will not be used.")
         )
         self._example = QLineEdit()
         self._example.setReadOnly(True)
         example_layout.addWidget(self._example)
         self._preview_button = QPushButton("Generate preview")
         self._preview_button.clicked.connect(self._generate_preview)
-        example_layout.addWidget(self._preview_button)
-        layout.addWidget(self._example_box)
+        example_layout.addWidget(self._preview_button, 0, Qt.AlignmentFlag.AlignLeft)
+        strong_page_layout.addWidget(self._example_box)
+        strong_page_layout.addStretch(0)
 
+        self._manual_page = QWidget()
+        manual_page_layout = QVBoxLayout(self._manual_page)
+        manual_page_layout.setContentsMargins(0, 0, 0, 0)
         self._manual_box = QGroupBox("Manual password")
         manual_layout = QFormLayout(self._manual_box)
+        manual_layout.setVerticalSpacing(10)
         self._manual_password_field = QLineEdit()
         self._manual_password_field.setEchoMode(QLineEdit.EchoMode.Password)
         self._manual_confirm_field = QLineEdit()
@@ -134,13 +186,19 @@ class PasswordResetOptionsDialog(QDialog):
         manual_layout.addRow("Confirm password:", self._manual_confirm_field)
         manual_layout.addRow(self._show_manual)
         manual_layout.addRow(
-            QLabel("Microsoft Graph will validate the password against tenant policy.")
+            _muted_label(
+                "Microsoft Graph will validate the password against tenant policy."
+            )
         )
-        layout.addWidget(self._manual_box)
+        manual_page_layout.addWidget(self._manual_box)
+        manual_page_layout.addStretch(0)
 
-        self._mode_strong.toggled.connect(self._update_mode_visibility)
-        self._mode_manual.toggled.connect(self._update_mode_visibility)
-        self._update_mode_visibility()
+        self._mode_stack.addWidget(self._strong_page)
+        self._mode_stack.addWidget(self._manual_page)
+        layout.addWidget(self._mode_stack, 1)
+
+        self._scroll_area.setWidget(content)
+        outer.addWidget(self._scroll_area, 1)
 
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Cancel | QDialogButtonBox.StandardButton.Ok
@@ -148,7 +206,11 @@ class PasswordResetOptionsDialog(QDialog):
         buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Continue to preview")
         buttons.accepted.connect(self._accept_options)
         buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
+        outer.addWidget(buttons)
+
+        self._mode_strong.toggled.connect(self._update_mode_stack)
+        self._mode_manual.toggled.connect(self._update_mode_stack)
+        self._update_mode_stack()
 
     @property
     def options(self) -> PasswordResetOptions | None:
@@ -159,26 +221,15 @@ class PasswordResetOptionsDialog(QDialog):
         self._manual_password = ""
         return value
 
-    def _update_mode_visibility(self) -> None:
-        strong = self._mode_strong.isChecked()
+    def _update_mode_stack(self) -> None:
         manual = self._mode_manual.isChecked() and self._mode_manual.isEnabled()
-        self._strong_box.setEnabled(strong)
-        self._length.setEnabled(strong)
-        self._upper.setEnabled(strong)
-        self._lower.setEnabled(strong)
-        self._numbers.setEnabled(strong)
-        self._symbols.setEnabled(strong)
-        self._example_box.setEnabled(strong)
-        self._preview_button.setEnabled(strong)
-        if not strong:
-            self._example.clear()
-        self._manual_box.setEnabled(manual)
-        self._manual_password_field.setEnabled(manual)
-        self._manual_confirm_field.setEnabled(manual)
-        self._show_manual.setEnabled(manual)
-        if not manual:
+        if manual:
+            self._mode_stack.setCurrentIndex(_MANUAL_MODE_INDEX)
+        else:
+            self._mode_stack.setCurrentIndex(_STRONG_MODE_INDEX)
             self._manual_password_field.clear()
             self._manual_confirm_field.clear()
+            self._show_manual.setChecked(False)
 
     def _toggle_manual_visibility(self, checked: bool) -> None:
         mode = (
@@ -265,3 +316,10 @@ class PasswordResetOptionsDialog(QDialog):
             self._scrub_fields()
             self._manual_password = ""
         super().done(result)
+
+
+def _muted_label(text: str) -> QLabel:
+    label = QLabel(text)
+    label.setObjectName("Muted")
+    label.setWordWrap(True)
+    return label
