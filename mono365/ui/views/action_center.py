@@ -53,6 +53,8 @@ class ActionCenterView(QWidget):
         )
         self._results.horizontalHeader().setStretchLastSection(True)
         self._table.horizontalHeader().setStretchLastSection(True)
+        self._table.verticalHeader().setVisible(False)
+        self._results.verticalHeader().setVisible(False)
         self._execute = QPushButton("Execute action")
         self._execute.setEnabled(False)
         self._execute.clicked.connect(self._execute_clicked)

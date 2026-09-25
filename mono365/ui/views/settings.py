@@ -34,17 +34,22 @@ class SettingsView(QWidget):
 
     def __init__(self, paths: AppPaths, settings: AppSettings) -> None:
         super().__init__()
+        self.setObjectName("SettingsPage")
         self._paths = paths
         self._deployment: DeploymentConfig | None = None
 
         self._scroll_area = QScrollArea()
+        self._scroll_area.setObjectName("SettingsScrollArea")
         self._scroll_area.setWidgetResizable(True)
         self._scroll_area.setHorizontalScrollBarPolicy(
             Qt.ScrollBarPolicy.ScrollBarAlwaysOff
         )
         self._scroll_area.setFrameShape(QFrame.Shape.NoFrame)
+        self._scroll_area.setAutoFillBackground(True)
 
         content = QWidget()
+        content.setObjectName("PageScrollContent")
+        content.setAutoFillBackground(True)
         layout = QVBoxLayout(content)
         layout.setContentsMargins(32, 30, 32, 30)
         layout.setSpacing(8)

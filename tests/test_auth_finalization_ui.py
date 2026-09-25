@@ -13,6 +13,7 @@ from mono365.graph.auth_mode import GraphAuthMode
 from mono365.graph.models import GraphConnection, GraphConnectionState
 from mono365.graph.session import GraphSessionService
 from mono365.ui.main_window import MainWindow
+from mono365.ui.theme import COLORS, apply_theme
 from mono365.ui.views.settings import SettingsView
 from tests.test_powershell_test_auth import TENANT, _runner
 
@@ -30,6 +31,7 @@ def test_compact_tenant_id_shortens_long_guids() -> None:
 
 
 def test_settings_view_uses_scroll_area(qapp: QApplication, tmp_path: Path) -> None:
+    apply_theme(qapp)
     paths = AppPaths(tmp_path / "app")
     paths.ensure_directories()
     view = SettingsView(paths, AppSettings())
@@ -37,6 +39,17 @@ def test_settings_view_uses_scroll_area(qapp: QApplication, tmp_path: Path) -> N
     assert len(scroll_areas) == 1
     assert scroll_areas[0].widgetResizable()
     assert view._scroll_area is scroll_areas[0]
+    assert view._scroll_area.autoFillBackground() is True
+    assert view.objectName() == "SettingsPage"
+    assert view._scroll_area.objectName() == "SettingsScrollArea"
+    content = view._scroll_area.widget()
+    assert content is not None
+    assert content.objectName() == "PageScrollContent"
+    sheet = qapp.styleSheet()
+    assert "QWidget#SettingsPage" in sheet
+    assert "QWidget#PageScrollContent" in sheet
+    assert "QScrollArea QAbstractScrollArea::viewport" in sheet
+    assert COLORS["background"] in sheet
 
 
 def test_graph_controls_reachable_at_reduced_window_height(
