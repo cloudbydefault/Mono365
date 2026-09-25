@@ -14,7 +14,12 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
 )
 
-from mono365.actions.definitions import ACTION_DISABLE_USERS, ACTION_REVOKE_SESSIONS
+from mono365.actions.definitions import (
+    ACTION_CREATE_TAP,
+    ACTION_DISABLE_USERS,
+    ACTION_RESET_PASSWORD,
+    ACTION_REVOKE_SESSIONS,
+)
 from mono365.actions.plan import ActionPlan, TargetEligibility
 from mono365.targets.models import TargetType
 from mono365.targets.selection import TargetSelectionStore
@@ -105,20 +110,26 @@ class ActionConfirmDialog(QDialog):
             warning_box.setWordWrap(True)
             layout.addWidget(warning_box)
         self._typed: QLineEdit | None = None
-        if plan.action_id == ACTION_DISABLE_USERS:
-            layout.addWidget(QLabel("Type DISABLE to confirm:"))
+        typed_actions = {
+            ACTION_DISABLE_USERS: "DISABLE",
+            ACTION_RESET_PASSWORD: "RESET",
+            ACTION_CREATE_TAP: "TAP",
+        }
+        confirm_token = typed_actions.get(plan.action_id)
+        if confirm_token is not None:
+            layout.addWidget(QLabel(f"Type {confirm_token} to confirm:"))
             self._typed = QLineEdit()
             layout.addWidget(self._typed)
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Yes | QDialogButtonBox.StandardButton.Cancel
         )
-        if plan.action_id == ACTION_DISABLE_USERS:
+        if confirm_token is not None:
             buttons.button(QDialogButtonBox.StandardButton.Yes).setText("Execute")
             buttons.button(QDialogButtonBox.StandardButton.Yes).setEnabled(False)
             self._typed.textChanged.connect(
-                lambda text: buttons.button(
+                lambda text, token=confirm_token: buttons.button(
                     QDialogButtonBox.StandardButton.Yes
-                ).setEnabled(text.strip().upper() == "DISABLE")
+                ).setEnabled(text.strip().upper() == token)
             )
         else:
             buttons.button(QDialogButtonBox.StandardButton.Yes).setText("Execute")

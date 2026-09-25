@@ -9,7 +9,21 @@ from dataclasses import dataclass
 from PyQt6.QtCore import QObject, QRunnable, Qt, QThreadPool, pyqtSignal, pyqtSlot
 
 from mono365.actions.audit import ActionAuditStore
-from mono365.actions.definitions import build_default_registry
+from mono365.actions.definitions import (
+    ACTION_CREATE_TAP,
+    ACTION_RESET_PASSWORD,
+    build_default_registry,
+)
+from mono365.actions.ephemeral import EphemeralCredentialStore
+from mono365.actions.password_reset_config import (
+    PasswordResetExecutionInput,
+    PasswordResetMode,
+    PasswordResetOptions,
+    format_password_reset_preview_summary,
+    validate_password_reset_options,
+)
+from mono365.actions.password_reset_generator import generate_passwords_for_targets
+from mono365.actions.tap_config import TapOptions, format_tap_preview_summary, validate_tap_options
 from mono365.actions.engine import ActionEngine
 from mono365.actions.execution_bundle import ActionExecutionOutcome, BoundActionExecution
 from mono365.actions.plan import (
@@ -17,8 +31,10 @@ from mono365.actions.plan import (
     ActionPlan,
     ActionPreflight,
     ActionStatus,
+    TargetEligibility,
 )
 from mono365.actions.resolution import parse_identifier_lines
+from mono365.graph.auth_operations import GraphAuthOperations
 from mono365.graph.errors import GraphNotConnectedError
 from mono365.graph.models import GraphSession
 from mono365.graph.session import GraphSessionService
@@ -108,6 +124,9 @@ class ActionFlowController(QObject):
         self._busy = False
         self._preparation_token = 0
         self._workers: set[_ActionWorker] = set()
+        self._ephemeral = EphemeralCredentialStore()
+        self._password_reset_input: PasswordResetExecutionInput | None = None
+        self._tap_options: TapOptions | None = None
 
     @property
     def plan(self) -> ActionPlan | None:
@@ -125,6 +144,58 @@ class ActionFlowController(QObject):
     def busy(self) -> bool:
         return self._busy
 
+    @property
+    def ephemeral_credentials(self):
+        return self._ephemeral.credentials
+
+    def clear_ephemeral_credentials(self) -> None:
+        self._ephemeral.clear()
+
+    @property
+    def password_reset_configured(self) -> bool:
+        return self._password_reset_input is not None
+
+    @property
+    def password_reset_preview_summary(self) -> str | None:
+        if self._password_reset_input is None:
+            return None
+        return format_password_reset_preview_summary(self._password_reset_input.options)
+
+    def configure_password_reset(
+        self,
+        options: PasswordResetOptions,
+        *,
+        manual_password: str = "",
+    ) -> None:
+        if self._password_reset_input is not None:
+            self._password_reset_input.clear_secrets()
+        self._password_reset_input = PasswordResetExecutionInput(
+            options=options,
+            manual_password=manual_password,
+        )
+
+    def clear_password_reset_configuration(self) -> None:
+        if self._password_reset_input is not None:
+            self._password_reset_input.clear_secrets()
+        self._password_reset_input = None
+
+    @property
+    def tap_configured(self) -> bool:
+        return self._tap_options is not None
+
+    @property
+    def tap_preview_summary(self) -> str | None:
+        if self._tap_options is None:
+            return None
+        return format_tap_preview_summary(self._tap_options)
+
+    def configure_tap(self, options: TapOptions) -> None:
+        validate_tap_options(options)
+        self._tap_options = options
+
+    def clear_tap_configuration(self) -> None:
+        self._tap_options = None
+
     def start_action(self, action_id: str) -> None:
         if self._busy:
             raise ValueError(_BUSY_ACTION_MESSAGE)
@@ -133,6 +204,9 @@ class ActionFlowController(QObject):
             raise ValueError("Connect to Microsoft Graph before starting an action.")
         self._preparation_token += 1
         self._last_execution = None
+        self._ephemeral.clear()
+        self.clear_password_reset_configuration()
+        self.clear_tap_configuration()
         self._plan = self._engine.create_plan(action_id, session)
         self._preflight = None
         self.plan_changed.emit(self._plan)
@@ -176,14 +250,29 @@ class ActionFlowController(QObject):
             raise ValueError("Plan is not ready to execute.")
         if not plan.confirmed:
             raise ValueError("Plan must be confirmed before execution.")
+        if plan.action_id == ACTION_RESET_PASSWORD and self._password_reset_input is None:
+            raise ValueError("Password reset options are not configured.")
+        if plan.action_id == ACTION_CREATE_TAP and self._tap_options is None:
+            raise ValueError("Temporary Access Pass options are not configured.")
         session = self._require_session()
         if session.tenant_id.casefold() != plan.tenant_id.casefold():
             raise ValueError("Authenticated tenant does not match the action plan.")
+
+        password_reset_by_target: dict[str, str] | None = None
+        try:
+            if plan.action_id == ACTION_RESET_PASSWORD:
+                password_reset_by_target = self._build_password_reset_secrets(plan)
+        except ValueError:
+            if self._password_reset_input is not None:
+                self._password_reset_input.clear_secrets()
+            raise
 
         executing = plan.with_execution_started()
         self._plan = executing
         self.plan_changed.emit(executing)
         self._set_busy(True)
+
+        tap_options = self._tap_options if plan.action_id == ACTION_CREATE_TAP else None
 
         bound = BoundActionExecution(
             plan=executing,
@@ -191,6 +280,9 @@ class ActionFlowController(QObject):
             graph_generation=self._graph.generation,
             mutation=self._graph.mutation_client(),
             users=self._graph.graph_users(),
+            auth_ops=GraphAuthOperations(self._graph.graph_client()),
+            password_reset_by_target=password_reset_by_target,
+            tap_options=tap_options,
         )
         worker = _ActionWorker(
             lambda: self._run_execution(bound),
@@ -219,9 +311,45 @@ class ActionFlowController(QObject):
         self._plan = None
         self._preflight = None
         self._last_execution = None
+        self._ephemeral.clear()
+        self.clear_password_reset_configuration()
+        self.clear_tap_configuration()
         if self._busy:
             self._set_busy(False)
         self.plan_changed.emit(None)
+
+    def _build_password_reset_secrets(self, plan: ActionPlan) -> dict[str, str]:
+        assert self._password_reset_input is not None
+        eligible = [
+            item
+            for item in plan.targets
+            if item.eligibility is TargetEligibility.ELIGIBLE
+        ]
+        options = self._password_reset_input.options
+        manual = (
+            self._password_reset_input.manual_password
+            if options.mode is PasswordResetMode.MANUAL
+            else ""
+        )
+        validate_password_reset_options(
+            options,
+            target_count=len(eligible),
+            manual_password=manual,
+        )
+        manual_for_generator = manual if options.mode is PasswordResetMode.MANUAL else None
+        passwords = generate_passwords_for_targets(
+            options,
+            target_count=len(eligible),
+            manual_password=manual_for_generator,
+        )
+        self._password_reset_input.clear_secrets()
+        mapping: dict[str, str] = {}
+        for item, password in zip(eligible, passwords, strict=True):
+            object_id = item.target.object_id
+            if object_id is None:
+                raise ValueError("Eligible reset target is missing an object ID.")
+            mapping[object_id] = password
+        return mapping
 
     def _prepare_manual(self, text: str) -> PreparationResult:
         plan = self._require_plan()
@@ -276,39 +404,47 @@ class ActionFlowController(QObject):
         self._pool.start(worker)
 
     def _run_execution(self, bound: BoundActionExecution) -> ActionExecutionOutcome:
-        if self._graph.generation != bound.graph_generation:
-            finished, execution = self._engine.blocked_execution(
-                bound.plan,
-                reason="Graph session changed before execution could start.",
-            )
-            return self._finalize_execution(finished, execution)
+        try:
+            if self._graph.generation != bound.graph_generation:
+                finished, execution = self._engine.blocked_execution(
+                    bound.plan,
+                    reason="Graph session changed before execution could start.",
+                )
+                return self._finalize_execution(finished, execution)
 
-        current = self._graph.session
-        if current is None:
-            finished, execution = self._engine.blocked_execution(
-                bound.plan,
-                reason="Graph session is no longer connected.",
-            )
-            return self._finalize_execution(finished, execution)
-        if current.tenant_id.casefold() != bound.session.tenant_id.casefold():
-            finished, execution = self._engine.blocked_execution(
-                bound.plan,
-                reason="Authenticated tenant no longer matches this action plan.",
-            )
-            return self._finalize_execution(finished, execution)
+            current = self._graph.session
+            if current is None:
+                finished, execution = self._engine.blocked_execution(
+                    bound.plan,
+                    reason="Graph session is no longer connected.",
+                )
+                return self._finalize_execution(finished, execution)
+            if current.tenant_id.casefold() != bound.session.tenant_id.casefold():
+                finished, execution = self._engine.blocked_execution(
+                    bound.plan,
+                    reason="Authenticated tenant no longer matches this action plan.",
+                )
+                return self._finalize_execution(finished, execution)
 
-        finished, execution = self._engine.execute(
-            bound.plan,
-            bound.session,
-            bound.mutation,
-            bound.users,
-        )
-        return self._finalize_execution(finished, execution)
+            finished, execution, credentials = self._engine.execute(
+                bound.plan,
+                bound.session,
+                bound.mutation,
+                bound.users,
+                auth_ops=bound.auth_ops,
+                password_reset_by_target=bound.password_reset_by_target,
+                tap_options=bound.tap_options,
+            )
+            return self._finalize_execution(finished, execution, credentials)
+        finally:
+            if bound.password_reset_by_target is not None:
+                bound.password_reset_by_target.clear()
 
     def _finalize_execution(
         self,
         finished: ActionPlan,
         execution: ActionExecutionResult,
+        ephemeral_credentials: tuple = (),
     ) -> ActionExecutionOutcome:
         audit_warning = None
         try:
@@ -323,6 +459,7 @@ class ActionFlowController(QObject):
             plan=finished,
             execution=execution,
             audit_warning=audit_warning,
+            ephemeral_credentials=ephemeral_credentials,
         )
 
     def _run_preflight(self, session: GraphSession) -> None:
@@ -381,11 +518,27 @@ class ActionFlowController(QObject):
     def _execution_done(self, worker: _ActionWorker, value: object) -> None:
         self._workers.discard(worker)
         assert isinstance(value, ActionExecutionOutcome)
-        self._plan = value.plan
-        self._last_execution = value.execution
+        if value.ephemeral_credentials:
+            self._ephemeral.set_credentials(value.ephemeral_credentials)
+        tap_copy = False
+        if self._tap_options is not None:
+            tap_copy = self._tap_options.copy_to_clipboard
+        self.clear_password_reset_configuration()
+        self.clear_tap_configuration()
+        outcome = value
+        if isinstance(value, ActionExecutionOutcome) and tap_copy:
+            outcome = ActionExecutionOutcome(
+                plan=value.plan,
+                execution=value.execution,
+                audit_warning=value.audit_warning,
+                ephemeral_credentials=value.ephemeral_credentials,
+                tap_copy_to_clipboard=True,
+            )
+        self._plan = outcome.plan
+        self._last_execution = outcome.execution
         self._set_busy(False)
-        self.plan_changed.emit(value.plan)
-        self.execution_completed.emit(value)
+        self.plan_changed.emit(outcome.plan)
+        self.execution_completed.emit(outcome)
         if value.audit_warning:
             self.audit_warning.emit(value.audit_warning)
 

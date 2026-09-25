@@ -18,7 +18,9 @@ from PyQt6.QtWidgets import (
 )
 
 from mono365.actions.definitions import (
+    ACTION_CREATE_TAP,
     ACTION_DISABLE_USERS,
+    ACTION_RESET_PASSWORD,
     ACTION_REVOKE_SESSIONS,
 )
 
@@ -74,8 +76,22 @@ class IdentitiesView(QWidget):
             2,
         )
         actions.addWidget(self._action_button("Delete users", enabled=False), 1, 0)
-        actions.addWidget(self._action_button("Reset passwords", enabled=False), 1, 1)
-        actions.addWidget(self._action_button("Temporary Access Pass", enabled=False), 1, 2)
+        actions.addWidget(
+            self._action_button(
+                "Reset passwords",
+                action_id=ACTION_RESET_PASSWORD,
+            ),
+            1,
+            1,
+        )
+        actions.addWidget(
+            self._action_button(
+                "Temporary Access Pass",
+                action_id=ACTION_CREATE_TAP,
+            ),
+            1,
+            2,
+        )
         inventory = QLabel("Snapshot inventory (optional context)")
         inventory.setObjectName("Muted")
         self.search_input = QLineEdit()

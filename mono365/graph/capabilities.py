@@ -13,6 +13,8 @@ class GraphCapability(str, Enum):
     AUTOPILOT_DEVICES_READ = "autopilot_devices_read"
     USER_REVOKE_SESSIONS = "user_revoke_sessions"
     USER_ENABLE_DISABLE_ACCOUNT = "user_enable_disable_account"
+    USER_RESET_PASSWORD = "user_reset_password"
+    USER_TAP_READWRITE = "user_tap_readwrite"
 
 
 _SCOPES: dict[GraphCapability, str] = {
@@ -27,6 +29,8 @@ _SCOPES: dict[GraphCapability, str] = {
     ),
     GraphCapability.USER_REVOKE_SESSIONS: "User.RevokeSessions.All",
     GraphCapability.USER_ENABLE_DISABLE_ACCOUNT: "User.EnableDisableAccount.All",
+    GraphCapability.USER_RESET_PASSWORD: "UserAuthenticationMethod.ReadWrite.All",
+    GraphCapability.USER_TAP_READWRITE: "UserAuthMethod-TAP.ReadWrite.All",
 }
 
 
@@ -46,6 +50,8 @@ OPTIONAL_ACTION_CAPABILITIES = frozenset(
     {
         GraphCapability.USER_REVOKE_SESSIONS,
         GraphCapability.USER_ENABLE_DISABLE_ACCOUNT,
+        GraphCapability.USER_RESET_PASSWORD,
+        GraphCapability.USER_TAP_READWRITE,
     }
 )
 

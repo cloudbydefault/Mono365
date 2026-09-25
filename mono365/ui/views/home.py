@@ -28,6 +28,8 @@ class HomeView(QWidget):
     refresh_requested = pyqtSignal()
     revoke_sessions_requested = pyqtSignal()
     disable_users_requested = pyqtSignal()
+    reset_password_requested = pyqtSignal()
+    create_tap_requested = pyqtSignal()
     open_identity_requested = pyqtSignal()
     open_access_requested = pyqtSignal()
     open_devices_requested = pyqtSignal()
@@ -62,12 +64,18 @@ class HomeView(QWidget):
         quick.setObjectName("SectionTitle")
         self.revoke_button = QPushButton("Revoke user sessions")
         self.disable_button = QPushButton("Disable users")
+        self.reset_password_button = QPushButton("Reset password")
+        self.create_tap_button = QPushButton("Temporary Access Pass")
         quick_row = QHBoxLayout()
         quick_row.addWidget(self.revoke_button)
         quick_row.addWidget(self.disable_button)
+        quick_row.addWidget(self.reset_password_button)
+        quick_row.addWidget(self.create_tap_button)
         quick_row.addStretch()
         self.revoke_button.clicked.connect(self.revoke_sessions_requested.emit)
         self.disable_button.clicked.connect(self.disable_users_requested.emit)
+        self.reset_password_button.clicked.connect(self.reset_password_requested.emit)
+        self.create_tap_button.clicked.connect(self.create_tap_requested.emit)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(32, 30, 32, 30)
@@ -149,6 +157,8 @@ class HomeView(QWidget):
         )
         self.revoke_button.setEnabled(actions_enabled)
         self.disable_button.setEnabled(actions_enabled)
+        self.reset_password_button.setEnabled(actions_enabled)
+        self.create_tap_button.setEnabled(actions_enabled)
 
     def set_refreshing(self, refreshing: bool) -> None:
         pass

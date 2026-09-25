@@ -94,6 +94,10 @@ class ActionCenterView(QWidget):
         *,
         execution: ActionExecutionResult | None = None,
         busy: bool = False,
+        password_reset_summary: str | None = None,
+        password_reset_ready: bool = True,
+        tap_summary: str | None = None,
+        tap_ready: bool = True,
     ) -> None:
         self._busy = busy
         if plan is None:
@@ -104,11 +108,16 @@ class ActionCenterView(QWidget):
         self._panel.show()
         operator = plan.operator.user_principal_name or plan.operator.display_name or plan.operator.object_id
         self._summary.setText(f"Action: {plan.action_label}")
-        self._meta.setText(
-            f"Tenant: {plan.tenant_id}\n"
-            f"Operator: {operator}\n"
-            f"Targets: {len(plan.targets)} · Operation ID: {plan.operation_id}"
-        )
+        meta_lines = [
+            f"Tenant: {plan.tenant_id}",
+            f"Operator: {operator}",
+            f"Targets: {len(plan.targets)} · Operation ID: {plan.operation_id}",
+        ]
+        if password_reset_summary:
+            meta_lines.append(password_reset_summary)
+        if tap_summary:
+            meta_lines.append(tap_summary)
+        self._meta.setText("\n".join(meta_lines))
         if plan.action_id == "identity.revoke_sessions":
             self._note.setText(
                 "Microsoft Graph session revocation may take several minutes to take effect."
@@ -150,7 +159,11 @@ class ActionCenterView(QWidget):
             ActionStatus.FAILED,
         }
         self._execute.setEnabled(
-            plan.ready_to_confirm and not executing and not finished
+            plan.ready_to_confirm
+            and password_reset_ready
+            and tap_ready
+            and not executing
+            and not finished
         )
         if executing:
             self._execute.setText("Executing…")

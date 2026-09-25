@@ -260,7 +260,9 @@ class SettingsView(QWidget):
             rows.append(
                 "Action permissions: "
                 f"Revoke sessions {'✓' if 'user_revoke_sessions' in granted else '✕'} · "
-                f"Disable users {'✓' if 'user_enable_disable_account' in granted else '✕'}"
+                f"Disable users {'✓' if 'user_enable_disable_account' in granted else '✕'} · "
+                f"Reset passwords {'✓' if 'user_reset_password' in granted else '✕'} · "
+                f"Temporary Access Pass {'✓' if 'user_tap_readwrite' in granted else '✕'}"
             )
         self.graph_status.setText("\n".join(rows))
         if powershell_test:

@@ -147,11 +147,14 @@ class GraphMutationClient:
                         payload = parsed
                 except ValueError:
                     payload = None
+            retry_after = _parse_retry_after(response.headers.get("Retry-After"))
             return GraphMutationResult(
                 success=True,
                 status=response.status_code,
                 request_id=response.headers.get("request-id"),
                 payload=payload,
+                location=response.headers.get("Location"),
+                retry_after=retry_after,
             )
 
         details = _error_details(response, 0, None, token)
@@ -184,8 +187,24 @@ class GraphMutationClient:
         return self._http.patch(url, **kwargs)
 
 
+def _parse_retry_after(value: object) -> float | None:
+    if value is None:
+        return None
+    try:
+        return float(str(value).strip())
+    except ValueError:
+        return None
+
+
 class GraphMutationResult:
-    __slots__ = ("success", "status", "request_id", "payload")
+    __slots__ = (
+        "success",
+        "status",
+        "request_id",
+        "payload",
+        "location",
+        "retry_after",
+    )
 
     def __init__(
         self,
@@ -194,8 +213,18 @@ class GraphMutationResult:
         status: int,
         request_id: str | None,
         payload: dict[str, Any] | None,
+        location: str | None = None,
+        retry_after: float | None = None,
     ) -> None:
         self.success = success
         self.status = status
         self.request_id = request_id
         self.payload = payload
+        self.location = location
+        self.retry_after = retry_after
+
+    def __repr__(self) -> str:
+        return (
+            f"GraphMutationResult(success={self.success}, status={self.status}, "
+            f"request_id={self.request_id})"
+        )
