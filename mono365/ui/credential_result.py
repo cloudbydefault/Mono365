@@ -34,6 +34,7 @@ class CredentialCreatedDialog(QDialog):
         self.setWindowTitle("Credential created")
         self.resize(960, 460)
         self._secret_items: list[QTableWidgetItem] = []
+        self._copy_connections: list[tuple[QPushButton, Callable[..., None]]] = []
         self._scrubbed = False
         layout = QVBoxLayout(self)
         self._warning = QLabel(
@@ -60,11 +61,9 @@ class CredentialCreatedDialog(QDialog):
             self._table.setItem(row, 3, secret_item)
             self._table.setItem(row, 4, QTableWidgetItem(_details_text(item)))
             copy_button = QPushButton("Copy")
-            copy_button.clicked.connect(
-                lambda checked=False, value=item.secret_value: copy_secret_to_clipboard(
-                    value
-                )
-            )
+            handler = _make_copy_handler(secret_item)
+            copy_button.clicked.connect(handler)
+            self._copy_connections.append((copy_button, handler))
             self._table.setCellWidget(row, 5, _wrap_button(copy_button))
         layout.addWidget(self._table, 1)
         close_button = QPushButton("Close and discard")
@@ -87,13 +86,38 @@ class CredentialCreatedDialog(QDialog):
         item = self._table.item(row, 3)
         return item.text() if item is not None else ""
 
+    def copy_button_at(self, row: int) -> QPushButton | None:
+        wrapper = self._table.cellWidget(row, 5)
+        if wrapper is None:
+            return None
+        buttons = wrapper.findChildren(QPushButton)
+        return buttons[0] if buttons else None
+
+    def copy_handlers(self) -> tuple[Callable[..., None], ...]:
+        return tuple(handler for _, handler in self._copy_connections)
+
     def _scrub_secrets(self) -> None:
         if self._scrubbed:
             return
         self._scrubbed = True
+        for button, handler in self._copy_connections:
+            try:
+                button.clicked.disconnect(handler)
+            except TypeError:
+                pass
+        self._copy_connections.clear()
         for item in self._secret_items:
             item.setText("")
         self._secret_items.clear()
+
+
+def _make_copy_handler(secret_item: QTableWidgetItem) -> Callable[..., None]:
+    def handler(*_args: object) -> None:
+        value = secret_item.text()
+        if value:
+            copy_secret_to_clipboard(value)
+
+    return handler
 
 
 def _details_text(item: EphemeralCredential) -> str:
@@ -155,3 +179,20 @@ def _clear_clipboard_if_digest_matches(expected_digest: str) -> None:
     current = clipboard.text()
     if secret_digest(current) == expected_digest:
         clipboard.clear()
+
+
+def callable_retains_string(callback: Callable[..., None], value: str) -> bool:
+    """Return True if a bound handler still references the given string."""
+    if getattr(callback, "__defaults__", None):
+        for default in callback.__defaults__ or ():
+            if default == value:
+                return True
+    closure = getattr(callback, "__closure__", None)
+    if closure:
+        for cell in closure:
+            try:
+                if cell.cell_contents == value:
+                    return True
+            except ValueError:
+                continue
+    return False

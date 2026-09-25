@@ -142,6 +142,26 @@ def test_location_rejects_wrong_operation_shape() -> None:
         )
 
 
+def test_location_accepts_explicit_https_port_443() -> None:
+    location = (
+        f"https://graph.microsoft.com:443/v1.0/users/{TARGET}/authentication/"
+        "operations/op1?aadgdc=X"
+    )
+    relative = relative_password_reset_operation_path(
+        location,
+        expected_user_object_id=TARGET,
+    )
+    assert relative.endswith("?aadgdc=X")
+
+
+def test_location_rejects_nonstandard_port() -> None:
+    with pytest.raises(ValueError, match="port"):
+        relative_password_reset_operation_path(
+            f"https://graph.microsoft.com:444/v1.0/users/{TARGET}/authentication/operations/op1",
+            expected_user_object_id=TARGET,
+        )
+
+
 def test_location_rejects_user_mismatch() -> None:
     with pytest.raises(ValueError, match="does not match"):
         relative_password_reset_operation_path(
@@ -219,15 +239,39 @@ def test_reset_case_c_unverified_poll_unknown() -> None:
     assert "unverified" in outcome.credential.status_note.casefold()
 
 
-def test_reset_case_d_no_location_not_verified() -> None:
+def test_reset_case_c_no_location_with_password() -> None:
     mutation = MagicMock()
     mutation.post.return_value = _reset_post_result(location=None)
     outcome = execute_reset_password(
         _target(), mutation, MagicMock(), operation_id="op-1"
     )
     assert outcome.result.verification is VerificationState.ACKNOWLEDGED_DELAYED
-    assert outcome.result.verification is not VerificationState.VERIFIED_SUCCESS
     assert outcome.credential is not None
+
+
+def test_reset_case_b_lro_succeeded_without_generated_password() -> None:
+    mutation = MagicMock()
+    mutation.post.return_value = _reset_post_result(payload={})
+    auth_ops = MagicMock()
+    auth_ops.poll_until_terminal.return_value = AuthOperationPollResult(
+        AuthOperationStatus.SUCCEEDED
+    )
+    outcome = execute_reset_password(_target(), mutation, auth_ops, operation_id="op-1")
+    assert outcome.result.outcome is TargetOutcome.UNCERTAIN
+    assert outcome.result.verification is VerificationState.UNCERTAIN
+    assert outcome.credential is None
+    assert "generated" in (outcome.result.safe_error or "").casefold()
+
+
+def test_reset_case_d_no_location_without_password() -> None:
+    mutation = MagicMock()
+    mutation.post.return_value = _reset_post_result(location=None, payload={})
+    outcome = execute_reset_password(
+        _target(), mutation, MagicMock(), operation_id="op-1"
+    )
+    assert outcome.result.outcome is TargetOutcome.UNCERTAIN
+    assert outcome.result.verification is VerificationState.UNCERTAIN
+    assert outcome.credential is None
 
 
 def test_reset_case_e_lro_failed_discards_password() -> None:

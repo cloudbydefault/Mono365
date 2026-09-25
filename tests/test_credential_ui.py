@@ -110,6 +110,30 @@ def test_credential_dialog_close_discards_plaintext(qapp) -> None:
     assert SENTINEL not in dialog.credential_text_at(0)
 
 
+def test_credential_dialog_discard_clears_copy_callbacks(qapp) -> None:
+    from mono365.ui.credential_result import callable_retains_string
+
+    clipboard = QGuiApplication.clipboard()
+    assert clipboard is not None
+    dialog = CredentialCreatedDialog((_credential(),))
+    handlers_before = dialog.copy_handlers()
+    assert handlers_before
+    for handler in handlers_before:
+        assert not callable_retains_string(handler, SENTINEL)
+    copy_button = dialog.copy_button_at(0)
+    assert copy_button is not None
+    copy_button.click()
+    assert clipboard.text() == SENTINEL
+    clipboard.clear()
+    dialog.accept()
+    assert dialog.credential_text_at(0) == ""
+    assert dialog.copy_handlers() == ()
+    copy_button = dialog.copy_button_at(0)
+    assert copy_button is not None
+    copy_button.click()
+    assert clipboard.text() == ""
+
+
 def test_clipboard_copy_and_clear_when_unchanged(qapp) -> None:
     from mono365.ui.credential_result import _clear_clipboard_if_digest_matches
 

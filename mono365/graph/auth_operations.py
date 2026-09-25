@@ -36,10 +36,11 @@ class AuthOperationPollResult:
 
 
 def allowed_password_reset_operation_hosts() -> frozenset[str]:
-    host = urlparse(GRAPH_BASE_URL).netloc
-    if not host:
+    parsed = urlparse(GRAPH_BASE_URL)
+    hostname = parsed.hostname or parsed.netloc.split(":")[0]
+    if not hostname:
         return frozenset({"graph.microsoft.com"})
-    return frozenset({host.casefold()})
+    return frozenset({hostname.casefold()})
 
 
 def relative_password_reset_operation_path(
@@ -57,8 +58,8 @@ def relative_password_reset_operation_path(
         raise ValueError("Operation location must not include a fragment.")
     if parsed.port not in (None, 443):
         raise ValueError("Operation location must use the default HTTPS port.")
-    host = parsed.netloc.casefold()
-    if host not in allowed_password_reset_operation_hosts():
+    hostname = (parsed.hostname or "").casefold()
+    if hostname not in allowed_password_reset_operation_hosts():
         raise ValueError("Operation location host is not trusted.")
     path = parsed.path or ""
     match = _PASSWORD_RESET_OPERATION_PATH.match(path)
@@ -74,21 +75,6 @@ def relative_password_reset_operation_path(
     if parsed.query:
         relative = f"{relative}?{parsed.query}"
     return relative
-
-
-def validate_operation_location(location: str) -> str:
-    """Backward-compatible validator; prefer relative_password_reset_operation_path."""
-    parsed = urlparse(location.strip())
-    if parsed.scheme != "https":
-        raise ValueError("Operation location must use HTTPS.")
-    if parsed.netloc.casefold() not in allowed_password_reset_operation_hosts():
-        raise ValueError("Operation location host is not trusted.")
-    path = parsed.path or ""
-    if not path.startswith("/v1.0/"):
-        raise ValueError("Operation location path is not a supported Graph API path.")
-    if parsed.query:
-        return f"{path}?{parsed.query}"
-    return path
 
 
 def relative_graph_path(location: str, *, expected_user_object_id: str) -> str:

@@ -42,6 +42,11 @@ _UNVERIFIED_RESET_NOTE = (
     "be verified. Treat it as unverified until you confirm sign-in behavior."
 )
 _PROCESSING_MESSAGE = "Password reset was accepted and is still processing."
+_MISSING_GENERATED_PASSWORD_MESSAGE = (
+    "Microsoft Graph reported that the reset completed, but the generated "
+    "temporary password was not returned. Verify the account before attempting "
+    "another reset."
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,17 +92,30 @@ def execute_reset_password(
     credential = _password_credential(target, operation_id, secret) if secret else None
 
     if not result.location:
+        if secret:
+            return CredentialTargetOutcome(
+                ActionTargetResult(
+                    target=target,
+                    outcome=TargetOutcome.SUCCEEDED,
+                    verification=VerificationState.ACKNOWLEDGED_DELAYED,
+                    request_id=result.request_id,
+                    pre_state="Cloud-managed account",
+                    requested_change="Reset password",
+                    safe_error=_PROCESSING_MESSAGE,
+                ),
+                credential,
+            )
         return CredentialTargetOutcome(
             ActionTargetResult(
                 target=target,
-                outcome=TargetOutcome.SUCCEEDED,
-                verification=VerificationState.ACKNOWLEDGED_DELAYED,
+                outcome=TargetOutcome.UNCERTAIN,
+                verification=VerificationState.UNCERTAIN,
                 request_id=result.request_id,
                 pre_state="Cloud-managed account",
                 requested_change="Reset password",
-                safe_error=_PROCESSING_MESSAGE if secret else _UNCERTAIN_MESSAGE,
+                safe_error=_UNCERTAIN_MESSAGE,
             ),
-            credential,
+            credential=None,
         )
 
     poll = auth_ops.poll_until_terminal(
@@ -117,6 +135,19 @@ def execute_reset_password(
         )
 
     if poll.status is AuthOperationStatus.SUCCEEDED:
+        if credential is None:
+            return CredentialTargetOutcome(
+                ActionTargetResult(
+                    target=target,
+                    outcome=TargetOutcome.UNCERTAIN,
+                    verification=VerificationState.UNCERTAIN,
+                    request_id=result.request_id,
+                    pre_state="Cloud-managed account",
+                    requested_change="Reset password",
+                    safe_error=_MISSING_GENERATED_PASSWORD_MESSAGE,
+                ),
+                credential=None,
+            )
         return CredentialTargetOutcome(
             ActionTargetResult(
                 target=target,
