@@ -196,7 +196,7 @@ class MainWindow(QMainWindow):
             self._graph_controller.connect_graph
         )
         self._settings_view.graph_sign_out_requested.connect(
-            self._graph_controller.sign_out
+            self._handle_graph_sign_out
         )
         self._settings_view.set_deployment(self._deployment)
         self._graph_controller.connection_changed.connect(
@@ -481,6 +481,10 @@ class MainWindow(QMainWindow):
         if deployment_identity(deployment) != previous_identity:
             self._graph_controller.configure(graph_configuration_from(deployment))
         self._update_graph_connection(self._graph_controller.service.connection)
+
+    def _handle_graph_sign_out(self) -> None:
+        self._action_flow.clear_ephemeral_credentials()
+        self._graph_controller.sign_out()
 
     def _update_graph_connection(self, connection: GraphConnection) -> None:
         self._settings_view.update_graph_connection(connection, self._deployment)
