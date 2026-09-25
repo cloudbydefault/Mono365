@@ -247,7 +247,7 @@ def test_password_reset_dialog_manual_mode_stack(qapp) -> None:
     dialog = PasswordResetOptionsDialog((_plan_target(),))
     dialog._mode_manual.setChecked(True)
     dialog._update_mode_stack()
-    assert dialog._mode_stack.currentIndex() == 1
+    assert dialog._mode_stack.currentIndex() == 2
     assert dialog._mode_stack.currentWidget() is dialog._manual_page
 
 
@@ -264,7 +264,7 @@ def test_password_reset_dialog_force_change_disabled(qapp) -> None:
     assert not dialog._force_change.isEnabled()
     assert dialog._mode_strong.isChecked()
     assert dialog._length.value() == 14
-    assert not dialog._mode_passphrase.isEnabled()
+    assert dialog._mode_passphrase.isEnabled()
 
 
 def test_password_reset_dialog_bulk_disables_manual(qapp) -> None:

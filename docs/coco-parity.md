@@ -19,7 +19,7 @@ Status definitions:
 - Revoke User Sessions — **IMPLEMENTED** (live Graph, preview, confirmation, audit)
 - Disable Users — **IMPLEMENTED** (live Graph, preview, typed confirmation, verify)
 - Delete Users — **FOUNDATION**
-- Reset user password(s) — **IMPLEMENTED** (Coco-style configurable password reset + live Graph validation)
+- Reset user password(s) — **IMPLEMENTED** (strong, passphrase, and manual modes; live Graph validation; Action Center + typed RESET confirmation)
 - Temporary Access Pass — **IMPLEMENTED**
 
 ## Access and Exchange
@@ -72,3 +72,18 @@ Graph validation, explicit preview, confirmation, execution, verification where
 meaningful, and structured audit. v0.5 implements the first Identity mutations
 (Revoke User Sessions and Disable Users); other Coco operations remain
 FOUNDATION or PLANNED.
+
+### Reset password — intentional differences from Coco
+
+- **Unique credentials in bulk** — Mono365 always generates a separate password or
+  passphrase per user; shared bulk passwords are not offered.
+- **Action Center + typed RESET** — options flow through a non-secret preview, then
+  Execute with typed confirmation; there is no direct Run button in the options dialog.
+- **No automatic clipboard copy** — secrets are copied only when the operator presses
+  Copy or Copy all credentials on the one-time result dialog.
+- **Copy all** — available for two or more credentials, with an explicit confirmation
+  and digest-based clipboard cleanup after 60 seconds when unchanged.
+- **Passphrase mode** — EFF large wordlist (offline, bundled); Graph still validates
+  against tenant password and banned-password policies.
+- **Force change at next sign-in** — required and fixed for the Graph reset flow
+  (checked and disabled in the UI).

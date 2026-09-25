@@ -23,6 +23,11 @@ class PasswordResetOptions:
     unique_per_user: bool = True
     passphrase_word_count: int = 6
     passphrase_separator: str = "-"
+    passphrase_numeric_suffix_enabled: bool = True
+    passphrase_numeric_suffix_digits: int = 2
+
+
+ALLOWED_PASSPHRASE_SEPARATORS = frozenset({"-", ".", "_"})
 
 
 @dataclass(slots=True)
@@ -48,8 +53,22 @@ def validate_password_reset_options(
     target_count: int,
     manual_password: str = "",
 ) -> None:
+    if target_count < 1:
+        raise ValueError("At least one eligible target is required.")
     if options.mode is PasswordResetMode.PASSPHRASE:
-        raise ValueError("Passphrase mode is not available in this release.")
+        if options.passphrase_word_count < 5 or options.passphrase_word_count > 8:
+            raise ValueError("Passphrase word count must be between 5 and 8.")
+        if options.passphrase_separator not in ALLOWED_PASSPHRASE_SEPARATORS:
+            raise ValueError("Passphrase separator is not allowed.")
+        if options.passphrase_numeric_suffix_enabled:
+            digits = options.passphrase_numeric_suffix_digits
+            if digits < 2 or digits > 4:
+                raise ValueError("Numeric suffix must be between 2 and 4 digits.")
+        from mono365.actions.passphrase_wordlist import wordlist_size
+
+        if wordlist_size() < 2000:
+            raise ValueError("Passphrase word list is unavailable.")
+        return
     if options.mode is PasswordResetMode.MANUAL:
         if target_count != 1:
             raise ValueError("Manual password mode requires exactly one eligible target.")
@@ -97,5 +116,11 @@ def format_password_reset_preview_summary(options: PasswordResetOptions) -> str:
         lines.append("Unique per user: Yes")
     elif options.mode is PasswordResetMode.PASSPHRASE:
         lines.insert(1, f"Words: {options.passphrase_word_count}")
+        lines.insert(2, f"Separator: {options.passphrase_separator}")
+        if options.passphrase_numeric_suffix_enabled:
+            lines.insert(
+                3,
+                f"Numeric suffix: {options.passphrase_numeric_suffix_digits} digits",
+            )
         lines.append("Unique per user: Yes")
     return "\n".join(lines)

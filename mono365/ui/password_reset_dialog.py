@@ -29,11 +29,15 @@ from mono365.actions.password_reset_config import (
     PasswordResetOptions,
     validate_password_reset_options,
 )
-from mono365.actions.password_reset_generator import generate_strong_password
+from mono365.actions.password_reset_generator import (
+    generate_passphrase,
+    generate_strong_password,
+)
 from mono365.actions.plan import ActionPlanTarget, TargetEligibility
 
 _STRONG_MODE_INDEX = 0
-_MANUAL_MODE_INDEX = 1
+_PASSPHRASE_MODE_INDEX = 1
+_MANUAL_MODE_INDEX = 2
 
 
 class PasswordResetOptionsDialog(QDialog):
@@ -110,10 +114,9 @@ class PasswordResetOptionsDialog(QDialog):
         mode_layout = QVBoxLayout(mode_box)
         mode_layout.setSpacing(4)
         self._mode_strong = QRadioButton("Generate strong password")
-        self._mode_passphrase = QRadioButton("Generate passphrase — Coming next")
+        self._mode_passphrase = QRadioButton("Generate passphrase")
         self._mode_manual = QRadioButton("Enter password manually")
         self._mode_strong.setChecked(True)
-        self._mode_passphrase.setEnabled(False)
         if self._bulk:
             self._mode_manual.setEnabled(False)
             mode_layout.addWidget(
@@ -170,6 +173,81 @@ class PasswordResetOptionsDialog(QDialog):
         strong_page_layout.addWidget(self._example_box)
         strong_page_layout.addStretch(0)
 
+        self._passphrase_page = QWidget()
+        passphrase_page_layout = QVBoxLayout(self._passphrase_page)
+        passphrase_page_layout.setContentsMargins(0, 0, 0, 0)
+        passphrase_page_layout.setSpacing(14)
+
+        self._passphrase_box = QGroupBox("Passphrase options")
+        passphrase_inner = QVBoxLayout(self._passphrase_box)
+        passphrase_inner.setSpacing(8)
+        words_row = QHBoxLayout()
+        words_row.addWidget(QLabel("Words:"))
+        self._passphrase_words = QSpinBox()
+        self._passphrase_words.setRange(5, 8)
+        self._passphrase_words.setValue(6)
+        self._passphrase_words.setMaximumWidth(100)
+        self._passphrase_words.setSizePolicy(
+            QSizePolicy.Policy.Fixed,
+            QSizePolicy.Policy.Fixed,
+        )
+        words_row.addWidget(self._passphrase_words)
+        words_row.addStretch(1)
+        passphrase_inner.addLayout(words_row)
+        passphrase_inner.addWidget(QLabel("Separator:"))
+        sep_row = QHBoxLayout()
+        self._sep_dash = QRadioButton("-")
+        self._sep_dot = QRadioButton(".")
+        self._sep_underscore = QRadioButton("_")
+        self._sep_dash.setChecked(True)
+        for button in (self._sep_dash, self._sep_dot, self._sep_underscore):
+            sep_row.addWidget(button)
+        sep_row.addStretch(1)
+        passphrase_inner.addLayout(sep_row)
+        self._suffix_enabled = QCheckBox("Add numeric suffix")
+        self._suffix_enabled.setChecked(True)
+        passphrase_inner.addWidget(self._suffix_enabled)
+        suffix_row = QHBoxLayout()
+        suffix_row.addWidget(QLabel("Digits:"))
+        self._suffix_digits = QSpinBox()
+        self._suffix_digits.setRange(2, 4)
+        self._suffix_digits.setValue(2)
+        self._suffix_digits.setMaximumWidth(100)
+        self._suffix_digits.setSizePolicy(
+            QSizePolicy.Policy.Fixed,
+            QSizePolicy.Policy.Fixed,
+        )
+        suffix_row.addWidget(self._suffix_digits)
+        suffix_row.addStretch(1)
+        passphrase_inner.addLayout(suffix_row)
+        self._suffix_enabled.toggled.connect(self._suffix_digits.setEnabled)
+        passphrase_inner.addWidget(
+            _muted_label(
+                "Microsoft Graph validates the generated credential against the "
+                "tenant's password and banned-password policies."
+            )
+        )
+        passphrase_page_layout.addWidget(self._passphrase_box)
+
+        self._passphrase_example_box = QGroupBox("Example")
+        passphrase_example_layout = QVBoxLayout(self._passphrase_example_box)
+        passphrase_example_layout.setSpacing(8)
+        passphrase_example_layout.addWidget(
+            _muted_label("Example only — this passphrase will not be used.")
+        )
+        self._passphrase_example = QLineEdit()
+        self._passphrase_example.setReadOnly(True)
+        passphrase_example_layout.addWidget(self._passphrase_example)
+        self._passphrase_preview_button = QPushButton("Generate preview")
+        self._passphrase_preview_button.clicked.connect(self._generate_passphrase_preview)
+        passphrase_example_layout.addWidget(
+            self._passphrase_preview_button,
+            0,
+            Qt.AlignmentFlag.AlignLeft,
+        )
+        passphrase_page_layout.addWidget(self._passphrase_example_box)
+        passphrase_page_layout.addStretch(0)
+
         self._manual_page = QWidget()
         manual_page_layout = QVBoxLayout(self._manual_page)
         manual_page_layout.setContentsMargins(0, 0, 0, 0)
@@ -194,6 +272,7 @@ class PasswordResetOptionsDialog(QDialog):
         manual_page_layout.addStretch(0)
 
         self._mode_stack.addWidget(self._strong_page)
+        self._mode_stack.addWidget(self._passphrase_page)
         self._mode_stack.addWidget(self._manual_page)
         layout.addWidget(self._mode_stack, 1)
 
@@ -209,6 +288,7 @@ class PasswordResetOptionsDialog(QDialog):
         outer.addWidget(buttons)
 
         self._mode_strong.toggled.connect(self._update_mode_stack)
+        self._mode_passphrase.toggled.connect(self._update_mode_stack)
         self._mode_manual.toggled.connect(self._update_mode_stack)
         self._update_mode_stack()
 
@@ -222,14 +302,19 @@ class PasswordResetOptionsDialog(QDialog):
         return value
 
     def _update_mode_stack(self) -> None:
-        manual = self._mode_manual.isChecked() and self._mode_manual.isEnabled()
-        if manual:
+        if self._mode_manual.isChecked() and self._mode_manual.isEnabled():
             self._mode_stack.setCurrentIndex(_MANUAL_MODE_INDEX)
-        else:
-            self._mode_stack.setCurrentIndex(_STRONG_MODE_INDEX)
+            return
+        if self._mode_passphrase.isChecked():
+            self._mode_stack.setCurrentIndex(_PASSPHRASE_MODE_INDEX)
             self._manual_password_field.clear()
             self._manual_confirm_field.clear()
             self._show_manual.setChecked(False)
+            return
+        self._mode_stack.setCurrentIndex(_STRONG_MODE_INDEX)
+        self._manual_password_field.clear()
+        self._manual_confirm_field.clear()
+        self._show_manual.setChecked(False)
 
     def _toggle_manual_visibility(self, checked: bool) -> None:
         mode = (
@@ -251,9 +336,31 @@ class PasswordResetOptionsDialog(QDialog):
             return
         self._example.setText(sample)
 
+    def _generate_passphrase_preview(self) -> None:
+        options = self._current_options()
+        try:
+            validate_password_reset_options(
+                options,
+                target_count=len(self._eligible),
+            )
+            sample = generate_passphrase(options)
+        except ValueError:
+            self._passphrase_example.clear()
+            return
+        self._passphrase_example.setText(sample)
+
+    def _passphrase_separator(self) -> str:
+        if self._sep_dot.isChecked():
+            return "."
+        if self._sep_underscore.isChecked():
+            return "_"
+        return "-"
+
     def _current_options(self) -> PasswordResetOptions:
         mode = PasswordResetMode.STRONG
-        if self._mode_manual.isChecked():
+        if self._mode_passphrase.isChecked():
+            mode = PasswordResetMode.PASSPHRASE
+        elif self._mode_manual.isChecked():
             mode = PasswordResetMode.MANUAL
         return PasswordResetOptions(
             mode=mode,
@@ -263,6 +370,10 @@ class PasswordResetOptionsDialog(QDialog):
             include_numbers=self._numbers.isChecked(),
             include_symbols=self._symbols.isChecked(),
             unique_per_user=True,
+            passphrase_word_count=self._passphrase_words.value(),
+            passphrase_separator=self._passphrase_separator(),
+            passphrase_numeric_suffix_enabled=self._suffix_enabled.isChecked(),
+            passphrase_numeric_suffix_digits=self._suffix_digits.value(),
         )
 
     def _accept_options(self) -> None:
@@ -305,6 +416,7 @@ class PasswordResetOptionsDialog(QDialog):
         self._manual_password_field.clear()
         self._manual_confirm_field.clear()
         self._example.clear()
+        self._passphrase_example.clear()
 
     def reject(self) -> None:
         self._scrub_fields()

@@ -5,7 +5,12 @@ from __future__ import annotations
 import secrets
 import string
 
-from mono365.actions.password_reset_config import PasswordResetMode, PasswordResetOptions
+from mono365.actions.passphrase_wordlist import eff_wordlist
+from mono365.actions.password_reset_config import (
+    ALLOWED_PASSPHRASE_SEPARATORS,
+    PasswordResetMode,
+    PasswordResetOptions,
+)
 
 _SYMBOLS = "!@#$%^&*()-_=+[]{}?"
 _UPPER = string.ascii_uppercase
@@ -51,6 +56,27 @@ def generate_strong_password(options: PasswordResetOptions) -> str:
     return "".join(chars)
 
 
+def generate_passphrase(options: PasswordResetOptions) -> str:
+    if options.mode is not PasswordResetMode.PASSPHRASE:
+        raise PasswordGeneratorError("Passphrase generator requires PASSPHRASE mode.")
+    separator = options.passphrase_separator
+    if separator not in ALLOWED_PASSPHRASE_SEPARATORS:
+        raise PasswordGeneratorError("Passphrase separator is not allowed.")
+    count = options.passphrase_word_count
+    if count < 5 or count > 8:
+        raise PasswordGeneratorError("Passphrase word count must be between 5 and 8.")
+    words = eff_wordlist()
+    selected = [secrets.choice(words) for _ in range(count)]
+    body = separator.join(selected)
+    if options.passphrase_numeric_suffix_enabled:
+        digits = options.passphrase_numeric_suffix_digits
+        if digits < 2 or digits > 4:
+            raise PasswordGeneratorError("Numeric suffix must be between 2 and 4 digits.")
+        suffix = "".join(str(secrets.choice(range(10))) for _ in range(digits))
+        return f"{body}{separator}{suffix}"
+    return body
+
+
 def generate_passwords_for_targets(
     options: PasswordResetOptions,
     *,
@@ -67,5 +93,8 @@ def generate_passwords_for_targets(
         return [manual_password]
     passwords: list[str] = []
     for _ in range(target_count):
-        passwords.append(generate_strong_password(options))
+        if options.mode is PasswordResetMode.PASSPHRASE:
+            passwords.append(generate_passphrase(options))
+        else:
+            passwords.append(generate_strong_password(options))
     return passwords

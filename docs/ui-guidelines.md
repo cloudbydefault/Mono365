@@ -37,5 +37,6 @@ production actions.
 Before live mutation testing on a changed dialog:
 
 1. Visual smoke test on macOS at default size.
-2. Confirm no overlap/clipping with Strong and Manual (or other) modes.
+2. Confirm no overlap/clipping with Strong, Passphrase, and Manual modes.
+3. For one-time credential result dialogs, visually verify Copy / Copy all layout on macOS before release.
 3. Confirm scrollbars appear only when needed.

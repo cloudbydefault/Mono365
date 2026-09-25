@@ -99,7 +99,9 @@ def test_credential_dialog_warning_and_rows(qapp) -> None:
         if button.text() == "Copy"
     ]
     assert len(copy_buttons) == 2
-    assert not any(button.text() == "Copy all" for button in dialog.findChildren(QPushButton))
+    copy_all = dialog.copy_all_button()
+    assert copy_all is not None
+    assert copy_all.text() == "Copy all credentials"
 
 
 def test_credential_dialog_close_discards_plaintext(qapp) -> None:

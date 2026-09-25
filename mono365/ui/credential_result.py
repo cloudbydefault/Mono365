@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import datetime
 
 from PyQt6.QtCore import QTimer
@@ -12,6 +12,7 @@ from PyQt6.QtWidgets import (
     QDialog,
     QHBoxLayout,
     QLabel,
+    QMessageBox,
     QPushButton,
     QTableWidget,
     QTableWidgetItem,
@@ -35,6 +36,8 @@ class CredentialCreatedDialog(QDialog):
         self.resize(960, 460)
         self._secret_items: list[QTableWidgetItem] = []
         self._copy_connections: list[tuple[QPushButton, Callable[..., None]]] = []
+        self._copy_all_button: QPushButton | None = None
+        self._copy_all_handler: Callable[..., None] | None = None
         self._scrubbed = False
         layout = QVBoxLayout(self)
         self._warning = QLabel(
@@ -66,9 +69,17 @@ class CredentialCreatedDialog(QDialog):
             self._copy_connections.append((copy_button, handler))
             self._table.setCellWidget(row, 5, _wrap_button(copy_button))
         layout.addWidget(self._table, 1)
+        button_row = QHBoxLayout()
+        if len(credentials) >= 2:
+            self._copy_all_button = QPushButton("Copy all credentials")
+            self._copy_all_handler = self._make_copy_all_handler()
+            self._copy_all_button.clicked.connect(self._copy_all_handler)
+            button_row.addWidget(self._copy_all_button)
+        button_row.addStretch(1)
         close_button = QPushButton("Close and discard")
         close_button.clicked.connect(self.accept)
-        layout.addWidget(close_button)
+        button_row.addWidget(close_button)
+        layout.addLayout(button_row)
 
     def accept(self) -> None:
         self._scrub_secrets()
@@ -96,6 +107,57 @@ class CredentialCreatedDialog(QDialog):
     def copy_handlers(self) -> tuple[Callable[..., None], ...]:
         return tuple(handler for _, handler in self._copy_connections)
 
+    def copy_all_button(self) -> QPushButton | None:
+        return self._copy_all_button
+
+    def copy_all_handler(self) -> Callable[..., None] | None:
+        return self._copy_all_handler
+
+    def _make_copy_all_handler(self) -> Callable[..., None]:
+        def handler(*_args: object) -> None:
+            count = self._table.rowCount()
+            if count < 2:
+                return
+            message = QMessageBox(self)
+            message.setIcon(QMessageBox.Icon.Warning)
+            message.setWindowTitle("Copy credentials")
+            message.setText(f"Copy {count} credentials to the clipboard?")
+            message.setInformativeText(
+                "The clipboard may be readable by other applications. Mono365 will "
+                "attempt to clear it after 60 seconds if it has not changed."
+            )
+            cancel = message.addButton("Cancel", QMessageBox.ButtonRole.RejectRole)
+            copy = message.addButton(
+                "Copy credentials",
+                QMessageBox.ButtonRole.AcceptRole,
+            )
+            message.exec()
+            clicked = message.clickedButton()
+            if clicked is None or clicked.text() != "Copy credentials":
+                return
+            bulk = self._bulk_clipboard_text()
+            if bulk:
+                copy_bulk_to_clipboard(bulk)
+
+        return handler
+
+    def _bulk_clipboard_text(self) -> str:
+        rows: list[tuple[str, str, str]] = []
+        for row in range(self._table.rowCount()):
+            name_item = self._table.item(row, 0)
+            upn_item = self._table.item(row, 1)
+            secret_item = self._table.item(row, 3)
+            if secret_item is None or not secret_item.text():
+                continue
+            rows.append(
+                (
+                    name_item.text() if name_item else "—",
+                    upn_item.text() if upn_item else "—",
+                    secret_item.text(),
+                )
+            )
+        return format_credentials_for_clipboard(rows)
+
     def _scrub_secrets(self) -> None:
         if self._scrubbed:
             return
@@ -106,9 +168,22 @@ class CredentialCreatedDialog(QDialog):
             except TypeError:
                 pass
         self._copy_connections.clear()
+        if self._copy_all_button is not None and self._copy_all_handler is not None:
+            try:
+                self._copy_all_button.clicked.disconnect(self._copy_all_handler)
+            except TypeError:
+                pass
+        self._copy_all_button = None
+        self._copy_all_handler = None
         for item in self._secret_items:
             item.setText("")
         self._secret_items.clear()
+
+
+def format_credentials_for_clipboard(
+    rows: Iterable[tuple[str, str, str]],
+) -> str:
+    return "\n".join(f"{name}\t{upn}\t{secret}" for name, upn, secret in rows)
 
 
 def _make_copy_handler(secret_item: QTableWidgetItem) -> Callable[..., None]:
@@ -165,6 +240,19 @@ def copy_secret_to_clipboard(
     clipboard.setText(secret)
     scheduler = schedule_clear or _schedule_clipboard_clear
     scheduler(secret)
+
+
+def copy_bulk_to_clipboard(
+    text: str,
+    *,
+    schedule_clear: Callable[[str], None] | None = None,
+) -> None:
+    clipboard = QGuiApplication.clipboard()
+    if clipboard is None:
+        return
+    clipboard.setText(text)
+    scheduler = schedule_clear or _schedule_clipboard_clear
+    scheduler(text)
 
 
 def _schedule_clipboard_clear(secret: str) -> None:
