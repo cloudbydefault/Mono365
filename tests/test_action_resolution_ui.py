@@ -5,13 +5,14 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from pathlib import Path
 
 import pytest
-from PyQt6.QtWidgets import QApplication, QLabel, QPushButton
+from PyQt6.QtWidgets import QApplication, QLabel, QPlainTextEdit, QPushButton
 
 from mono365.core.paths import AppPaths
 from mono365.core.settings import SettingsStore
 from mono365.targets.selection import TargetSelectionStore
 from mono365.ui.action_workflow import ActionTargetChooserDialog
 from mono365.ui.main_window import MainWindow
+from mono365.ui.theme import COLORS, apply_theme
 
 
 @pytest.fixture(scope="module")
@@ -22,7 +23,21 @@ def qapp():
     return app
 
 
+def test_action_target_chooser_uses_themed_plain_text_input(qapp) -> None:
+    apply_theme(qapp)
+    dialog = ActionTargetChooserDialog("Revoke user sessions", TargetSelectionStore())
+    assert isinstance(dialog._paste, QPlainTextEdit)
+    sheet = qapp.styleSheet()
+    assert "QTextEdit" in sheet
+    assert "QPlainTextEdit" in sheet
+    assert COLORS["surface"] in sheet
+    assert COLORS["text"] in sheet
+    assert COLORS["muted"] in sheet
+    assert dialog._paste.minimumHeight() >= 140
+
+
 def test_action_target_chooser_copy_and_controls(qapp) -> None:
+    apply_theme(qapp)
     dialog = ActionTargetChooserDialog("Revoke user sessions", TargetSelectionStore())
     intro = next(
         label.text()

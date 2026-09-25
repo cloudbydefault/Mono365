@@ -9,8 +9,8 @@ from PyQt6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMessageBox,
+    QPlainTextEdit,
     QPushButton,
-    QTextEdit,
     QVBoxLayout,
 )
 
@@ -36,20 +36,23 @@ class ActionTargetChooserDialog(QDialog):
         )
 
         layout = QVBoxLayout(self)
-        layout.addWidget(
-            QLabel(
-                "Add users by UPN, email, Entra object ID, or exact display name. "
-                "Every target is verified against live Microsoft Graph before "
-                "execution."
-            )
+        layout.setContentsMargins(16, 16, 16, 16)
+        layout.setSpacing(10)
+        intro = QLabel(
+            "Add users by UPN, email, Entra object ID, or exact display name. "
+            "Every target is verified against live Microsoft Graph before "
+            "execution."
         )
-        self._paste = QTextEdit()
+        intro.setWordWrap(True)
+        layout.addWidget(intro)
+        self._paste = QPlainTextEdit()
         self._paste.setPlaceholderText(
             "user@contoso.com\n"
             "Jonathan DUTHIL\n"
             "11111111-1111-4111-8111-111111111111"
         )
-        layout.addWidget(self._paste)
+        self._paste.setMinimumHeight(140)
+        layout.addWidget(self._paste, 1)
 
         buttons = QHBoxLayout()
         use_basket = QPushButton(f"Use selected targets ({basket_count})")

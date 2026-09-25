@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from PyQt6.QtGui import QColor, QPalette
 from PyQt6.QtWidgets import QApplication
 
 
@@ -23,6 +24,11 @@ def apply_theme(application: QApplication) -> None:
     """Apply the dark system-administration visual language."""
 
     application.setStyle("Fusion")
+    palette = application.palette()
+    palette.setColor(QPalette.ColorRole.PlaceholderText, QColor(COLORS["muted"]))
+    palette.setColor(QPalette.ColorRole.Text, QColor(COLORS["text"]))
+    palette.setColor(QPalette.ColorRole.Base, QColor(COLORS["surface"]))
+    application.setPalette(palette)
     application.setStyleSheet(
         f"""
         * {{
@@ -85,12 +91,22 @@ def apply_theme(application: QApplication) -> None:
             font-size: 16px;
             font-weight: 600;
         }}
-        QLineEdit, QListWidget, QPlainTextEdit, QTableWidget {{
+        QLineEdit, QListWidget, QPlainTextEdit, QTextEdit, QTableWidget {{
             background: {COLORS["surface"]};
+            color: {COLORS["text"]};
             border: 1px solid {COLORS["border"]};
             border-radius: 5px;
             padding: 8px;
             selection-background-color: {COLORS["accent_muted"]};
+            selection-color: {COLORS["text"]};
+        }}
+        QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus {{
+            border-color: {COLORS["accent"]};
+        }}
+        QPlainTextEdit QAbstractScrollArea::viewport,
+        QTextEdit QAbstractScrollArea::viewport {{
+            background: {COLORS["surface"]};
+            color: {COLORS["text"]};
         }}
         QHeaderView::section {{
             background: {COLORS["surface_raised"]};
