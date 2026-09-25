@@ -29,6 +29,9 @@ class ActionTargetChooserDialog(QDialog):
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle(action_label)
+        self.setMinimumSize(760, 400)
+        self.resize(960, 520)
+        self.setSizeGripEnabled(True)
         self._paste_result: str | None = None
         self._use_basket = False
         basket_count = len(
@@ -46,11 +49,7 @@ class ActionTargetChooserDialog(QDialog):
         intro.setWordWrap(True)
         layout.addWidget(intro)
         self._paste = QPlainTextEdit()
-        self._paste.setPlaceholderText(
-            "user@contoso.com\n"
-            "Jonathan DUTHIL\n"
-            "11111111-1111-4111-8111-111111111111"
-        )
+        self._paste.setPlaceholderText("user@contoso.com\nAdele Vance")
         self._paste.setMinimumHeight(140)
         layout.addWidget(self._paste, 1)
 

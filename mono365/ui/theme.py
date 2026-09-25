@@ -117,6 +117,12 @@ def apply_theme(application: QApplication) -> None:
             padding: 7px;
             font-weight: 600;
         }}
+        QTableCornerButton::section {{
+            background: {COLORS["surface_raised"]};
+            border: none;
+            border-right: 1px solid {COLORS["border"]};
+            border-bottom: 1px solid {COLORS["border"]};
+        }}
         QListWidget::item {{
             padding: 8px;
         }}
