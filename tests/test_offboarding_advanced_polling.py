@@ -60,3 +60,63 @@ def test_clamp_retry_after_bounds() -> None:
     assert clamp_retry_after_seconds(0.5) == 1.0
     assert clamp_retry_after_seconds(100) == 30.0
     assert clamp_retry_after_seconds(10) == 10.0
+
+
+def test_poll_total_budget_includes_initial_delay() -> None:
+    clock = {"t": 0.0}
+    sleeps: list[float] = []
+
+    def tick(seconds: float) -> None:
+        sleeps.append(seconds)
+        clock["t"] += seconds
+
+    assert poll_until(
+        lambda: False,
+        timeout_s=60,
+        interval_s=3,
+        initial_delay_s=30,
+        sleep=tick,
+        clock=lambda: clock["t"],
+    ) is False
+    assert sum(sleeps) <= 60.0 + 1e-9
+    assert sleeps[0] == 30.0
+
+
+def test_poll_retry_after_30_leaves_about_30_for_polling() -> None:
+    clock = {"t": 0.0}
+    sleeps: list[float] = []
+
+    def tick(seconds: float) -> None:
+        sleeps.append(seconds)
+        clock["t"] += seconds
+
+    poll_until(
+        lambda: False,
+        timeout_s=60,
+        interval_s=3,
+        initial_delay_s=30,
+        sleep=tick,
+        clock=lambda: clock["t"],
+    )
+    assert clock["t"] <= 60.0 + 1e-9
+    assert len(sleeps) >= 2
+
+
+def test_poll_initial_delay_clamped_to_total_timeout() -> None:
+    clock = {"t": 0.0}
+    sleeps: list[float] = []
+
+    def tick(seconds: float) -> None:
+        sleeps.append(seconds)
+        clock["t"] += seconds
+
+    poll_until(
+        lambda: False,
+        timeout_s=10,
+        interval_s=3,
+        initial_delay_s=30,
+        sleep=tick,
+        clock=lambda: clock["t"],
+    )
+    assert sum(sleeps) <= 10.0 + 1e-9
+    assert sleeps[0] == 10.0

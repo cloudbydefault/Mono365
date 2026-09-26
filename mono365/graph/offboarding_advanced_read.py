@@ -215,14 +215,19 @@ def discover_eligible_directory_roles(
         if not isinstance(role_def, str) or not role_def:
             row_complete = False
             continue
+        directory_scope_id = _text(row.get("directoryScopeId"))
+        app_scope_id = _text(row.get("appScopeId"))
+        if not directory_scope_id and not app_scope_id:
+            row_complete = False
+            continue
         display = resolve_role_definition_name(client, role_def, role_name_cache)
         items.append(
             EligibleRoleAssignmentInventory(
                 schedule_id=schedule_id,
                 role_definition_id=role_def,
                 display_name=display,
-                directory_scope_id=_text(row.get("directoryScopeId")),
-                app_scope_id=_text(row.get("appScopeId")),
+                directory_scope_id=directory_scope_id,
+                app_scope_id=app_scope_id,
             )
         )
     return tuple(items), pages_complete and row_complete

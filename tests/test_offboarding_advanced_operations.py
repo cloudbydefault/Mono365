@@ -160,7 +160,7 @@ def test_access_package_admin_remove_body_and_single_post() -> None:
     _, tick = _fake_clock()
     with patch(
         "mono365.actions.operations_offboarding_advanced._package_delivered",
-        return_value=False,
+        side_effect=[True, False],
     ):
         execute_remove_access_package(
             _target(),
@@ -228,11 +228,8 @@ def test_access_package_network_ambiguity_still_delivered_uncertain() -> None:
     mutation.post.assert_called_once()
 
 
-def test_access_package_network_ambiguity_absent_verified() -> None:
+def test_access_package_pre_read_absent_no_post() -> None:
     mutation = MagicMock(spec=GraphMutationClient)
-    mutation.post.side_effect = GraphNetworkError(
-        GraphErrorDetails(None, "network", "ambiguous")
-    )
     assignment = AccessPackageAssignmentInventory("p1", "pkg1", "Finance", "delivered")
     with patch(
         "mono365.actions.operations_offboarding_advanced._package_delivered",
@@ -246,7 +243,8 @@ def test_access_package_network_ambiguity_absent_verified() -> None:
             sleep=lambda _s: None,
             clock=lambda: 0.0,
         )
-    assert result.verification is VerificationState.VERIFIED_SUCCESS
+    mutation.post.assert_not_called()
+    assert result.outcome is TargetOutcome.NO_CHANGE
 
 
 def test_access_package_403_safe_failure() -> None:
@@ -255,14 +253,18 @@ def test_access_package_403_safe_failure() -> None:
         GraphErrorDetails(403, "Authorization_RequestDenied", "denied", request_id="x")
     )
     assignment = AccessPackageAssignmentInventory("p1", "pkg1", "Finance", "delivered")
-    result = execute_remove_access_package(
-        _target(),
-        mutation,
-        MagicMock(),
-        assignment=assignment,
-        sleep=lambda _s: None,
-        clock=lambda: 0.0,
-    )
+    with patch(
+        "mono365.actions.operations_offboarding_advanced._package_delivered",
+        return_value=True,
+    ):
+        result = execute_remove_access_package(
+            _target(),
+            mutation,
+            MagicMock(),
+            assignment=assignment,
+            sleep=lambda _s: None,
+            clock=lambda: 0.0,
+        )
     assert result.outcome is TargetOutcome.FAILED
     assert "Access Package" in (result.safe_error or "")
 
@@ -282,17 +284,21 @@ def test_pim_admin_remove_body_retains_scopes() -> None:
         app_scope_id="app-scope",
     )
     with patch(
-        "mono365.actions.operations_offboarding_advanced._eligible_present",
-        return_value=False,
+        "mono365.actions.operations_offboarding_advanced._eligible_pre_mutation_state",
+        return_value="ok",
     ):
-        execute_remove_eligible_directory_role(
-            _target(),
-            mutation,
-            MagicMock(),
-            assignment=assignment,
-            sleep=lambda _s: None,
-            clock=lambda: 0.0,
-        )
+        with patch(
+            "mono365.actions.operations_offboarding_advanced._eligible_present",
+            return_value=False,
+        ):
+            execute_remove_eligible_directory_role(
+                _target(),
+                mutation,
+                MagicMock(),
+                assignment=assignment,
+                sleep=lambda _s: None,
+                clock=lambda: 0.0,
+            )
     body = mutation.post.call_args.kwargs["json_body"]
     assert body["action"] == "adminRemove"
     assert body["roleDefinitionId"] == "role-def"
@@ -309,19 +315,24 @@ def test_pim_network_ambiguity_present_uncertain() -> None:
         schedule_id="s1",
         role_definition_id="role-def",
         display_name="Role",
+        directory_scope_id="/",
     )
     with patch(
-        "mono365.actions.operations_offboarding_advanced._eligible_present",
-        return_value=True,
+        "mono365.actions.operations_offboarding_advanced._eligible_pre_mutation_state",
+        return_value="ok",
     ):
-        result = execute_remove_eligible_directory_role(
-            _target(),
-            mutation,
-            MagicMock(),
-            assignment=assignment,
-            sleep=lambda _s: None,
-            clock=lambda: 0.0,
-        )
+        with patch(
+            "mono365.actions.operations_offboarding_advanced._eligible_present",
+            return_value=True,
+        ):
+            result = execute_remove_eligible_directory_role(
+                _target(),
+                mutation,
+                MagicMock(),
+                assignment=assignment,
+                sleep=lambda _s: None,
+                clock=lambda: 0.0,
+            )
     assert result.outcome is TargetOutcome.UNCERTAIN
     mutation.post.assert_called_once()
 
@@ -380,7 +391,10 @@ def test_manager_delete_ref_and_verified() -> None:
     manager = ManagerInventory(has_manager=True, object_id="m1", display_name="Boss")
     with patch(
         "mono365.actions.operations_offboarding_advanced.discover_manager",
-        return_value=(ManagerInventory(has_manager=False), True),
+        side_effect=[
+            (manager, True),
+            (ManagerInventory(has_manager=False), True),
+        ],
     ):
         result = execute_remove_manager(
             _target(),
@@ -401,7 +415,7 @@ def test_manager_network_ambiguity_still_present_uncertain() -> None:
     manager = ManagerInventory(has_manager=True, object_id="m1", display_name="Boss")
     with patch(
         "mono365.actions.operations_offboarding_advanced.discover_manager",
-        return_value=(manager, True),
+        side_effect=[(manager, True), (manager, True)],
     ):
         result = execute_remove_manager(
             _target(),

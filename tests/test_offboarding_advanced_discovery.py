@@ -134,6 +134,22 @@ def test_access_package_malformed_row_incomplete() -> None:
     assert complete is False
 
 
+def test_eligible_missing_both_scopes_incomplete() -> None:
+    client = MagicMock()
+    from unittest.mock import patch
+
+    with patch(
+        "mono365.graph.offboarding_advanced_read.fetch_collection_pages",
+        lambda *_a, **_k: (
+            ({"id": "sched1", "roleDefinitionId": "role-def"},),
+            True,
+        ),
+    ):
+        items, complete = discover_eligible_directory_roles(client, TARGET)
+    assert items == ()
+    assert complete is False
+
+
 def test_eligible_missing_role_definition_incomplete() -> None:
     client = MagicMock()
     from unittest.mock import patch

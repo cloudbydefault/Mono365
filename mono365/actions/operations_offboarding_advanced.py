@@ -53,6 +53,12 @@ _PIM_PERMISSION = (
     "or signed-in administrator role may not permit this PIM operation."
 )
 _MANAGER_UNVERIFIED = "Current manager relationship could not be verified."
+_MANAGER_CHANGED_AFTER_PREVIEW = (
+    "The user's manager changed after preview. No manager change was made."
+)
+_PIM_CHANGED_AFTER_PREVIEW = (
+    "The eligible role assignment changed after preview. No PIM change was made."
+)
 
 
 def execute_remove_manager(
@@ -74,6 +80,30 @@ def execute_remove_manager(
             target=target,
             outcome=TargetOutcome.NO_CHANGE,
             verification=VerificationState.NOT_APPLICABLE,
+            requested_change=label,
+        )
+    captured_manager_id = manager.object_id
+    if not captured_manager_id:
+        return _uncertain(target, None, label, _MANAGER_UNVERIFIED)
+    current, current_complete = discover_manager(client, target.object_id)
+    if not current_complete or current is None:
+        return _uncertain(target, None, label, _MANAGER_UNVERIFIED)
+    if not current.has_manager:
+        return ActionTargetResult(
+            target=target,
+            outcome=TargetOutcome.NO_CHANGE,
+            verification=VerificationState.NOT_APPLICABLE,
+            requested_change=label,
+        )
+    current_id = current.object_id
+    if not current_id:
+        return _uncertain(target, None, label, _MANAGER_UNVERIFIED)
+    if current_id.casefold() != captured_manager_id.casefold():
+        return ActionTargetResult(
+            target=target,
+            outcome=TargetOutcome.BLOCKED,
+            verification=VerificationState.NOT_APPLICABLE,
+            safe_error=_MANAGER_CHANGED_AFTER_PREVIEW,
             requested_change=label,
         )
     path = f"/users/{quote(target.object_id, safe='')}/manager/$ref"
@@ -162,6 +192,16 @@ def execute_remove_access_package(
 ) -> ActionTargetResult:
     assert target.object_id is not None
     label = f"Remove Access Package: {assignment.display_name}"
+    package_state = _package_delivered(client, target.object_id, assignment.assignment_id)
+    if package_state is False:
+        return ActionTargetResult(
+            target=target,
+            outcome=TargetOutcome.NO_CHANGE,
+            verification=VerificationState.NOT_APPLICABLE,
+            requested_change=label,
+        )
+    if package_state is None:
+        return _uncertain(target, None, label, _UNCERTAIN)
     path = "/identityGovernance/entitlementManagement/assignmentRequests"
     body = {
         "requestType": "adminRemove",
@@ -260,6 +300,32 @@ def execute_remove_eligible_directory_role(
 ) -> ActionTargetResult:
     assert target.object_id is not None
     label = f"Remove eligible role: {assignment.display_name}"
+    if not assignment.app_scope_id and not assignment.directory_scope_id:
+        return ActionTargetResult(
+            target=target,
+            outcome=TargetOutcome.BLOCKED,
+            verification=VerificationState.NOT_APPLICABLE,
+            safe_error="Eligible role scope is unknown; PIM removal was not attempted.",
+            requested_change=label,
+        )
+    pre_state = _eligible_pre_mutation_state(client, target.object_id, assignment)
+    if pre_state == "absent":
+        return ActionTargetResult(
+            target=target,
+            outcome=TargetOutcome.NO_CHANGE,
+            verification=VerificationState.NOT_APPLICABLE,
+            requested_change=label,
+        )
+    if pre_state == "changed":
+        return ActionTargetResult(
+            target=target,
+            outcome=TargetOutcome.BLOCKED,
+            verification=VerificationState.NOT_APPLICABLE,
+            safe_error=_PIM_CHANGED_AFTER_PREVIEW,
+            requested_change=label,
+        )
+    if pre_state == "unreadable":
+        return _uncertain(target, None, label, _UNCERTAIN)
     path = "/roleManagement/directory/roleEligibilityScheduleRequests"
     body: dict[str, object] = {
         "action": "adminRemove",
@@ -269,10 +335,8 @@ def execute_remove_eligible_directory_role(
     }
     if assignment.app_scope_id:
         body["appScopeId"] = assignment.app_scope_id
-    elif assignment.directory_scope_id:
-        body["directoryScopeId"] = assignment.directory_scope_id
     else:
-        body["directoryScopeId"] = "/"
+        body["directoryScopeId"] = assignment.directory_scope_id
     try:
         result = mutation.post(
             path,
@@ -353,6 +417,29 @@ def _eligible_present(
     if not complete:
         return None
     return any(item.schedule_id == assignment.schedule_id for item in schedules)
+
+
+def _eligible_pre_mutation_state(
+    client: GraphClient,
+    user_id: str,
+    captured: EligibleRoleAssignmentInventory,
+) -> str:
+    schedules, complete = discover_eligible_directory_roles(client, user_id)
+    if not complete:
+        return "unreadable"
+    live = next(
+        (item for item in schedules if item.schedule_id == captured.schedule_id),
+        None,
+    )
+    if live is None:
+        return "absent"
+    if live.role_definition_id != captured.role_definition_id:
+        return "changed"
+    if (live.app_scope_id or None) != (captured.app_scope_id or None):
+        return "changed"
+    if (live.directory_scope_id or None) != (captured.directory_scope_id or None):
+        return "changed"
+    return "ok"
 
 
 def _verify_manager_removed(

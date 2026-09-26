@@ -25,11 +25,18 @@ def poll_until(
     clock: Callable[[], float] = time.monotonic,
     initial_delay_s: float = 0.0,
 ) -> bool:
+    start = clock()
+    deadline = start + timeout_s
     if initial_delay_s > 0:
-        sleep(initial_delay_s)
-    deadline = clock() + timeout_s
+        remaining = deadline - clock()
+        if remaining <= 0:
+            return predicate()
+        sleep(min(initial_delay_s, remaining))
     while clock() < deadline:
         if predicate():
             return True
-        sleep(interval_s)
+        remaining = deadline - clock()
+        if remaining <= 0:
+            break
+        sleep(min(interval_s, remaining))
     return predicate()
