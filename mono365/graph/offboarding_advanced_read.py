@@ -6,6 +6,7 @@ from urllib.parse import quote
 
 from mono365.actions.offboarding_advanced_inventory import (
     AccessPackageAssignmentInventory,
+    AppAssignmentSource,
     DirectoryRoleAssignmentInventory,
     EligibleRoleAssignmentInventory,
     EnterpriseAppAssignmentInventory,
@@ -15,6 +16,8 @@ from mono365.graph.capabilities import GraphCapability
 from mono365.graph.client import GraphClient
 from mono365.graph.collection_pages import fetch_collection_pages
 from mono365.graph.errors import GraphNotFoundError
+
+_DELIVERED_STATE = "delivered"
 
 
 def discover_manager(
@@ -32,7 +35,7 @@ def discover_manager(
         return None, False
     manager_id = payload.get("id")
     if not isinstance(manager_id, str) or not manager_id:
-        return ManagerInventory(has_manager=False), True
+        return None, False
     return (
         ManagerInventory(
             has_manager=True,
@@ -48,33 +51,50 @@ def discover_enterprise_apps(
     client: GraphClient,
     object_id: str,
 ) -> tuple[tuple[EnterpriseAppAssignmentInventory, ...], bool]:
-    path = f"/users/{quote(object_id, safe='')}/appRoleAssignments"
+    path = f"/users/{quote(object_id, safe='')}/appRoleAssignments?$count=true"
     try:
-        rows, complete = fetch_collection_pages(
+        rows, pages_complete = fetch_collection_pages(
             client,
             path,
             capability=GraphCapability.APP_ROLE_ASSIGNMENT_READWRITE,
+            consistency_level_eventual=True,
         )
     except Exception:
         return (), False
     items: list[EnterpriseAppAssignmentInventory] = []
+    row_complete = True
+    user_key = object_id.casefold()
     for row in rows:
         assignment_id = row.get("id")
-        resource_id = row.get("resourceId")
+        principal_id = row.get("principalId")
         if not isinstance(assignment_id, str) or not assignment_id:
+            row_complete = False
             continue
+        if not isinstance(principal_id, str) or not principal_id:
+            row_complete = False
+            continue
+        resource_id = row.get("resourceId")
         resource_id_str = resource_id if isinstance(resource_id, str) else ""
         display = _text(row.get("resourceDisplayName")) or resource_id_str or assignment_id
         app_role = row.get("appRoleId")
+        if principal_id.casefold() == user_key:
+            source = AppAssignmentSource.DIRECT
+            group_id = None
+        else:
+            source = AppAssignmentSource.GROUP_INHERITED
+            group_id = principal_id
         items.append(
             EnterpriseAppAssignmentInventory(
                 assignment_id=assignment_id,
                 resource_id=resource_id_str,
                 display_name=display,
+                principal_id=principal_id,
+                assignment_source=source,
                 app_role_id=app_role if isinstance(app_role, str) else None,
+                assigned_by_group_id=group_id,
             )
         )
-    return tuple(items), complete
+    return tuple(items), pages_complete and row_complete
 
 
 def discover_access_packages(
@@ -83,11 +103,11 @@ def discover_access_packages(
 ) -> tuple[tuple[AccessPackageAssignmentInventory, ...], bool]:
     path = "/identityGovernance/entitlementManagement/assignments"
     params = {
-        "$filter": f"target/objectId eq '{object_id}' and state eq 'delivered'",
+        "$filter": f"target/objectId eq '{object_id}' and state eq '{_DELIVERED_STATE}'",
         "$expand": "target,accessPackage",
     }
     try:
-        rows, complete = _fetch_collection_pages_with_params(
+        rows, pages_complete = _fetch_collection_pages_with_params(
             client,
             path,
             params=params,
@@ -96,9 +116,11 @@ def discover_access_packages(
     except Exception:
         return (), False
     items: list[AccessPackageAssignmentInventory] = []
+    row_complete = True
     for row in rows:
         assignment_id = row.get("id")
         if not isinstance(assignment_id, str) or not assignment_id:
+            row_complete = False
             continue
         package = row.get("accessPackage")
         package_id = ""
@@ -106,7 +128,7 @@ def discover_access_packages(
         if isinstance(package, dict):
             package_id = _text(package.get("id")) or ""
             display = _text(package.get("displayName")) or package_id or assignment_id
-        state = _text(row.get("state")) or "delivered"
+        state = _text(row.get("state")) or _DELIVERED_STATE
         status = _text(row.get("status"))
         items.append(
             AccessPackageAssignmentInventory(
@@ -117,7 +139,7 @@ def discover_access_packages(
                 status=status,
             )
         )
-    return tuple(items), complete
+    return tuple(items), pages_complete and row_complete
 
 
 def discover_direct_directory_roles(
@@ -130,7 +152,7 @@ def discover_direct_directory_roles(
         f"?$filter={quote(filter_value, safe='')}"
     )
     try:
-        rows, complete = fetch_collection_pages(
+        rows, pages_complete = fetch_collection_pages(
             client,
             path,
             capability=GraphCapability.DIRECTORY_ROLE_ASSIGNMENT_READ,
@@ -139,11 +161,13 @@ def discover_direct_directory_roles(
         return (), False
     items: list[DirectoryRoleAssignmentInventory] = []
     role_name_cache: dict[str, str] = {}
+    row_complete = True
     for row in rows:
         assignment_id = row.get("id")
-        role_def = row.get("roleDefinitionId")
         if not isinstance(assignment_id, str) or not assignment_id:
+            row_complete = False
             continue
+        role_def = row.get("roleDefinitionId")
         role_id = role_def if isinstance(role_def, str) else ""
         display = (
             resolve_role_definition_name(client, role_id, role_name_cache)
@@ -159,7 +183,7 @@ def discover_direct_directory_roles(
                 app_scope_id=_text(row.get("appScopeId")),
             )
         )
-    return tuple(items), complete
+    return tuple(items), pages_complete and row_complete
 
 
 def discover_eligible_directory_roles(
@@ -172,7 +196,7 @@ def discover_eligible_directory_roles(
         f"?$filter={quote(filter_value, safe='')}"
     )
     try:
-        rows, complete = fetch_collection_pages(
+        rows, pages_complete = fetch_collection_pages(
             client,
             path,
             capability=GraphCapability.ROLE_ELIGIBILITY_READ,
@@ -181,27 +205,27 @@ def discover_eligible_directory_roles(
         return (), False
     items: list[EligibleRoleAssignmentInventory] = []
     role_name_cache: dict[str, str] = {}
+    row_complete = True
     for row in rows:
         schedule_id = row.get("id")
         role_def = row.get("roleDefinitionId")
         if not isinstance(schedule_id, str) or not schedule_id:
+            row_complete = False
             continue
-        role_id = role_def if isinstance(role_def, str) else ""
-        display = (
-            resolve_role_definition_name(client, role_id, role_name_cache)
-            if role_id
-            else schedule_id
-        )
+        if not isinstance(role_def, str) or not role_def:
+            row_complete = False
+            continue
+        display = resolve_role_definition_name(client, role_def, role_name_cache)
         items.append(
             EligibleRoleAssignmentInventory(
                 schedule_id=schedule_id,
-                role_definition_id=role_id,
+                role_definition_id=role_def,
                 display_name=display,
                 directory_scope_id=_text(row.get("directoryScopeId")),
                 app_scope_id=_text(row.get("appScopeId")),
             )
         )
-    return tuple(items), complete
+    return tuple(items), pages_complete and row_complete
 
 
 def resolve_role_definition_name(

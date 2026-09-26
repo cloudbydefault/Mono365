@@ -168,7 +168,7 @@ def _run_enterprise_app_cleanup(
         ]
     return [
         execute_remove_enterprise_app(target, mutation, client, assignment=item)
-        for item in inventory.enterprise_apps
+        for item in inventory.direct_enterprise_apps
     ]
 
 

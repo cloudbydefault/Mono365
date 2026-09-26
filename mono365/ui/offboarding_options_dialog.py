@@ -110,7 +110,8 @@ class OffboardingOptionsDialog(QDialog):
         access_layout.addWidget(self._licenses_reason)
         layout.addWidget(access)
 
-        app_count = sum(len(u.enterprise_apps) for u in inventory.users)
+        app_direct = sum(u.direct_enterprise_app_count for u in inventory.users)
+        app_inherited = sum(u.inherited_enterprise_app_count for u in inventory.users)
         package_count = sum(len(u.access_packages) for u in inventory.users)
         direct_role_count = sum(len(u.direct_directory_roles) for u in inventory.users)
         eligible_count = sum(len(u.eligible_directory_roles) for u in inventory.users)
@@ -130,7 +131,8 @@ class OffboardingOptionsDialog(QDialog):
         apps_layout = QVBoxLayout(apps_box)
         self._enterprise_apps = QCheckBox("Remove direct Enterprise Application assignments")
         self._enterprise_apps.setText(
-            f"Remove direct Enterprise Application assignments\n{app_count} direct assignments"
+            f"Remove direct Enterprise Application assignments\n"
+            f"{app_direct} direct · {app_inherited} group-inherited"
         )
         apps_layout.addWidget(self._enterprise_apps)
         self._enterprise_apps_reason = _muted("")
@@ -226,7 +228,14 @@ class OffboardingOptionsDialog(QDialog):
             self._manager_reason.setText(manager_reason)
             self._manager_reason.show()
         apps_ok, apps_reason = _enterprise_apps_cleanup_gate(self._inventory, self._granted)
-        if not apps_ok:
+        app_direct = sum(u.direct_enterprise_app_count for u in self._inventory.users)
+        if app_direct == 0:
+            self._enterprise_apps.setEnabled(False)
+            reason = "No direct Enterprise App assignments to remove."
+            self._enterprise_apps.setToolTip(reason)
+            self._enterprise_apps_reason.setText(reason)
+            self._enterprise_apps_reason.show()
+        elif not apps_ok:
             self._enterprise_apps.setEnabled(False)
             self._enterprise_apps.setToolTip(apps_reason)
             self._enterprise_apps_reason.setText(apps_reason)
@@ -435,7 +444,13 @@ def _enterprise_apps_table(inventory: OffboardingInventory) -> QTableWidget:
     rows = []
     for user in inventory.users:
         for item in user.enterprise_apps:
-            rows.append((user.display_name, item.display_name, "Direct", "Remove if selected"))
+            if item.is_direct:
+                assignment = "Direct"
+                action = "Remove if selected"
+            else:
+                assignment = "Group inherited"
+                action = "Preserve"
+            rows.append((user.display_name, item.display_name, assignment, action))
     table = QTableWidget(len(rows), 4)
     table.setHorizontalHeaderLabels(("User", "Application", "Assignment", "Action"))
     table.verticalHeader().setVisible(False)

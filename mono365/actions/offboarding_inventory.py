@@ -7,6 +7,7 @@ from enum import Enum
 
 from mono365.actions.offboarding_advanced_inventory import (
     AccessPackageAssignmentInventory,
+    AppAssignmentSource,
     DirectoryRoleAssignmentInventory,
     EligibleRoleAssignmentInventory,
     EnterpriseAppAssignmentInventory,
@@ -87,6 +88,22 @@ class OffboardingUserInventory:
         return sum(
             1 for item in self.licenses if item.assignment.casefold() != "direct"
         )
+
+    @property
+    def direct_enterprise_apps(self) -> tuple[EnterpriseAppAssignmentInventory, ...]:
+        return tuple(item for item in self.enterprise_apps if item.is_direct)
+
+    @property
+    def inherited_enterprise_apps(self) -> tuple[EnterpriseAppAssignmentInventory, ...]:
+        return tuple(item for item in self.enterprise_apps if item.is_group_inherited)
+
+    @property
+    def direct_enterprise_app_count(self) -> int:
+        return len(self.direct_enterprise_apps)
+
+    @property
+    def inherited_enterprise_app_count(self) -> int:
+        return len(self.inherited_enterprise_apps)
 
 
 @dataclass(frozen=True, slots=True)

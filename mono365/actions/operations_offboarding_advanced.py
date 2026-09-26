@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+import time
 from urllib.parse import quote
 
 from mono365.actions.offboarding_advanced_inventory import (
@@ -12,7 +13,7 @@ from mono365.actions.offboarding_advanced_inventory import (
     EnterpriseAppAssignmentInventory,
     ManagerInventory,
 )
-from mono365.actions.offboarding_poll import poll_until
+from mono365.actions.offboarding_poll import clamp_retry_after_seconds, poll_until
 from mono365.actions.plan import ActionTargetResult, TargetOutcome, VerificationState
 from mono365.actions.targets import ActionTarget
 from mono365.graph.capabilities import GraphCapability
@@ -103,6 +104,14 @@ def execute_remove_enterprise_app(
 ) -> ActionTargetResult:
     assert target.object_id is not None
     label = f"Remove Enterprise App: {assignment.display_name}"
+    if not assignment.is_direct:
+        return ActionTargetResult(
+            target=target,
+            outcome=TargetOutcome.BLOCKED,
+            verification=VerificationState.NOT_APPLICABLE,
+            safe_error="Only direct Enterprise App assignments can be removed.",
+            requested_change=label,
+        )
     present = _app_assignment_present(client, target.object_id, assignment.assignment_id)
     if present is False:
         return ActionTargetResult(
@@ -149,6 +158,7 @@ def execute_remove_access_package(
     *,
     assignment: AccessPackageAssignmentInventory,
     sleep: Callable[[float], None] | None = None,
+    clock: Callable[[], float] | None = None,
 ) -> ActionTargetResult:
     assert target.object_id is not None
     label = f"Remove Access Package: {assignment.display_name}"
@@ -173,19 +183,22 @@ def execute_remove_access_package(
             error.details.request_id,
             label,
             error.details.message,
-            sleep=sleep,
         )
     except GraphRequestError as error:
         return _failed(target, error.details.message, error.details.request_id, label)
     if not result.success:
         return _failed(target, "Access Package removal failed.", result.request_id, label)
+    initial_delay = clamp_retry_after_seconds(result.retry_after)
     return _verify_package_removed(
         target,
         client,
         assignment.assignment_id,
         result.request_id,
         label,
-        sleep=sleep,
+        post_known_success=True,
+        sleep=sleep or time.sleep,
+        clock=clock or time.monotonic,
+        initial_delay_s=initial_delay,
     )
 
 
@@ -243,6 +256,7 @@ def execute_remove_eligible_directory_role(
     *,
     assignment: EligibleRoleAssignmentInventory,
     sleep: Callable[[float], None] | None = None,
+    clock: Callable[[], float] | None = None,
 ) -> ActionTargetResult:
     assert target.object_id is not None
     label = f"Remove eligible role: {assignment.display_name}"
@@ -275,14 +289,22 @@ def execute_remove_eligible_directory_role(
             error.details.request_id,
             label,
             error.details.message,
-            sleep=sleep,
         )
     except GraphRequestError as error:
         return _failed(target, error.details.message, error.details.request_id, label)
     if not result.success:
         return _failed(target, "Eligible role removal failed.", result.request_id, label)
+    initial_delay = clamp_retry_after_seconds(result.retry_after)
     return _verify_eligible_removed(
-        target, client, assignment, result.request_id, label, sleep=sleep
+        target,
+        client,
+        assignment,
+        result.request_id,
+        label,
+        post_known_success=True,
+        sleep=sleep or time.sleep,
+        clock=clock or time.monotonic,
+        initial_delay_s=initial_delay,
     )
 
 
@@ -294,7 +316,10 @@ def _app_assignment_present(
     apps, complete = discover_enterprise_apps(client, user_id)
     if not complete:
         return None
-    return any(item.assignment_id == assignment_id for item in apps)
+    for item in apps:
+        if item.assignment_id == assignment_id:
+            return item.is_direct
+    return False
 
 
 def _directory_role_present(
@@ -432,13 +457,20 @@ def _verify_package_removed(
     request_id: str | None,
     label: str,
     *,
-    sleep: Callable[[float], None] | None,
+    post_known_success: bool,
+    sleep: Callable[[float], None],
+    clock: Callable[[], float],
+    initial_delay_s: float = 0.0,
 ) -> ActionTargetResult:
-    sleeper = sleep or (lambda _s: None)
     def _gone() -> bool:
         return _package_delivered(client, target.object_id or "", assignment_id) is False
 
-    if poll_until(_gone, sleep=sleeper):
+    if poll_until(
+        _gone,
+        sleep=sleep,
+        clock=clock,
+        initial_delay_s=initial_delay_s,
+    ):
         return ActionTargetResult(
             target=target,
             outcome=TargetOutcome.SUCCEEDED,
@@ -455,7 +487,7 @@ def _verify_package_removed(
             request_id=request_id,
             requested_change=label,
         )
-    if still is True:
+    if still is True and post_known_success:
         return ActionTargetResult(
             target=target,
             outcome=TargetOutcome.SUCCEEDED,
@@ -473,10 +505,9 @@ def _verify_package_after_ambiguity(
     request_id: str | None,
     label: str,
     message: str,
-    *,
-    sleep: Callable[[float], None] | None,
 ) -> ActionTargetResult:
-    if _package_delivered(client, target.object_id or "", assignment_id) is False:
+    still = _package_delivered(client, target.object_id or "", assignment_id)
+    if still is False:
         return ActionTargetResult(
             target=target,
             outcome=TargetOutcome.SUCCEEDED,
@@ -484,9 +515,9 @@ def _verify_package_after_ambiguity(
             request_id=request_id,
             requested_change=label,
         )
-    return _verify_package_removed(
-        target, client, assignment_id, request_id, label, sleep=sleep
-    )
+    if still is True:
+        return _uncertain(target, request_id, label, message)
+    return _uncertain(target, request_id, label, message)
 
 
 def _verify_directory_role_removed(
@@ -543,12 +574,19 @@ def _verify_eligible_removed(
     request_id: str | None,
     label: str,
     *,
-    sleep: Callable[[float], None] | None,
+    post_known_success: bool,
+    sleep: Callable[[float], None],
+    clock: Callable[[], float],
+    initial_delay_s: float = 0.0,
 ) -> ActionTargetResult:
-    sleeper = sleep or (lambda _s: None)
+    def _gone() -> bool:
+        return _eligible_present(client, target.object_id or "", assignment) is False
+
     if poll_until(
-        lambda: _eligible_present(client, target.object_id or "", assignment) is False,
-        sleep=sleeper,
+        _gone,
+        sleep=sleep,
+        clock=clock,
+        initial_delay_s=initial_delay_s,
     ):
         return ActionTargetResult(
             target=target,
@@ -566,7 +604,7 @@ def _verify_eligible_removed(
             request_id=request_id,
             requested_change=label,
         )
-    if still is True:
+    if still is True and post_known_success:
         return ActionTargetResult(
             target=target,
             outcome=TargetOutcome.SUCCEEDED,
@@ -584,10 +622,9 @@ def _verify_eligible_after_ambiguity(
     request_id: str | None,
     label: str,
     message: str,
-    *,
-    sleep: Callable[[float], None] | None,
 ) -> ActionTargetResult:
-    if _eligible_present(client, target.object_id or "", assignment) is False:
+    still = _eligible_present(client, target.object_id or "", assignment)
+    if still is False:
         return ActionTargetResult(
             target=target,
             outcome=TargetOutcome.SUCCEEDED,
@@ -595,9 +632,9 @@ def _verify_eligible_after_ambiguity(
             request_id=request_id,
             requested_change=label,
         )
-    return _verify_eligible_removed(
-        target, client, assignment, request_id, label, sleep=sleep
-    )
+    if still is True:
+        return _uncertain(target, request_id, label, message)
+    return _uncertain(target, request_id, label, message)
 
 
 def _failed(

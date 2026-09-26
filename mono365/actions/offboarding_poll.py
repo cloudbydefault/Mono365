@@ -5,16 +5,30 @@ from __future__ import annotations
 import time
 from collections.abc import Callable
 
+_MIN_RETRY_AFTER_S = 1.0
+_MAX_RETRY_AFTER_S = 30.0
+_DEFAULT_INTERVAL_S = 3.0
+
+
+def clamp_retry_after_seconds(value: float | None, *, default: float = _DEFAULT_INTERVAL_S) -> float:
+    if value is None:
+        return default
+    return max(_MIN_RETRY_AFTER_S, min(_MAX_RETRY_AFTER_S, value))
+
 
 def poll_until(
     predicate: Callable[[], bool],
     *,
     timeout_s: float = 60.0,
-    interval_s: float = 3.0,
+    interval_s: float = _DEFAULT_INTERVAL_S,
     sleep: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] = time.monotonic,
+    initial_delay_s: float = 0.0,
 ) -> bool:
-    deadline = time.monotonic() + timeout_s
-    while time.monotonic() < deadline:
+    if initial_delay_s > 0:
+        sleep(initial_delay_s)
+    deadline = clock() + timeout_s
+    while clock() < deadline:
         if predicate():
             return True
         sleep(interval_s)

@@ -47,7 +47,9 @@ def format_offboarding_preview_summary(
     else:
         lines.append("— Direct license cleanup not selected")
         lines.append(f"  {direct} direct · {inherited} group-inherited discovered")
-    apps, packages, direct_roles, eligible_roles = _advanced_totals(inventory)
+    direct_apps, inherited_apps, packages, direct_roles, eligible_roles = _advanced_totals(
+        inventory
+    )
     lines.extend(["", "Organization:"])
     if options.remove_manager:
         managers = sum(
@@ -60,10 +62,19 @@ def format_offboarding_preview_summary(
         lines.append("— Manager cleanup not selected")
     lines.extend(["", "Application access:"])
     if options.remove_enterprise_app_assignments:
-        lines.append(f"✓ Remove {apps} direct Enterprise App assignment{'s' if apps != 1 else ''}")
+        lines.append(
+            f"✓ Remove {direct_apps} direct Enterprise App assignment"
+            f"{'s' if direct_apps != 1 else ''}"
+        )
+        lines.append(
+            f"  {inherited_apps} group-inherited assignment"
+            f"{'s' if inherited_apps != 1 else ''} will be preserved"
+        )
     else:
         lines.append("— Enterprise App cleanup not selected")
-        lines.append(f"  {apps} direct assignment{'s' if apps != 1 else ''} discovered")
+        lines.append(
+            f"  {direct_apps} direct · {inherited_apps} group-inherited discovered"
+        )
     lines.extend(["", "Identity governance:"])
     if options.remove_access_package_assignments:
         lines.append(f"✓ Remove {packages} Access Package assignment{'s' if packages != 1 else ''}")
@@ -114,7 +125,9 @@ def format_offboarding_confirmation_summary(
             f"✓ Remove {direct} directly assigned license"
             f"{'' if direct == 1 else 's'}"
         )
-    apps, packages, direct_roles, eligible_roles = _advanced_totals(inventory)
+    direct_apps, inherited_apps, packages, direct_roles, eligible_roles = _advanced_totals(
+        inventory
+    )
     if options.remove_manager:
         managers = sum(
             1
@@ -125,7 +138,10 @@ def format_offboarding_confirmation_summary(
             f"✓ Remove {managers} manager relationship{'s' if managers != 1 else ''}"
         )
     if options.remove_enterprise_app_assignments:
-        lines.append(f"✓ Remove {apps} Enterprise App assignment{'s' if apps != 1 else ''}")
+        lines.append(
+            f"✓ Remove {direct_apps} Enterprise App assignment"
+            f"{'s' if direct_apps != 1 else ''}"
+        )
     if options.remove_access_package_assignments:
         lines.append(f"✓ Remove {packages} Access Package assignment{'s' if packages != 1 else ''}")
     if options.remove_direct_directory_roles:
@@ -155,12 +171,13 @@ def format_offboarding_confirmation_summary(
     return "\n".join(lines)
 
 
-def _advanced_totals(inventory: OffboardingInventory) -> tuple[int, int, int, int]:
-    apps = sum(len(user.enterprise_apps) for user in inventory.users)
+def _advanced_totals(inventory: OffboardingInventory) -> tuple[int, int, int, int, int]:
+    direct_apps = sum(user.direct_enterprise_app_count for user in inventory.users)
+    inherited_apps = sum(user.inherited_enterprise_app_count for user in inventory.users)
     packages = sum(len(user.access_packages) for user in inventory.users)
     direct_roles = sum(len(user.direct_directory_roles) for user in inventory.users)
     eligible = sum(len(user.eligible_directory_roles) for user in inventory.users)
-    return apps, packages, direct_roles, eligible
+    return direct_apps, inherited_apps, packages, direct_roles, eligible
 
 
 def _inventory_totals(

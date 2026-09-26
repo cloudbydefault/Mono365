@@ -11,6 +11,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from mono365.actions.offboarding_advanced_inventory import (
     AccessPackageAssignmentInventory,
+    AppAssignmentSource,
     EnterpriseAppAssignmentInventory,
     ManagerInventory,
 )
@@ -140,7 +141,13 @@ def test_execution_order_licenses_after_access_packages() -> None:
     client = MagicMock()
     user = _user(
         enterprise_apps=(
-            EnterpriseAppAssignmentInventory("a1", "r1", "App"),
+            EnterpriseAppAssignmentInventory(
+                assignment_id="a1",
+                resource_id="r1",
+                display_name="App",
+                principal_id=TARGET,
+                assignment_source=AppAssignmentSource.DIRECT,
+            ),
         ),
         access_packages=(
             AccessPackageAssignmentInventory("p1", "pkg1", "Finance", "delivered"),
@@ -201,3 +208,36 @@ def test_confirmation_includes_privileged_warning() -> None:
         _inventory(),
     )
     assert "administrative access immediately" in text
+
+
+def test_preview_enterprise_apps_direct_vs_inherited() -> None:
+    from mono365.actions.offboarding_preview import format_offboarding_preview_summary
+
+    user = _user(
+        enterprise_apps=(
+            EnterpriseAppAssignmentInventory(
+                assignment_id="a1",
+                resource_id="r1",
+                display_name="App1",
+                principal_id=TARGET,
+                assignment_source=AppAssignmentSource.DIRECT,
+            ),
+            EnterpriseAppAssignmentInventory(
+                assignment_id="a2",
+                resource_id="r2",
+                display_name="App2",
+                principal_id="gggggggg-gggg-4ggg-8ggg-gggggggggggg",
+                assignment_source=AppAssignmentSource.GROUP_INHERITED,
+                assigned_by_group_id="gggggggg-gggg-4ggg-8ggg-gggggggggggg",
+            ),
+        ),
+    )
+    inv = _inventory(user)
+    selected = format_offboarding_preview_summary(
+        OffboardingOptions(remove_enterprise_app_assignments=True),
+        inv,
+    )
+    assert "Remove 1 direct Enterprise App" in selected
+    assert "1 group-inherited" in selected
+    unselected = format_offboarding_preview_summary(OffboardingOptions(), inv)
+    assert "1 direct · 1 group-inherited" in unselected

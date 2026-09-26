@@ -55,6 +55,7 @@ class GraphClient:
         *,
         capability: GraphCapability,
         params: Mapping[str, str] | None = None,
+        consistency_level_eventual: bool = False,
     ) -> dict[str, Any]:
         safe_path = "/" + path.lstrip("/")
         token = self._auth.acquire_access_token(frozenset({capability}))
@@ -63,13 +64,16 @@ class GraphClient:
 
         while True:
             started = time.monotonic()
+            headers = {
+                "Authorization": f"Bearer {token}",
+                "Accept": "application/json",
+            }
+            if consistency_level_eventual:
+                headers["ConsistencyLevel"] = "eventual"
             try:
                 response = self._http.get(
                     f"{GRAPH_BASE_URL}{safe_path}",
-                    headers={
-                        "Authorization": f"Bearer {token}",
-                        "Accept": "application/json",
-                    },
+                    headers=headers,
                     params=dict(params or {}),
                     timeout=self._timeout,
                 )
