@@ -30,6 +30,7 @@ class HomeView(QWidget):
     disable_users_requested = pyqtSignal()
     reset_password_requested = pyqtSignal()
     create_tap_requested = pyqtSignal()
+    offboard_users_requested = pyqtSignal()
     open_identity_requested = pyqtSignal()
     open_access_requested = pyqtSignal()
     open_devices_requested = pyqtSignal()
@@ -66,7 +67,9 @@ class HomeView(QWidget):
         self.disable_button = QPushButton("Disable users")
         self.reset_password_button = QPushButton("Reset password")
         self.create_tap_button = QPushButton("Temporary Access Pass")
+        self.offboard_button = QPushButton("Offboard users")
         quick_row = QHBoxLayout()
+        quick_row.addWidget(self.offboard_button)
         quick_row.addWidget(self.revoke_button)
         quick_row.addWidget(self.disable_button)
         quick_row.addWidget(self.reset_password_button)
@@ -76,6 +79,7 @@ class HomeView(QWidget):
         self.disable_button.clicked.connect(self.disable_users_requested.emit)
         self.reset_password_button.clicked.connect(self.reset_password_requested.emit)
         self.create_tap_button.clicked.connect(self.create_tap_requested.emit)
+        self.offboard_button.clicked.connect(self.offboard_users_requested.emit)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(32, 30, 32, 30)
@@ -155,6 +159,7 @@ class HomeView(QWidget):
                 GraphConnectionState.PERMISSION_LIMITED,
             }
         )
+        self.offboard_button.setEnabled(actions_enabled)
         self.revoke_button.setEnabled(actions_enabled)
         self.disable_button.setEnabled(actions_enabled)
         self.reset_password_button.setEnabled(actions_enabled)

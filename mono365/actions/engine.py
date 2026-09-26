@@ -14,10 +14,19 @@ from mono365.actions.credential_policy import (
 from mono365.actions.definitions import (
     ACTION_CREATE_TAP,
     ACTION_DISABLE_USERS,
+    ACTION_OFFBOARD_USERS,
     ACTION_RESET_PASSWORD,
     ACTION_REVOKE_SESSIONS,
     capabilities_for_action,
 )
+from mono365.actions.offboarding_config import OffboardingOptions
+from mono365.actions.offboarding_execution import execute_offboard_user
+from mono365.actions.offboarding_inventory import OffboardingInventory
+from mono365.actions.offboarding_policy import (
+    is_external_user,
+    offboard_self_block_reason,
+)
+from mono365.graph.client import GraphClient
 from mono365.actions.ephemeral import EphemeralCredential
 from mono365.actions.operations import execute_disable_user, execute_revoke_sessions
 from mono365.actions.operations_credentials import (
@@ -196,6 +205,9 @@ class ActionEngine:
         auth_ops: GraphAuthOperations | None = None,
         password_reset_by_target: dict[str, str] | None = None,
         tap_options: TapOptions | None = None,
+        offboarding_options: OffboardingOptions | None = None,
+        offboarding_inventory: OffboardingInventory | None = None,
+        graph_client: GraphClient | None = None,
     ) -> tuple[ActionPlan, ActionExecutionResult, tuple[EphemeralCredential, ...]]:
         if plan.execution_started:
             if plan.status is not ActionStatus.EXECUTING:
@@ -273,6 +285,23 @@ class ActionEngine:
                 results.append(outcome.result)
                 if outcome.credential is not None:
                     credentials.append(outcome.credential)
+            elif running.action_id == ACTION_OFFBOARD_USERS:
+                if offboarding_options is None:
+                    raise ValueError("Offboarding options are missing for execution.")
+                if graph_client is None:
+                    raise ValueError("Graph client is required for offboarding.")
+                user_inventory = None
+                if offboarding_inventory is not None and item.target.object_id:
+                    user_inventory = offboarding_inventory.for_user(item.target.object_id)
+                step_results = execute_offboard_user(
+                    item.target,
+                    mutation,
+                    users,
+                    graph_client,
+                    options=offboarding_options,
+                    inventory=user_inventory,
+                )
+                results.extend(step_results)
             else:
                 raise ValueError(f"Unsupported action: {running.action_id}")
 
@@ -515,6 +544,23 @@ def _preview_targets(
                     )
                 )
                 continue
+        if plan.action_id == ACTION_OFFBOARD_USERS:
+            block_reason = offboard_self_block_reason(
+                operator_object_id=operator_id,
+                target_object_id=target.object_id,
+            )
+            if block_reason:
+                preview.append(
+                    ActionPlanTarget(
+                        target=target,
+                        eligibility=TargetEligibility.BLOCKED_SELF_DISABLE,
+                        live_state=_live_state(target),
+                        current_state=_account_state(target),
+                        planned_change=_planned_change(plan.action_id),
+                        block_reason=block_reason,
+                    )
+                )
+                continue
         if plan.action_id == ACTION_CREATE_TAP:
             block_reason = tap_block_reason(
                 target.live_user,
@@ -586,8 +632,14 @@ def _preview_targets(
                 "Creating a new Temporary Access Pass can replace an existing "
                 "usable TAP for this user.",
             )
+        if plan.action_id == ACTION_OFFBOARD_USERS and is_external_user(target.live_user):
+            warnings = (
+                "Session revocation is not supported for external users and will be skipped.",
+            )
         current_state = "Sessions active"
         if plan.action_id == ACTION_DISABLE_USERS:
+            current_state = _account_state(target)
+        elif plan.action_id == ACTION_OFFBOARD_USERS:
             current_state = _account_state(target)
         elif plan.action_id == ACTION_RESET_PASSWORD:
             current_state = password_current_state(target.live_user)
@@ -715,6 +767,8 @@ def _aggregate_plan_status(results: tuple[ActionTargetResult, ...]) -> ActionSta
         return ActionStatus.FAILED
 
     def bucket(result: ActionTargetResult) -> str:
+        if result.outcome is TargetOutcome.SKIPPED:
+            return "success"
         if result.outcome is TargetOutcome.NO_CHANGE:
             return "success"
         if result.outcome is TargetOutcome.BLOCKED:
@@ -755,4 +809,6 @@ def _planned_change(action_id: str) -> str:
         return "Reset password"
     if action_id == ACTION_CREATE_TAP:
         return "Create Temporary Access Pass"
+    if action_id == ACTION_OFFBOARD_USERS:
+        return "Offboard user"
     return "—"

@@ -118,6 +118,19 @@ Grant these only when operators should run mutations from Mono365:
 | `UserAuthenticationMethod.ReadWrite.All` | Reset passwords (Microsoft-generated password mode) |
 | `UserAuthMethod-TAP.ReadWrite.All` | Create Temporary Access Passes |
 
+Optional Offboarding access-cleanup permissions (v0.7). Mono365 probes these
+separately; missing optional permissions do not fail the Graph connection:
+
+| Permission | Purpose |
+| --- | --- |
+| `GroupMember.Read.All` | Discover direct group memberships for offboarding preview |
+| `GroupMember.ReadWrite.All` | Remove direct group memberships (`DELETE .../members/.../$ref` only) |
+| `LicenseAssignment.ReadWrite.All` | Remove directly assigned licenses (`assignLicense`) |
+
+Group membership removal and license assignment changes are role-sensitive.
+Mono365 surfaces Graph `403` responses as safe authorization failures without
+inferring Entra administrator roles.
+
 `User.Read.All` remains required for Disable User live state and post-change
 verification (`accountEnabled`). These action permissions require administrator
 consent. Mono365 probes them silently after deployment sign-in; it does not

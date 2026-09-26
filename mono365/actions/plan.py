@@ -177,6 +177,25 @@ class ActionPlan:
             execution_started=True,
         )
 
+    def with_required_capabilities(
+        self,
+        capabilities: frozenset[GraphCapability],
+    ) -> ActionPlan:
+        return ActionPlan(
+            operation_id=self.operation_id,
+            action_id=self.action_id,
+            action_label=self.action_label,
+            tenant_id=self.tenant_id,
+            operator=self.operator,
+            created_at=self.created_at,
+            targets=self.targets,
+            risk_level=self.risk_level,
+            status=self.status,
+            required_capabilities=capabilities,
+            confirmed=self.confirmed,
+            execution_started=self.execution_started,
+        )
+
     @property
     def eligible_target_count(self) -> int:
         return sum(

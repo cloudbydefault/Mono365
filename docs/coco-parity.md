@@ -15,7 +15,7 @@ Status definitions:
 
 - Create User — **PLANNED**
 - Invite Guest — **PLANNED**
-- Offboard Users — **FOUNDATION** (launcher visible; not implemented)
+- Offboard Users — **IMPLEMENTED** (v0.7 composite workflow: disable, revoke sessions, optional direct group/license cleanup)
 - Revoke User Sessions — **IMPLEMENTED** (live Graph, preview, confirmation, audit)
 - Disable Users — **IMPLEMENTED** (live Graph, preview, typed confirmation, verify)
 - Delete Users — **FOUNDATION**
@@ -72,6 +72,18 @@ Graph validation, explicit preview, confirmation, execution, verification where
 meaningful, and structured audit. v0.5 implements the first Identity mutations
 (Revoke User Sessions and Disable Users); other Coco operations remain
 FOUNDATION or PLANNED.
+
+### Offboard users — v0.7 scope
+
+**Core (always):** disable account; revoke sign-in sessions (skipped for external
+users with explicit warning).
+
+**Optional (operator opt-in):** remove removable direct group memberships;
+remove directly assigned licenses.
+
+**Preserved for later:** user deletion; protected/dynamic/on-premises/role-assignable
+groups; directory roles and PIM; Access Packages; Exchange permissions; devices;
+Autopilot/Intune cleanup.
 
 ### Reset password — intentional differences from Coco
 

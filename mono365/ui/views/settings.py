@@ -264,6 +264,12 @@ class SettingsView(QWidget):
                 f"Reset passwords {'✓' if 'user_reset_password' in granted else '✕'} · "
                 f"Temporary Access Pass {'✓' if 'user_tap_readwrite' in granted else '✕'}"
             )
+            rows.append(
+                "Offboarding access cleanup: "
+                f"Groups read {'✓' if 'group_members_read' in granted else '✕'} · "
+                f"Groups remove {'✓' if 'group_members_readwrite' in granted else '✕'} · "
+                f"Licenses remove {'✓' if 'license_assignment_readwrite' in granted else '✕'}"
+            )
         self.graph_status.setText("\n".join(rows))
         if powershell_test:
             self.graph_auth_note.setText(_POWERSHELL_TEST_AUTH_NOTE)

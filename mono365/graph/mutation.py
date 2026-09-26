@@ -22,9 +22,16 @@ from mono365.graph.errors import (
 )
 
 
+_MEMBER_REF_PATTERN = re.compile(
+    r"^/groups/[^/]+/members/[^/]+/\$ref$",
+    re.IGNORECASE,
+)
+
+
 class HttpMutationSession(Protocol):
     def post(self, url: str, **kwargs: Any) -> Any: ...
     def patch(self, url: str, **kwargs: Any) -> Any: ...
+    def delete(self, url: str, **kwargs: Any) -> Any: ...
 
 
 class GraphMutationClient:
@@ -70,6 +77,24 @@ class GraphMutationClient:
             path,
             capability=capability,
             json_body=json_body,
+        )
+
+    def delete_reference(
+        self,
+        path: str,
+        *,
+        capability: GraphCapability,
+    ) -> GraphMutationResult:
+        safe_path = "/" + path.lstrip("/")
+        if _MEMBER_REF_PATTERN.fullmatch(safe_path) is None:
+            raise ValueError(
+                "Only group membership reference deletions are permitted."
+            )
+        return self._request(
+            "DELETE",
+            safe_path,
+            capability=capability,
+            json_body=None,
         )
 
     def _request(
@@ -184,6 +209,8 @@ class GraphMutationClient:
             kwargs["json"] = dict(json_body)
         if method == "POST":
             return self._http.post(url, **kwargs)
+        if method == "DELETE":
+            return self._http.delete(url, **kwargs)
         return self._http.patch(url, **kwargs)
 
 

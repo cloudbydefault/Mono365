@@ -17,6 +17,7 @@ from PyQt6.QtWidgets import (
 from mono365.actions.definitions import (
     ACTION_CREATE_TAP,
     ACTION_DISABLE_USERS,
+    ACTION_OFFBOARD_USERS,
     ACTION_RESET_PASSWORD,
     ACTION_REVOKE_SESSIONS,
 )
@@ -114,6 +115,7 @@ class ActionConfirmDialog(QDialog):
             ACTION_DISABLE_USERS: "DISABLE",
             ACTION_RESET_PASSWORD: "RESET",
             ACTION_CREATE_TAP: "TAP",
+            ACTION_OFFBOARD_USERS: "OFFBOARD",
         }
         confirm_token = typed_actions.get(plan.action_id)
         if confirm_token is not None:

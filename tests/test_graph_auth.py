@@ -236,12 +236,18 @@ def test_sign_out_clears_session_and_msal_account() -> None:
 
 
 def test_capability_registry_contains_only_read_scopes() -> None:
-    from mono365.graph.capabilities import OPTIONAL_ACTION_CAPABILITIES
+    from mono365.graph.capabilities import (
+        OPTIONAL_ACTION_CAPABILITIES,
+        OPTIONAL_OFFBOARDING_CAPABILITIES,
+    )
 
     all_scopes = scopes_for(frozenset(GraphCapability))
     action_scopes = {scope_for(cap) for cap in OPTIONAL_ACTION_CAPABILITIES}
+    offboarding_scopes = {scope_for(cap) for cap in OPTIONAL_OFFBOARDING_CAPABILITIES}
     validation_scopes = tuple(
-        scope for scope in all_scopes if scope not in action_scopes
+        scope
+        for scope in all_scopes
+        if scope not in action_scopes and scope not in offboarding_scopes
     )
 
     assert scope_for(GraphCapability.USERS_READ) == "User.Read.All"
