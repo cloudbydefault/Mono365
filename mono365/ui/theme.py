@@ -142,5 +142,46 @@ def apply_theme(application: QApplication) -> None:
             background: {COLORS["border"]};
             max-height: 1px;
         }}
+        QTabWidget {{
+            background: {COLORS["background"]};
+        }}
+        QTabWidget::pane {{
+            background: {COLORS["surface"]};
+            border: 1px solid {COLORS["border"]};
+            border-radius: 0 5px 5px 5px;
+            top: -1px;
+        }}
+        QTabBar {{
+            background: {COLORS["background"]};
+        }}
+        QTabBar::tab {{
+            background: {COLORS["surface_raised"]};
+            color: {COLORS["muted"]};
+            border: 1px solid {COLORS["border"]};
+            border-bottom: none;
+            border-top-left-radius: 5px;
+            border-top-right-radius: 5px;
+            padding: 8px 16px;
+            margin-right: 2px;
+        }}
+        QTabBar::tab:selected {{
+            background: {COLORS["surface"]};
+            color: {COLORS["text"]};
+            border-color: {COLORS["border"]};
+            border-bottom: 2px solid {COLORS["accent"]};
+        }}
+        QTabBar::tab:hover {{
+            background: {COLORS["surface_raised"]};
+            color: {COLORS["accent"]};
+        }}
+        QTabBar::tab:!selected {{
+            background: {COLORS["surface_raised"]};
+            color: {COLORS["muted"]};
+            margin-top: 2px;
+        }}
+        QTabBar::tab:!selected:hover {{
+            background: {COLORS["surface_raised"]};
+            color: {COLORS["accent"]};
+        }}
         """
     )

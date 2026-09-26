@@ -26,6 +26,11 @@ production actions.
 - Helper text: muted style, `wordWrap` enabled, placed directly under the related
   control.
 
+## Tabs
+
+- Tabbed admin views must use the Mono365 dark `QTabWidget` / `QTabBar` theme from
+  `mono365/ui/theme.py` and must not fall back to native light/white tabs on macOS.
+
 ## Scroll areas
 
 - Use a `QScrollArea` when form content can exceed typical laptop height.
