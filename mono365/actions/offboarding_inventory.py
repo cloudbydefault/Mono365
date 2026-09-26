@@ -5,6 +5,14 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import Enum
 
+from mono365.actions.offboarding_advanced_inventory import (
+    AccessPackageAssignmentInventory,
+    DirectoryRoleAssignmentInventory,
+    EligibleRoleAssignmentInventory,
+    EnterpriseAppAssignmentInventory,
+    ManagerInventory,
+)
+
 
 class GroupMembershipAction(str, Enum):
     REMOVABLE = "removable"
@@ -43,6 +51,16 @@ class OffboardingUserInventory:
     groups_metadata_complete: bool = True
     licenses_discovery_complete: bool = True
     live_refresh_complete: bool = True
+    manager: ManagerInventory | None = None
+    manager_discovery_complete: bool = True
+    enterprise_apps: tuple[EnterpriseAppAssignmentInventory, ...] = ()
+    enterprise_apps_discovery_complete: bool = True
+    access_packages: tuple[AccessPackageAssignmentInventory, ...] = ()
+    access_packages_discovery_complete: bool = True
+    direct_directory_roles: tuple[DirectoryRoleAssignmentInventory, ...] = ()
+    direct_roles_discovery_complete: bool = True
+    eligible_directory_roles: tuple[EligibleRoleAssignmentInventory, ...] = ()
+    eligible_roles_discovery_complete: bool = True
 
     @property
     def groups_discovery_complete(self) -> bool:
@@ -87,6 +105,31 @@ class OffboardingInventory:
         if not self.users:
             return False
         return all(user.licenses_discovery_complete for user in self.users)
+
+    def manager_cleanup_allowed(self) -> bool:
+        if not self.users:
+            return False
+        return all(user.manager_discovery_complete for user in self.users)
+
+    def enterprise_apps_cleanup_allowed(self) -> bool:
+        if not self.users:
+            return False
+        return all(user.enterprise_apps_discovery_complete for user in self.users)
+
+    def access_packages_cleanup_allowed(self) -> bool:
+        if not self.users:
+            return False
+        return all(user.access_packages_discovery_complete for user in self.users)
+
+    def direct_roles_cleanup_allowed(self) -> bool:
+        if not self.users:
+            return False
+        return all(user.direct_roles_discovery_complete for user in self.users)
+
+    def eligible_roles_cleanup_allowed(self) -> bool:
+        if not self.users:
+            return False
+        return all(user.eligible_roles_discovery_complete for user in self.users)
 
     @property
     def live_refresh_complete(self) -> bool:

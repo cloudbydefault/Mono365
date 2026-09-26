@@ -136,13 +136,33 @@ Group membership removal and license assignment changes are role-sensitive.
 Mono365 surfaces Graph `403` responses as safe authorization failures without
 inferring Entra administrator roles.
 
+Optional **advanced Offboarding** permissions (v0.8). Probed separately; all
+default OFF in the Offboarding options dialog. Missing scopes do not fail
+baseline Graph connection:
+
+| Permission | Purpose |
+| --- | --- |
+| `User.ReadWrite.All` | Remove user manager relationship (`DELETE .../manager/$ref` only) |
+| `AppRoleAssignment.ReadWrite.All` | Discover and remove direct user Enterprise Application app-role assignments |
+| `EntitlementManagement.Read.All` | Discover delivered Access Package assignments |
+| `EntitlementManagement.ReadWrite.All` | Submit `adminRemove` Access Package assignment requests |
+| `RoleManagement.Read.Directory` | Discover direct directory role assignments |
+| `RoleManagement.ReadWrite.Directory` | Remove direct directory role assignments |
+| `RoleEligibilitySchedule.Read.Directory` | Discover eligible/PIM role schedules |
+| `RoleEligibilitySchedule.ReadWrite.Directory` | Submit PIM `adminRemove` eligibility requests |
+
+Advanced scopes are required only when the matching optional cleanup is selected.
+Directory role and PIM mutations typically require suitable Entra administrative
+roles in addition to delegated permissions; Mono365 does not infer operator roles.
+
 `User.Read.All` remains required for Disable User live state and post-change
 verification (`accountEnabled`). These action permissions require administrator
 consent. Mono365 probes them silently after deployment sign-in; it does not
 prompt for them during baseline `User.Read` interactive login.
 
-Do not substitute broader permissions such as `Directory.ReadWrite.All` or
-`User.ReadWrite.All` when these scoped permissions are sufficient.
+Do not substitute `Directory.ReadWrite.All` for scoped Offboarding permissions.
+`User.ReadWrite.All` is optional and used only for manager removal when that
+cleanup is explicitly selected.
 
 Disable User also requires a supported Microsoft Entra administrator role in
 addition to the delegated Graph permissions above. Mono365 does not infer

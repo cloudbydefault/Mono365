@@ -19,6 +19,14 @@ class GraphCapability(str, Enum):
     GROUPS_READ = "groups_read"
     GROUP_MEMBERS_READWRITE = "group_members_readwrite"
     LICENSE_ASSIGNMENT_READWRITE = "license_assignment_readwrite"
+    USER_MANAGER_READWRITE = "user_manager_readwrite"
+    APP_ROLE_ASSIGNMENT_READWRITE = "app_role_assignment_readwrite"
+    ENTITLEMENT_MANAGEMENT_READ = "entitlement_management_read"
+    ENTITLEMENT_MANAGEMENT_READWRITE = "entitlement_management_readwrite"
+    DIRECTORY_ROLE_ASSIGNMENT_READ = "directory_role_assignment_read"
+    DIRECTORY_ROLE_ASSIGNMENT_READWRITE = "directory_role_assignment_readwrite"
+    ROLE_ELIGIBILITY_READ = "role_eligibility_read"
+    ROLE_ELIGIBILITY_READWRITE = "role_eligibility_readwrite"
 
 
 _SCOPES: dict[GraphCapability, str] = {
@@ -39,6 +47,20 @@ _SCOPES: dict[GraphCapability, str] = {
     GraphCapability.GROUPS_READ: "Group.Read.All",
     GraphCapability.GROUP_MEMBERS_READWRITE: "GroupMember.ReadWrite.All",
     GraphCapability.LICENSE_ASSIGNMENT_READWRITE: "LicenseAssignment.ReadWrite.All",
+    GraphCapability.USER_MANAGER_READWRITE: "User.ReadWrite.All",
+    GraphCapability.APP_ROLE_ASSIGNMENT_READWRITE: "AppRoleAssignment.ReadWrite.All",
+    GraphCapability.ENTITLEMENT_MANAGEMENT_READ: "EntitlementManagement.Read.All",
+    GraphCapability.ENTITLEMENT_MANAGEMENT_READWRITE: (
+        "EntitlementManagement.ReadWrite.All"
+    ),
+    GraphCapability.DIRECTORY_ROLE_ASSIGNMENT_READ: "RoleManagement.Read.Directory",
+    GraphCapability.DIRECTORY_ROLE_ASSIGNMENT_READWRITE: (
+        "RoleManagement.ReadWrite.Directory"
+    ),
+    GraphCapability.ROLE_ELIGIBILITY_READ: "RoleEligibilitySchedule.Read.Directory",
+    GraphCapability.ROLE_ELIGIBILITY_READWRITE: (
+        "RoleEligibilitySchedule.ReadWrite.Directory"
+    ),
 }
 
 
@@ -68,6 +90,18 @@ OPTIONAL_OFFBOARDING_CAPABILITIES = frozenset(
         GraphCapability.GROUPS_READ,
         GraphCapability.GROUP_MEMBERS_READWRITE,
         GraphCapability.LICENSE_ASSIGNMENT_READWRITE,
+    }
+)
+OPTIONAL_ADVANCED_OFFBOARDING_CAPABILITIES = frozenset(
+    {
+        GraphCapability.USER_MANAGER_READWRITE,
+        GraphCapability.APP_ROLE_ASSIGNMENT_READWRITE,
+        GraphCapability.ENTITLEMENT_MANAGEMENT_READ,
+        GraphCapability.ENTITLEMENT_MANAGEMENT_READWRITE,
+        GraphCapability.DIRECTORY_ROLE_ASSIGNMENT_READ,
+        GraphCapability.DIRECTORY_ROLE_ASSIGNMENT_READWRITE,
+        GraphCapability.ROLE_ELIGIBILITY_READ,
+        GraphCapability.ROLE_ELIGIBILITY_READWRITE,
     }
 )
 

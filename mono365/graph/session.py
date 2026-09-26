@@ -12,6 +12,7 @@ from mono365.graph.auth_provider import GraphTokenProvider
 from mono365.graph.capabilities import (
     GraphCapability,
     OPTIONAL_ACTION_CAPABILITIES,
+    OPTIONAL_ADVANCED_OFFBOARDING_CAPABILITIES,
     OPTIONAL_OFFBOARDING_CAPABILITIES,
     OPTIONAL_VALIDATION_CAPABILITIES,
 )
@@ -207,6 +208,7 @@ class GraphSessionService:
             self._auth.probe_capabilities(OPTIONAL_VALIDATION_CAPABILITIES)
             self._auth.probe_capabilities(OPTIONAL_ACTION_CAPABILITIES)
             self._auth.probe_capabilities(OPTIONAL_OFFBOARDING_CAPABILITIES)
+            self._auth.probe_capabilities(OPTIONAL_ADVANCED_OFFBOARDING_CAPABILITIES)
             session = self._auth.public_session
             if session is None:
                 raise GraphAuthError("Not connected to Microsoft Graph.")

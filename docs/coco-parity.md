@@ -15,7 +15,7 @@ Status definitions:
 
 - Create User — **PLANNED**
 - Invite Guest — **PLANNED**
-- Offboard Users — **FOUNDATION** (v0.7 development: disable, revoke sessions, optional direct group/license cleanup; pending manual tenant validation before production-complete)
+- Offboard Users — **IMPLEMENTED** (v0.7 validated on test tenant: disable, revoke sessions, optional direct group/license cleanup)
 - Revoke User Sessions — **IMPLEMENTED** (live Graph, preview, confirmation, audit)
 - Disable Users — **IMPLEMENTED** (live Graph, preview, typed confirmation, verify)
 - Delete Users — **FOUNDATION**
@@ -73,7 +73,7 @@ meaningful, and structured audit. v0.5 implements the first Identity mutations
 (Revoke User Sessions and Disable Users); other Coco operations remain
 FOUNDATION or PLANNED.
 
-### Offboard users — v0.7 scope
+### Offboard users — v0.7 validated scope
 
 **Core (always):** disable account; revoke sign-in sessions (skipped for external
 users with explicit warning).
@@ -81,9 +81,19 @@ users with explicit warning).
 **Optional (operator opt-in):** remove removable direct group memberships;
 remove directly assigned licenses.
 
-**Preserved for later:** user deletion; protected/dynamic/on-premises/role-assignable
-groups; directory roles and PIM; Access Packages; Exchange permissions; devices;
-Autopilot/Intune cleanup.
+**Validated manually** against the real test tenant (PR #13).
+
+### Offboard users — v0.8 development scope
+
+**Advanced Graph cleanup (optional, default OFF):** remove manager relationship;
+remove direct Enterprise Application app-role assignments; remove delivered
+Access Package assignments; remove direct active Entra directory role assignments;
+remove eligible/PIM directory role assignments.
+
+**Out of v0.8:** Exchange Online / distribution list cleanup (planned v0.9);
+user deletion; group-inherited app roles; devices; Autopilot/Intune cleanup.
+
+**Status:** development until dedicated live-tenant validation passes.
 
 ### Reset password — intentional differences from Coco
 

@@ -13,6 +13,13 @@ from mono365.actions.operations_offboarding import (
     execute_remove_direct_licenses,
     execute_remove_group_membership,
 )
+from mono365.actions.operations_offboarding_advanced import (
+    execute_remove_access_package,
+    execute_remove_direct_directory_role,
+    execute_remove_eligible_directory_role,
+    execute_remove_enterprise_app,
+    execute_remove_manager,
+)
 from mono365.actions.plan import ActionTargetResult, TargetOutcome, VerificationState
 from mono365.actions.targets import ActionTarget
 from mono365.graph.client import GraphClient
@@ -73,64 +80,197 @@ def execute_offboard_user(
         )
 
     if options.remove_direct_groups:
-        if inventory is None or not inventory.groups_discovery_complete:
-            results.append(
-                _blocked_cleanup(
-                    target,
-                    "Remove direct group memberships",
-                    "Group discovery was incomplete; no membership changes were made.",
-                )
-            )
-        else:
-            for group in inventory.groups:
-                if group.action is not GroupMembershipAction.REMOVABLE:
-                    continue
-                results.append(
-                    execute_remove_group_membership(
-                        target,
-                        mutation,
-                        client,
-                        group_id=group.group_id,
-                        group_display_name=group.display_name,
-                    )
-                )
-
+        results.extend(_run_group_cleanup(target, mutation, client, inventory))
+    if options.remove_manager:
+        results.extend(_run_manager_cleanup(target, mutation, client, inventory))
+    if options.remove_enterprise_app_assignments:
+        results.extend(_run_enterprise_app_cleanup(target, mutation, client, inventory))
+    if options.remove_access_package_assignments:
+        results.extend(_run_access_package_cleanup(target, mutation, client, inventory))
     if options.remove_direct_licenses:
-        if inventory is None or not inventory.licenses_discovery_complete:
-            results.append(
-                _blocked_cleanup(
-                    target,
-                    "Remove direct licenses",
-                    "License discovery was incomplete; no license changes were made.",
-                )
-            )
-        else:
-            direct = [
-                item
-                for item in inventory.licenses
-                if item.assignment.casefold() == "direct"
-            ]
-            if direct:
-                results.append(
-                    execute_remove_direct_licenses(
-                        target,
-                        mutation,
-                        client,
-                        sku_ids=tuple(item.sku_id for item in direct),
-                        sku_labels=tuple(item.display_name for item in direct),
-                    )
-                )
-            else:
-                results.append(
-                    ActionTargetResult(
-                        target=target,
-                        outcome=TargetOutcome.NO_CHANGE,
-                        verification=VerificationState.NOT_APPLICABLE,
-                        requested_change="Remove direct licenses",
-                    )
-                )
+        results.extend(_run_license_cleanup(target, mutation, client, inventory))
+    if options.remove_direct_directory_roles:
+        results.extend(_run_direct_role_cleanup(target, mutation, client, inventory))
+    if options.remove_eligible_directory_roles:
+        results.extend(_run_eligible_role_cleanup(target, mutation, client, inventory))
 
     return tuple(results)
+
+
+def _run_group_cleanup(
+    target: ActionTarget,
+    mutation: GraphMutationClient,
+    client: GraphClient,
+    inventory: OffboardingUserInventory | None,
+) -> list[ActionTargetResult]:
+    if inventory is None or not inventory.groups_discovery_complete:
+        return [
+            _blocked_cleanup(
+                target,
+                "Remove direct group memberships",
+                "Group discovery was incomplete; no membership changes were made.",
+            )
+        ]
+    results: list[ActionTargetResult] = []
+    for group in inventory.groups:
+        if group.action is not GroupMembershipAction.REMOVABLE:
+            continue
+        results.append(
+            execute_remove_group_membership(
+                target,
+                mutation,
+                client,
+                group_id=group.group_id,
+                group_display_name=group.display_name,
+            )
+        )
+    return results
+
+
+def _run_manager_cleanup(
+    target: ActionTarget,
+    mutation: GraphMutationClient,
+    client: GraphClient,
+    inventory: OffboardingUserInventory | None,
+) -> list[ActionTargetResult]:
+    if inventory is None or not inventory.manager_discovery_complete:
+        return [
+            _blocked_cleanup(
+                target,
+                "Remove manager",
+                "Manager discovery was incomplete; no manager change was made.",
+            )
+        ]
+    return [
+        execute_remove_manager(
+            target,
+            mutation,
+            client,
+            manager=inventory.manager,
+            manager_discovery_complete=inventory.manager_discovery_complete,
+        )
+    ]
+
+
+def _run_enterprise_app_cleanup(
+    target: ActionTarget,
+    mutation: GraphMutationClient,
+    client: GraphClient,
+    inventory: OffboardingUserInventory | None,
+) -> list[ActionTargetResult]:
+    if inventory is None or not inventory.enterprise_apps_discovery_complete:
+        return [
+            _blocked_cleanup(
+                target,
+                "Remove Enterprise App assignments",
+                "Enterprise app discovery was incomplete; no app changes were made.",
+            )
+        ]
+    return [
+        execute_remove_enterprise_app(target, mutation, client, assignment=item)
+        for item in inventory.enterprise_apps
+    ]
+
+
+def _run_access_package_cleanup(
+    target: ActionTarget,
+    mutation: GraphMutationClient,
+    client: GraphClient,
+    inventory: OffboardingUserInventory | None,
+) -> list[ActionTargetResult]:
+    if inventory is None or not inventory.access_packages_discovery_complete:
+        return [
+            _blocked_cleanup(
+                target,
+                "Remove Access Package assignments",
+                "Access Package discovery was incomplete; no package changes were made.",
+            )
+        ]
+    return [
+        execute_remove_access_package(target, mutation, client, assignment=item)
+        for item in inventory.access_packages
+    ]
+
+
+def _run_license_cleanup(
+    target: ActionTarget,
+    mutation: GraphMutationClient,
+    client: GraphClient,
+    inventory: OffboardingUserInventory | None,
+) -> list[ActionTargetResult]:
+    if inventory is None or not inventory.licenses_discovery_complete:
+        return [
+            _blocked_cleanup(
+                target,
+                "Remove direct licenses",
+                "License discovery was incomplete; no license changes were made.",
+            )
+        ]
+    direct = [
+        item for item in inventory.licenses if item.assignment.casefold() == "direct"
+    ]
+    if not direct:
+        return [
+            ActionTargetResult(
+                target=target,
+                outcome=TargetOutcome.NO_CHANGE,
+                verification=VerificationState.NOT_APPLICABLE,
+                requested_change="Remove direct licenses",
+            )
+        ]
+    return [
+        execute_remove_direct_licenses(
+            target,
+            mutation,
+            client,
+            sku_ids=tuple(item.sku_id for item in direct),
+            sku_labels=tuple(item.display_name for item in direct),
+        )
+    ]
+
+
+def _run_direct_role_cleanup(
+    target: ActionTarget,
+    mutation: GraphMutationClient,
+    client: GraphClient,
+    inventory: OffboardingUserInventory | None,
+) -> list[ActionTargetResult]:
+    if inventory is None or not inventory.direct_roles_discovery_complete:
+        return [
+            _blocked_cleanup(
+                target,
+                "Remove direct directory roles",
+                "Directory role discovery was incomplete; no role changes were made.",
+            )
+        ]
+    return [
+        execute_remove_direct_directory_role(
+            target, mutation, client, assignment=item
+        )
+        for item in inventory.direct_directory_roles
+    ]
+
+
+def _run_eligible_role_cleanup(
+    target: ActionTarget,
+    mutation: GraphMutationClient,
+    client: GraphClient,
+    inventory: OffboardingUserInventory | None,
+) -> list[ActionTargetResult]:
+    if inventory is None or not inventory.eligible_roles_discovery_complete:
+        return [
+            _blocked_cleanup(
+                target,
+                "Remove eligible directory roles",
+                "PIM eligibility discovery was incomplete; no eligibility changes were made.",
+            )
+        ]
+    return [
+        execute_remove_eligible_directory_role(
+            target, mutation, client, assignment=item
+        )
+        for item in inventory.eligible_directory_roles
+    ]
 
 
 def _blocked_cleanup(

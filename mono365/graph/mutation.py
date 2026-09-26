@@ -26,6 +26,18 @@ _MEMBER_REF_PATTERN = re.compile(
     r"^/groups/[^/]+/members/[^/]+/\$ref$",
     re.IGNORECASE,
 )
+_MANAGER_REF_PATTERN = re.compile(
+    r"^/users/[^/]+/manager/\$ref$",
+    re.IGNORECASE,
+)
+_APP_ROLE_ASSIGNMENT_PATTERN = re.compile(
+    r"^/users/[^/]+/appRoleAssignments/[^/]+$",
+    re.IGNORECASE,
+)
+_DIRECTORY_ROLE_ASSIGNMENT_PATTERN = re.compile(
+    r"^/roleManagement/directory/roleAssignments/[^/]+$",
+    re.IGNORECASE,
+)
 
 
 class HttpMutationSession(Protocol):
@@ -100,6 +112,50 @@ class GraphMutationClient:
             capability=capability,
             json_body=None,
         )
+
+    def delete_user_manager_reference(
+        self,
+        path: str,
+        *,
+        capability: GraphCapability,
+    ) -> GraphMutationResult:
+        safe_path = "/" + path.lstrip("/")
+        if _MANAGER_REF_PATTERN.fullmatch(safe_path) is None:
+            raise ValueError("Only user manager reference deletions are permitted.")
+        if capability is not GraphCapability.USER_MANAGER_READWRITE:
+            raise ValueError("Manager reference deletion requires User.ReadWrite.All.")
+        return self._request("DELETE", safe_path, capability=capability, json_body=None)
+
+    def delete_user_app_role_assignment(
+        self,
+        path: str,
+        *,
+        capability: GraphCapability,
+    ) -> GraphMutationResult:
+        safe_path = "/" + path.lstrip("/")
+        if _APP_ROLE_ASSIGNMENT_PATTERN.fullmatch(safe_path) is None:
+            raise ValueError("Only user app role assignment deletions are permitted.")
+        if capability is not GraphCapability.APP_ROLE_ASSIGNMENT_READWRITE:
+            raise ValueError(
+                "App role assignment deletion requires AppRoleAssignment.ReadWrite.All."
+            )
+        return self._request("DELETE", safe_path, capability=capability, json_body=None)
+
+    def delete_directory_role_assignment(
+        self,
+        path: str,
+        *,
+        capability: GraphCapability,
+    ) -> GraphMutationResult:
+        safe_path = "/" + path.lstrip("/")
+        if _DIRECTORY_ROLE_ASSIGNMENT_PATTERN.fullmatch(safe_path) is None:
+            raise ValueError("Only directory role assignment deletions are permitted.")
+        if capability is not GraphCapability.DIRECTORY_ROLE_ASSIGNMENT_READWRITE:
+            raise ValueError(
+                "Directory role assignment deletion requires "
+                "RoleManagement.ReadWrite.Directory."
+            )
+        return self._request("DELETE", safe_path, capability=capability, json_body=None)
 
     def _request(
         self,

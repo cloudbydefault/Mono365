@@ -20,6 +20,13 @@ from mono365.graph.capabilities import GraphCapability
 from mono365.graph.client import GraphClient
 from mono365.graph.collection_pages import fetch_collection_pages
 from mono365.graph.models import LiveUser
+from mono365.graph.offboarding_advanced_read import (
+    discover_access_packages,
+    discover_direct_directory_roles,
+    discover_eligible_directory_roles,
+    discover_enterprise_apps,
+    discover_manager,
+)
 from mono365.graph.users import GraphUsers
 
 
@@ -56,6 +63,11 @@ def discover_offboarding_inventory(
                     groups_metadata_complete=False,
                     licenses_discovery_complete=False,
                     live_refresh_complete=False,
+                    manager_discovery_complete=False,
+                    enterprise_apps_discovery_complete=False,
+                    access_packages_discovery_complete=False,
+                    direct_roles_discovery_complete=False,
+                    eligible_roles_discovery_complete=False,
                 )
             )
             continue
@@ -71,6 +83,15 @@ def _discover_user(
 ) -> OffboardingUserInventory:
     groups, membership_complete, metadata_complete = _discover_groups(client, object_id)
     licenses, licenses_complete = _discover_licenses(client, object_id)
+    manager, manager_complete = discover_manager(client, object_id)
+    enterprise_apps, apps_complete = discover_enterprise_apps(client, object_id)
+    access_packages, packages_complete = discover_access_packages(client, object_id)
+    direct_roles, direct_roles_complete = discover_direct_directory_roles(
+        client, object_id
+    )
+    eligible_roles, eligible_complete = discover_eligible_directory_roles(
+        client, object_id
+    )
     return OffboardingUserInventory(
         object_id=object_id,
         display_name=live.display_name or "—",
@@ -84,6 +105,16 @@ def _discover_user(
         groups_metadata_complete=metadata_complete,
         licenses_discovery_complete=licenses_complete,
         live_refresh_complete=live_refresh_complete,
+        manager=manager,
+        manager_discovery_complete=manager_complete,
+        enterprise_apps=enterprise_apps,
+        enterprise_apps_discovery_complete=apps_complete,
+        access_packages=access_packages,
+        access_packages_discovery_complete=packages_complete,
+        direct_directory_roles=direct_roles,
+        direct_roles_discovery_complete=direct_roles_complete,
+        eligible_directory_roles=eligible_roles,
+        eligible_roles_discovery_complete=eligible_complete,
     )
 
 

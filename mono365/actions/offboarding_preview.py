@@ -47,6 +47,43 @@ def format_offboarding_preview_summary(
     else:
         lines.append("— Direct license cleanup not selected")
         lines.append(f"  {direct} direct · {inherited} group-inherited discovered")
+    apps, packages, direct_roles, eligible_roles = _advanced_totals(inventory)
+    lines.extend(["", "Organization:"])
+    if options.remove_manager:
+        managers = sum(
+            1
+            for user in inventory.users
+            if user.manager is not None and user.manager.has_manager
+        )
+        lines.append(f"✓ Remove {managers} manager relationship{'s' if managers != 1 else ''}")
+    else:
+        lines.append("— Manager cleanup not selected")
+    lines.extend(["", "Application access:"])
+    if options.remove_enterprise_app_assignments:
+        lines.append(f"✓ Remove {apps} direct Enterprise App assignment{'s' if apps != 1 else ''}")
+    else:
+        lines.append("— Enterprise App cleanup not selected")
+        lines.append(f"  {apps} direct assignment{'s' if apps != 1 else ''} discovered")
+    lines.extend(["", "Identity governance:"])
+    if options.remove_access_package_assignments:
+        lines.append(f"✓ Remove {packages} Access Package assignment{'s' if packages != 1 else ''}")
+    else:
+        lines.append("— Access Package cleanup not selected")
+        lines.append(f"  {packages} delivered assignment{'s' if packages != 1 else ''} discovered")
+    lines.extend(["", "Privileged access:"])
+    if options.remove_direct_directory_roles:
+        lines.append(f"✓ Remove {direct_roles} direct directory role{'s' if direct_roles != 1 else ''}")
+    else:
+        lines.append("— Direct directory role cleanup not selected")
+        lines.append(f"  {direct_roles} direct role{'s' if direct_roles != 1 else ''} discovered")
+    if options.remove_eligible_directory_roles:
+        lines.append(
+            f"✓ Remove {eligible_roles} eligible/PIM role assignment"
+            f"{'s' if eligible_roles != 1 else ''}"
+        )
+    else:
+        lines.append("— PIM eligibility cleanup not selected")
+        lines.append(f"  {eligible_roles} eligible assignment{'s' if eligible_roles != 1 else ''} discovered")
     per_user = _per_user_scope_lines(inventory)
     if per_user:
         lines.append("")
@@ -77,6 +114,27 @@ def format_offboarding_confirmation_summary(
             f"✓ Remove {direct} directly assigned license"
             f"{'' if direct == 1 else 's'}"
         )
+    apps, packages, direct_roles, eligible_roles = _advanced_totals(inventory)
+    if options.remove_manager:
+        managers = sum(
+            1
+            for user in inventory.users
+            if user.manager is not None and user.manager.has_manager
+        )
+        lines.append(
+            f"✓ Remove {managers} manager relationship{'s' if managers != 1 else ''}"
+        )
+    if options.remove_enterprise_app_assignments:
+        lines.append(f"✓ Remove {apps} Enterprise App assignment{'s' if apps != 1 else ''}")
+    if options.remove_access_package_assignments:
+        lines.append(f"✓ Remove {packages} Access Package assignment{'s' if packages != 1 else ''}")
+    if options.remove_direct_directory_roles:
+        lines.append(f"✓ Remove {direct_roles} direct directory role{'s' if direct_roles != 1 else ''}")
+    if options.remove_eligible_directory_roles:
+        lines.append(
+            f"✓ Remove {eligible_roles} eligible/PIM role assignment"
+            f"{'s' if eligible_roles != 1 else ''}"
+        )
     lines.append("")
     lines.append("Preserved:")
     lines.append(
@@ -87,9 +145,22 @@ def format_offboarding_confirmation_summary(
         f"{inherited} group-inherited license"
         f"{'' if inherited == 1 else 's'}"
     )
+    if options.remove_direct_directory_roles or options.remove_eligible_directory_roles:
+        lines.append("")
+        lines.append(
+            "Directory role and PIM cleanup can remove administrative access immediately."
+        )
     lines.append("")
     lines.append(_OFFBOARDING_ACCESS_WARNING)
     return "\n".join(lines)
+
+
+def _advanced_totals(inventory: OffboardingInventory) -> tuple[int, int, int, int]:
+    apps = sum(len(user.enterprise_apps) for user in inventory.users)
+    packages = sum(len(user.access_packages) for user in inventory.users)
+    direct_roles = sum(len(user.direct_directory_roles) for user in inventory.users)
+    eligible = sum(len(user.eligible_directory_roles) for user in inventory.users)
+    return apps, packages, direct_roles, eligible
 
 
 def _inventory_totals(
