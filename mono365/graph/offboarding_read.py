@@ -4,9 +4,12 @@ from __future__ import annotations
 
 from urllib.parse import quote
 
-from mono365.actions.offboarding_groups import classify_group, group_membership_select
+from mono365.actions.offboarding_groups import (
+    classify_group,
+    group_membership_id_select,
+    group_metadata_select,
+)
 from mono365.actions.offboarding_inventory import (
-    GroupMembershipInventory,
     LicenseAssignmentInventory,
     OffboardingInventory,
     OffboardingUserInventory,
@@ -30,32 +33,43 @@ def discover_offboarding_inventory(
         if target.object_id is None:
             continue
         live = target.live_user
+        live_ok = live is not None
         if live is None:
             try:
                 live = users.get(target.object_id)
+                live_ok = True
             except Exception:
+                live_ok = False
                 live = None
-        entries.append(_discover_user(target.object_id, live, client))
+        if live is None:
+            entries.append(
+                OffboardingUserInventory(
+                    object_id=target.object_id,
+                    display_name=target.display_name or "—",
+                    user_principal_name=target.user_principal_name or "—",
+                    account_enabled=None,
+                    user_type=None,
+                    is_external=False,
+                    groups=(),
+                    licenses=(),
+                    groups_membership_complete=False,
+                    groups_metadata_complete=False,
+                    licenses_discovery_complete=False,
+                    live_refresh_complete=False,
+                )
+            )
+            continue
+        entries.append(_discover_user(target.object_id, live, client, live_ok))
     return OffboardingInventory(tuple(entries))
 
 
 def _discover_user(
     object_id: str,
-    live: LiveUser | None,
+    live: LiveUser,
     client: GraphClient,
+    live_refresh_complete: bool,
 ) -> OffboardingUserInventory:
-    if live is None:
-        live = LiveUser(
-            id=object_id,
-            display_name=None,
-            user_principal_name=None,
-            mail=None,
-            account_enabled=None,
-            user_type=None,
-            external_user_state=None,
-            on_premises_sync_enabled=None,
-        )
-    groups, groups_complete = _discover_groups(client, object_id)
+    groups, membership_complete, metadata_complete = _discover_groups(client, object_id)
     licenses, licenses_complete = _discover_licenses(client, object_id)
     return OffboardingUserInventory(
         object_id=object_id,
@@ -66,29 +80,68 @@ def _discover_user(
         is_external=is_external_user(live),
         groups=groups,
         licenses=licenses,
-        groups_discovery_complete=groups_complete,
+        groups_membership_complete=membership_complete,
+        groups_metadata_complete=metadata_complete,
         licenses_discovery_complete=licenses_complete,
+        live_refresh_complete=live_refresh_complete,
     )
 
 
 def _discover_groups(
     client: GraphClient,
     object_id: str,
-) -> tuple[tuple[GroupMembershipInventory, ...], bool]:
+) -> tuple[tuple, bool, bool]:
     path = (
         f"/users/{quote(object_id, safe='')}/memberOf/microsoft.graph.group"
-        f"?$select={group_membership_select()}"
+        f"?$select={group_membership_id_select()}"
     )
     try:
-        rows, complete = fetch_collection_pages(
+        rows, membership_complete = fetch_collection_pages(
             client,
             path,
             capability=GraphCapability.GROUP_MEMBERS_READ,
         )
     except Exception:
-        return (), False
-    classified = tuple(classify_group(row) for row in rows)
-    return classified, complete
+        return (), False, False
+    classified: list = []
+    metadata_complete = True
+    for row in rows:
+        group_id = row.get("id")
+        if not isinstance(group_id, str) or not group_id:
+            metadata_complete = False
+            classified.append(
+                classify_group({"_metadata_verified": False, "displayName": "—"})
+            )
+            continue
+        metadata = _fetch_group_metadata(client, group_id)
+        if metadata is None:
+            metadata_complete = False
+            classified.append(
+                classify_group(
+                    {
+                        "id": group_id,
+                        "displayName": group_id,
+                        "_metadata_verified": False,
+                    }
+                )
+            )
+            continue
+        classified.append(classify_group(metadata))
+    return tuple(classified), membership_complete, metadata_complete
+
+
+def _fetch_group_metadata(
+    client: GraphClient,
+    group_id: str,
+) -> dict[str, object] | None:
+    path = f"/groups/{quote(group_id, safe='')}?$select={group_metadata_select()}"
+    try:
+        payload = client.get(path, capability=GraphCapability.GROUPS_READ)
+    except Exception:
+        return None
+    if not isinstance(payload, dict):
+        return None
+    return payload
 
 
 def _discover_licenses(
@@ -122,9 +175,7 @@ def _discover_licenses(
             )
         else:
             group_label = (
-                assigned_by_group
-                if isinstance(assigned_by_group, str)
-                else "group"
+                assigned_by_group if isinstance(assigned_by_group, str) else "group"
             )
             inherited[sku_id] = LicenseAssignmentInventory(
                 sku_id=sku_id,

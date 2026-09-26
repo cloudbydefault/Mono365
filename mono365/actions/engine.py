@@ -19,7 +19,10 @@ from mono365.actions.definitions import (
     ACTION_REVOKE_SESSIONS,
     capabilities_for_action,
 )
-from mono365.actions.offboarding_config import OffboardingOptions
+from mono365.actions.offboarding_config import (
+    OffboardingOptions,
+    validate_offboarding_execution,
+)
 from mono365.actions.offboarding_execution import execute_offboard_user
 from mono365.actions.offboarding_inventory import OffboardingInventory
 from mono365.actions.offboarding_policy import (
@@ -227,6 +230,10 @@ class ActionEngine:
 
         if auth_ops is None:
             raise ValueError("Authentication operation client is required.")
+        if running.action_id == ACTION_OFFBOARD_USERS:
+            if offboarding_options is None:
+                raise ValueError("Offboarding options are missing for execution.")
+            validate_offboarding_execution(offboarding_options, offboarding_inventory)
         results: list[ActionTargetResult] = []
         credentials: list[EphemeralCredential] = []
         for item in running.targets:

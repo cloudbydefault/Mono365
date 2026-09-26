@@ -71,8 +71,23 @@ def test_base_capabilities_without_optional_cleanup() -> None:
 
 def test_dynamic_capabilities_when_cleanup_selected() -> None:
     options = OffboardingOptions(remove_direct_groups=True, remove_direct_licenses=True)
-    caps = offboarding_capabilities_for_options(options)
+    inventory = OffboardingInventory(
+        users=(
+            OffboardingUserInventory(
+                object_id=TARGET,
+                display_name="User",
+                user_principal_name="user@example.test",
+                account_enabled=True,
+                user_type="Member",
+                is_external=False,
+                groups=(),
+                licenses=(),
+            ),
+        )
+    )
+    caps = offboarding_capabilities_for_options(options, inventory)
     assert GraphCapability.GROUP_MEMBERS_READ in caps
+    assert GraphCapability.GROUPS_READ in caps
     assert GraphCapability.LICENSE_ASSIGNMENT_READWRITE in caps
 
 
@@ -220,6 +235,7 @@ def test_offboarding_dialog_defaults(qapp) -> None:
         granted_capabilities=frozenset(
             {
                 GraphCapability.GROUP_MEMBERS_READ,
+                GraphCapability.GROUPS_READ,
                 GraphCapability.GROUP_MEMBERS_READWRITE,
                 GraphCapability.LICENSE_ASSIGNMENT_READWRITE,
             }

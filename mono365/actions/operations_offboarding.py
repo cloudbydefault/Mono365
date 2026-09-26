@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from urllib.parse import quote
 
+from mono365.actions.offboarding_licenses import read_direct_license_skus
 from mono365.actions.plan import ActionTargetResult, TargetOutcome, VerificationState
 from mono365.actions.targets import ActionTarget
 from mono365.graph.capabilities import GraphCapability
@@ -24,6 +25,9 @@ _UNCERTAIN_MESSAGE = (
     "Microsoft Graph did not return a definitive result. Verify the target "
     "before retrying."
 )
+_MEMBERSHIP_UNVERIFIED = (
+    "Current group membership could not be verified before removal."
+)
 
 
 def execute_remove_group_membership(
@@ -40,7 +44,8 @@ def execute_remove_group_membership(
         f"{quote(target.object_id, safe='')}/$ref"
     )
     label = f"Remove group: {group_display_name}"
-    if _is_member(client, target.object_id, group_id) is False:
+    membership = _is_member(client, target.object_id, group_id)
+    if membership is False:
         return ActionTargetResult(
             target=target,
             outcome=TargetOutcome.NO_CHANGE,
@@ -48,6 +53,8 @@ def execute_remove_group_membership(
             requested_change=label,
             pre_state="Member",
         )
+    if membership is None:
+        return _uncertain(target, None, label, _MEMBERSHIP_UNVERIFIED)
     try:
         result = mutation.delete_reference(
             path,
@@ -81,8 +88,15 @@ def execute_remove_direct_licenses(
 ) -> ActionTargetResult:
     assert target.object_id is not None
     label = f"Remove direct licenses: {', '.join(sku_labels)}"
-    direct = _direct_sku_ids(client, target.object_id)
-    to_remove = [sku for sku in sku_ids if sku in direct]
+    pre_read = read_direct_license_skus(client, target.object_id)
+    if not pre_read.readable:
+        return _uncertain(
+            target,
+            None,
+            label,
+            pre_read.safe_error or _UNCERTAIN_MESSAGE,
+        )
+    to_remove = [sku for sku in sku_ids if sku in pre_read.sku_ids]
     if not to_remove:
         return ActionTargetResult(
             target=target,
@@ -119,12 +133,14 @@ def execute_remove_direct_licenses(
 def _is_member(client: GraphClient, user_id: str, group_id: str) -> bool | None:
     path = f"/users/{quote(user_id, safe='')}/memberOf/microsoft.graph.group?$select=id"
     try:
-        rows, _complete = fetch_collection_pages(
+        rows, complete = fetch_collection_pages(
             client,
             path,
             capability=GraphCapability.GROUP_MEMBERS_READ,
         )
     except Exception:
+        return None
+    if not complete:
         return None
     for row in rows:
         if row.get("id") == group_id:
@@ -177,27 +193,7 @@ def _verify_membership_after_ambiguity(
             request_id=request_id,
             requested_change=label,
         )
-    if state is True:
-        return _uncertain(target, request_id, label, message)
     return _uncertain(target, request_id, label, message)
-
-
-def _direct_sku_ids(client: GraphClient, user_id: str) -> set[str]:
-    path = f"/users/{quote(user_id, safe='')}/licenseAssignmentStates"
-    try:
-        rows, _complete = fetch_collection_pages(
-            client,
-            path,
-            capability=GraphCapability.USERS_READ,
-        )
-    except Exception:
-        return set()
-    direct: set[str] = set()
-    for row in rows:
-        sku_id = row.get("skuId")
-        if isinstance(sku_id, str) and row.get("assignedByGroup") is None:
-            direct.add(sku_id)
-    return direct
 
 
 def _verify_licenses_removed(
@@ -207,8 +203,10 @@ def _verify_licenses_removed(
     request_id: str | None,
     label: str,
 ) -> ActionTargetResult:
-    remaining = _direct_sku_ids(client, target.object_id or "")
-    if not any(sku in remaining for sku in sku_ids):
+    remaining = read_direct_license_skus(client, target.object_id or "")
+    if not remaining.readable:
+        return _uncertain(target, request_id, label, remaining.safe_error)
+    if not any(sku in remaining.sku_ids for sku in sku_ids):
         return ActionTargetResult(
             target=target,
             outcome=TargetOutcome.SUCCEEDED,
@@ -234,8 +232,10 @@ def _verify_license_after_ambiguity(
     label: str,
     message: str,
 ) -> ActionTargetResult:
-    remaining = _direct_sku_ids(client, target.object_id or "")
-    if not any(sku in remaining for sku in sku_ids):
+    remaining = read_direct_license_skus(client, target.object_id or "")
+    if not remaining.readable:
+        return _uncertain(target, request_id, label, remaining.safe_error or message)
+    if not any(sku in remaining.sku_ids for sku in sku_ids):
         return ActionTargetResult(
             target=target,
             outcome=TargetOutcome.SUCCEEDED,
@@ -243,8 +243,6 @@ def _verify_license_after_ambiguity(
             request_id=request_id,
             requested_change=label,
         )
-    if any(sku in remaining for sku in sku_ids):
-        return _uncertain(target, request_id, label, message)
     return _uncertain(target, request_id, label, message)
 
 

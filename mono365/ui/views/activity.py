@@ -30,6 +30,7 @@ class ActivityView(QWidget):
             )
         )
         self._table.horizontalHeader().setStretchLastSection(True)
+        self._table.verticalHeader().setVisible(False)
         panel = QVBoxLayout()
         panel.setContentsMargins(32, 30, 32, 30)
         heading = QLabel("Activity")

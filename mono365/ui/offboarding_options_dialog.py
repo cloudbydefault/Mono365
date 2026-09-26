@@ -89,10 +89,6 @@ class OffboardingOptionsDialog(QDialog):
 
         removable, protected = _group_counts(inventory)
         direct, inherited = _license_counts(inventory)
-        discovery_ok = all(
-            entry.groups_discovery_complete and entry.licenses_discovery_complete
-            for entry in inventory.users
-        )
 
         access = QGroupBox("Access cleanup")
         access_layout = QVBoxLayout(access)
@@ -105,10 +101,16 @@ class OffboardingOptionsDialog(QDialog):
             f"Remove directly assigned licenses\n{direct} direct · {inherited} group-inherited"
         )
         access_layout.addWidget(self._groups)
+        self._groups_reason = _muted("")
+        self._groups_reason.hide()
+        access_layout.addWidget(self._groups_reason)
         access_layout.addWidget(self._licenses)
+        self._licenses_reason = _muted("")
+        self._licenses_reason.hide()
+        access_layout.addWidget(self._licenses_reason)
         layout.addWidget(access)
 
-        self._apply_capability_gates(discovery_ok)
+        self._apply_capability_gates()
 
         details = QGroupBox("Discovery details")
         tabs = QTabWidget()
@@ -133,19 +135,21 @@ class OffboardingOptionsDialog(QDialog):
     def options(self) -> OffboardingOptions | None:
         return self._accepted_options
 
-    def _apply_capability_gates(self, discovery_ok: bool) -> None:
-        if not discovery_ok:
+    def _apply_capability_gates(self) -> None:
+        groups_ok, groups_reason = _group_cleanup_gate(self._inventory, self._granted)
+        if not groups_ok:
             self._groups.setEnabled(False)
-            self._groups.setToolTip("Group discovery was incomplete.")
-        elif GraphCapability.GROUP_MEMBERS_READ not in self._granted:
-            self._groups.setEnabled(False)
-            self._groups.setToolTip("Group membership discovery permission is not available.")
-        elif GraphCapability.GROUP_MEMBERS_READWRITE not in self._granted:
-            self._groups.setEnabled(False)
-            self._groups.setToolTip("Group membership removal permission is not available.")
-        if GraphCapability.LICENSE_ASSIGNMENT_READWRITE not in self._granted:
+            self._groups.setToolTip(groups_reason)
+            self._groups_reason.setText(groups_reason)
+            self._groups_reason.show()
+        licenses_ok, licenses_reason = _license_cleanup_gate(
+            self._inventory, self._granted
+        )
+        if not licenses_ok:
             self._licenses.setEnabled(False)
-            self._licenses.setToolTip("License removal permission is not available.")
+            self._licenses.setToolTip(licenses_reason)
+            self._licenses_reason.setText(licenses_reason)
+            self._licenses_reason.show()
 
     def _accept(self) -> None:
         self._accepted_options = OffboardingOptions(
@@ -155,6 +159,32 @@ class OffboardingOptionsDialog(QDialog):
             remove_direct_licenses=self._licenses.isChecked(),
         )
         self.accept()
+
+
+def _group_cleanup_gate(
+    inventory: OffboardingInventory,
+    granted: frozenset[GraphCapability],
+) -> tuple[bool, str]:
+    if not inventory.groups_cleanup_allowed():
+        return False, "Group discovery was incomplete; group cleanup is disabled."
+    if GraphCapability.GROUP_MEMBERS_READ not in granted:
+        return False, "Group membership read permission is not available."
+    if GraphCapability.GROUPS_READ not in granted:
+        return False, "Group metadata read permission is not available."
+    if GraphCapability.GROUP_MEMBERS_READWRITE not in granted:
+        return False, "Group removal permission is not available."
+    return True, ""
+
+
+def _license_cleanup_gate(
+    inventory: OffboardingInventory,
+    granted: frozenset[GraphCapability],
+) -> tuple[bool, str]:
+    if not inventory.licenses_cleanup_allowed():
+        return False, "License discovery was incomplete; license cleanup is disabled."
+    if GraphCapability.LICENSE_ASSIGNMENT_READWRITE not in granted:
+        return False, "License removal permission is not available."
+    return True, ""
 
 
 def _muted(text: str) -> QLabel:
@@ -195,6 +225,7 @@ def _groups_table(inventory: OffboardingInventory) -> QTableWidget:
             )
     table = QTableWidget(len(rows), 4)
     table.setHorizontalHeaderLabels(("User", "Group", "Type/status", "Action"))
+    table.verticalHeader().setVisible(False)
     for row, values in enumerate(rows):
         for col, value in enumerate(values):
             table.setItem(row, col, QTableWidgetItem(value))
@@ -216,6 +247,7 @@ def _licenses_table(inventory: OffboardingInventory) -> QTableWidget:
             )
     table = QTableWidget(len(rows), 4)
     table.setHorizontalHeaderLabels(("User", "SKU", "Assignment", "Action"))
+    table.verticalHeader().setVisible(False)
     for row, values in enumerate(rows):
         for col, value in enumerate(values):
             table.setItem(row, col, QTableWidgetItem(value))

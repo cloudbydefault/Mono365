@@ -90,6 +90,10 @@ class GraphMutationClient:
             raise ValueError(
                 "Only group membership reference deletions are permitted."
             )
+        if capability is not GraphCapability.GROUP_MEMBERS_READWRITE:
+            raise ValueError(
+                "Group membership reference deletion requires GroupMember.ReadWrite.All."
+            )
         return self._request(
             "DELETE",
             safe_path,

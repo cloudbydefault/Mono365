@@ -15,7 +15,7 @@ Status definitions:
 
 - Create User — **PLANNED**
 - Invite Guest — **PLANNED**
-- Offboard Users — **IMPLEMENTED** (v0.7 composite workflow: disable, revoke sessions, optional direct group/license cleanup)
+- Offboard Users — **FOUNDATION** (v0.7 development: disable, revoke sessions, optional direct group/license cleanup; pending manual tenant validation before production-complete)
 - Revoke User Sessions — **IMPLEMENTED** (live Graph, preview, confirmation, audit)
 - Disable Users — **IMPLEMENTED** (live Graph, preview, typed confirmation, verify)
 - Delete Users — **FOUNDATION**

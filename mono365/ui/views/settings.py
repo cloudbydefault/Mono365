@@ -266,7 +266,8 @@ class SettingsView(QWidget):
             )
             rows.append(
                 "Offboarding access cleanup: "
-                f"Groups read {'✓' if 'group_members_read' in granted else '✕'} · "
+                f"Groups membership read {'✓' if 'group_members_read' in granted else '✕'} · "
+                f"Groups metadata read {'✓' if 'groups_read' in granted else '✕'} · "
                 f"Groups remove {'✓' if 'group_members_readwrite' in granted else '✕'} · "
                 f"Licenses remove {'✓' if 'license_assignment_readwrite' in granted else '✕'}"
             )

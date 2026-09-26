@@ -19,8 +19,10 @@ from mono365.actions.offboarding_config import (
     OffboardingOptions,
     format_offboarding_preview_summary,
     offboarding_capabilities_for_options,
+    validate_offboarding_configuration,
 )
 from mono365.actions.offboarding_inventory import OffboardingInventory
+from mono365.actions.offboarding_refresh import refresh_offboarding_plan_targets
 from mono365.graph.offboarding_read import discover_offboarding_inventory
 from mono365.actions.ephemeral import EphemeralCredentialStore
 from mono365.actions.password_reset_config import (
@@ -102,6 +104,12 @@ class _ActionWorker(QRunnable):
 class PreparationResult:
     plan: ActionPlan
     preflight: ActionPreflight
+
+
+@dataclass(frozen=True, slots=True)
+class _OffboardingDiscoveryResult:
+    inventory: OffboardingInventory
+    plan: ActionPlan
 
 
 class ActionFlowController(QObject):
@@ -227,15 +235,17 @@ class ActionFlowController(QObject):
         options: OffboardingOptions,
         inventory: OffboardingInventory,
     ) -> None:
+        validate_offboarding_configuration(options, inventory)
         self._offboarding_options = options
         self._offboarding_inventory = inventory
         if self._plan is not None:
-            caps = offboarding_capabilities_for_options(options)
+            caps = offboarding_capabilities_for_options(options, inventory)
             self._plan = self._plan.with_required_capabilities(caps)
             session = self._require_session()
             self._run_preflight(session)
 
     def clear_offboarding_configuration(self) -> None:
+        self._offboarding_discovery_token += 1
         self._offboarding_options = None
         self._offboarding_inventory = None
 
@@ -253,11 +263,26 @@ class ActionFlowController(QObject):
         ]
         targets = tuple(item.target for item in eligible)
 
-        def operation() -> OffboardingInventory:
-            return discover_offboarding_inventory(
-                targets,
-                self._graph.graph_users(),
-                self._graph.graph_client(),
+        def operation() -> _OffboardingDiscoveryResult:
+            users_api = self._graph.graph_users()
+            client = self._graph.graph_client()
+            plan = self._plan
+            assert plan is not None
+            refreshed_plan = refresh_offboarding_plan_targets(plan, users_api)
+            eligible_after = [
+                item
+                for item in refreshed_plan.targets
+                if item.eligibility is TargetEligibility.ELIGIBLE
+            ]
+            discovery_targets = tuple(item.target for item in eligible_after)
+            inventory = discover_offboarding_inventory(
+                discovery_targets,
+                users_api,
+                client,
+            )
+            return _OffboardingDiscoveryResult(
+                inventory=inventory,
+                plan=refreshed_plan,
             )
 
         worker = _ActionWorker(
@@ -338,6 +363,13 @@ class ActionFlowController(QObject):
             raise ValueError("Temporary Access Pass options are not configured.")
         if plan.action_id == ACTION_OFFBOARD_USERS and self._offboarding_options is None:
             raise ValueError("Offboarding options are not configured.")
+        if plan.action_id == ACTION_OFFBOARD_USERS:
+            from mono365.actions.offboarding_config import validate_offboarding_execution
+
+            validate_offboarding_execution(
+                self._offboarding_options,
+                self._offboarding_inventory,
+            )
         session = self._require_session()
         if session.tenant_id.casefold() != plan.tenant_id.casefold():
             raise ValueError("Authenticated tenant does not match the action plan.")
@@ -613,9 +645,11 @@ class ActionFlowController(QObject):
             return
         if worker.generation != self._graph.generation:
             return
-        assert isinstance(value, OffboardingInventory)
-        self._offboarding_inventory = value
-        self.offboarding_discovery_completed.emit(value)
+        assert isinstance(value, _OffboardingDiscoveryResult)
+        self._plan = value.plan
+        self._offboarding_inventory = value.inventory
+        self.plan_changed.emit(value.plan)
+        self.offboarding_discovery_completed.emit(value.inventory)
 
     @pyqtSlot(object, str)
     def _offboarding_discovery_error(self, worker: _ActionWorker, message: str) -> None:

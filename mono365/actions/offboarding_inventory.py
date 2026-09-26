@@ -39,8 +39,14 @@ class OffboardingUserInventory:
     is_external: bool
     groups: tuple[GroupMembershipInventory, ...]
     licenses: tuple[LicenseAssignmentInventory, ...]
-    groups_discovery_complete: bool = True
+    groups_membership_complete: bool = True
+    groups_metadata_complete: bool = True
     licenses_discovery_complete: bool = True
+    live_refresh_complete: bool = True
+
+    @property
+    def groups_discovery_complete(self) -> bool:
+        return self.groups_membership_complete and self.groups_metadata_complete
 
     @property
     def removable_group_count(self) -> int:
@@ -68,6 +74,25 @@ class OffboardingUserInventory:
 @dataclass(frozen=True, slots=True)
 class OffboardingInventory:
     users: tuple[OffboardingUserInventory, ...]
+
+    def groups_cleanup_allowed(self) -> bool:
+        if not self.users:
+            return False
+        return all(
+            user.groups_membership_complete and user.groups_metadata_complete
+            for user in self.users
+        )
+
+    def licenses_cleanup_allowed(self) -> bool:
+        if not self.users:
+            return False
+        return all(user.licenses_discovery_complete for user in self.users)
+
+    @property
+    def live_refresh_complete(self) -> bool:
+        if not self.users:
+            return False
+        return all(user.live_refresh_complete for user in self.users)
 
     def for_user(self, object_id: str) -> OffboardingUserInventory | None:
         for item in self.users:

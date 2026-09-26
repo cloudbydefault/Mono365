@@ -15,8 +15,15 @@ def graph_path_from_next_link(next_link: str) -> str:
     parsed = urlparse(next_link)
     if parsed.scheme != "https":
         raise ValueError("nextLink must use HTTPS.")
+    if parsed.username or parsed.password:
+        raise ValueError("nextLink must not include userinfo.")
+    if parsed.fragment:
+        raise ValueError("nextLink must not include a fragment.")
     if parsed.hostname != GRAPH_HOST:
         raise ValueError("nextLink host is not trusted.")
+    port = parsed.port
+    if port is not None and port != 443:
+        raise ValueError("nextLink must use the default HTTPS port.")
     if not parsed.path.startswith("/v1.0/"):
         raise ValueError("nextLink must target Graph v1.0.")
     suffix = parsed.path[len("/v1.0") :]

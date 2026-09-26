@@ -30,14 +30,27 @@ def execute_offboard_user(
     inventory: OffboardingUserInventory | None,
 ) -> tuple[ActionTargetResult, ...]:
     results: list[ActionTargetResult] = []
-    disable = execute_disable_user(
-        target,
-        mutation,
-        users,
-        requested_change="Disable account",
-        pre_state_enabled="Enabled",
-    )
-    results.append(disable)
+    if target.live_user is not None and target.live_user.account_enabled is False:
+        results.append(
+            ActionTargetResult(
+                target=target,
+                outcome=TargetOutcome.NO_CHANGE,
+                verification=VerificationState.NOT_APPLICABLE,
+                requested_change="Disable account",
+                pre_state="Disabled",
+                safe_error="Already disabled",
+            )
+        )
+    else:
+        results.append(
+            execute_disable_user(
+                target,
+                mutation,
+                users,
+                requested_change="Disable account",
+                pre_state_enabled="Enabled",
+            )
+        )
 
     if is_external_user(target.live_user):
         results.append(
@@ -51,51 +64,84 @@ def execute_offboard_user(
             )
         )
     else:
-        revoke = execute_revoke_sessions(
-            target,
-            mutation,
-            requested_change="Revoke sign-in sessions",
-        )
-        results.append(revoke)
-
-    if options.remove_direct_groups and inventory is not None:
-        for group in inventory.groups:
-            if group.action is not GroupMembershipAction.REMOVABLE:
-                continue
-            results.append(
-                execute_remove_group_membership(
-                    target,
-                    mutation,
-                    client,
-                    group_id=group.group_id,
-                    group_display_name=group.display_name,
-                )
+        results.append(
+            execute_revoke_sessions(
+                target,
+                mutation,
+                requested_change="Revoke sign-in sessions",
             )
+        )
 
-    if options.remove_direct_licenses and inventory is not None:
-        direct = [
-            item
-            for item in inventory.licenses
-            if item.assignment.casefold() == "direct"
-        ]
-        if direct:
+    if options.remove_direct_groups:
+        if inventory is None or not inventory.groups_discovery_complete:
             results.append(
-                execute_remove_direct_licenses(
+                _blocked_cleanup(
                     target,
-                    mutation,
-                    client,
-                    sku_ids=tuple(item.sku_id for item in direct),
-                    sku_labels=tuple(item.display_name for item in direct),
+                    "Remove direct group memberships",
+                    "Group discovery was incomplete; no membership changes were made.",
                 )
             )
         else:
+            for group in inventory.groups:
+                if group.action is not GroupMembershipAction.REMOVABLE:
+                    continue
+                results.append(
+                    execute_remove_group_membership(
+                        target,
+                        mutation,
+                        client,
+                        group_id=group.group_id,
+                        group_display_name=group.display_name,
+                    )
+                )
+
+    if options.remove_direct_licenses:
+        if inventory is None or not inventory.licenses_discovery_complete:
             results.append(
-                ActionTargetResult(
-                    target=target,
-                    outcome=TargetOutcome.NO_CHANGE,
-                    verification=VerificationState.NOT_APPLICABLE,
-                    requested_change="Remove direct licenses",
+                _blocked_cleanup(
+                    target,
+                    "Remove direct licenses",
+                    "License discovery was incomplete; no license changes were made.",
                 )
             )
+        else:
+            direct = [
+                item
+                for item in inventory.licenses
+                if item.assignment.casefold() == "direct"
+            ]
+            if direct:
+                results.append(
+                    execute_remove_direct_licenses(
+                        target,
+                        mutation,
+                        client,
+                        sku_ids=tuple(item.sku_id for item in direct),
+                        sku_labels=tuple(item.display_name for item in direct),
+                    )
+                )
+            else:
+                results.append(
+                    ActionTargetResult(
+                        target=target,
+                        outcome=TargetOutcome.NO_CHANGE,
+                        verification=VerificationState.NOT_APPLICABLE,
+                        requested_change="Remove direct licenses",
+                    )
+                )
 
     return tuple(results)
+
+
+def _blocked_cleanup(
+    target: ActionTarget,
+    requested_change: str,
+    message: str,
+) -> ActionTargetResult:
+    return ActionTargetResult(
+        target=target,
+        outcome=TargetOutcome.BLOCKED,
+        verification=VerificationState.NOT_APPLICABLE,
+        safe_error=message,
+        requested_change=requested_change,
+    )
