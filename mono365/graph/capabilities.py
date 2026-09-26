@@ -15,6 +15,10 @@ class GraphCapability(str, Enum):
     USER_ENABLE_DISABLE_ACCOUNT = "user_enable_disable_account"
     USER_RESET_PASSWORD = "user_reset_password"
     USER_TAP_READWRITE = "user_tap_readwrite"
+    GROUP_MEMBERS_READ = "group_members_read"
+    GROUPS_READ = "groups_read"
+    GROUP_MEMBERS_READWRITE = "group_members_readwrite"
+    LICENSE_ASSIGNMENT_READWRITE = "license_assignment_readwrite"
 
 
 _SCOPES: dict[GraphCapability, str] = {
@@ -31,6 +35,10 @@ _SCOPES: dict[GraphCapability, str] = {
     GraphCapability.USER_ENABLE_DISABLE_ACCOUNT: "User.EnableDisableAccount.All",
     GraphCapability.USER_RESET_PASSWORD: "UserAuthenticationMethod.ReadWrite.All",
     GraphCapability.USER_TAP_READWRITE: "UserAuthMethod-TAP.ReadWrite.All",
+    GraphCapability.GROUP_MEMBERS_READ: "GroupMember.Read.All",
+    GraphCapability.GROUPS_READ: "Group.Read.All",
+    GraphCapability.GROUP_MEMBERS_READWRITE: "GroupMember.ReadWrite.All",
+    GraphCapability.LICENSE_ASSIGNMENT_READWRITE: "LicenseAssignment.ReadWrite.All",
 }
 
 
@@ -52,6 +60,14 @@ OPTIONAL_ACTION_CAPABILITIES = frozenset(
         GraphCapability.USER_ENABLE_DISABLE_ACCOUNT,
         GraphCapability.USER_RESET_PASSWORD,
         GraphCapability.USER_TAP_READWRITE,
+    }
+)
+OPTIONAL_OFFBOARDING_CAPABILITIES = frozenset(
+    {
+        GraphCapability.GROUP_MEMBERS_READ,
+        GraphCapability.GROUPS_READ,
+        GraphCapability.GROUP_MEMBERS_READWRITE,
+        GraphCapability.LICENSE_ASSIGNMENT_READWRITE,
     }
 )
 

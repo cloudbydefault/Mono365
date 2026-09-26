@@ -53,7 +53,7 @@ def test_identity_action_launcher_has_only_v05_active(qapp, tmp_path: Path) -> N
     assert buttons["Disable users"].isEnabled()
     assert buttons["Reset passwords"].isEnabled()
     assert buttons["Temporary Access Pass"].isEnabled()
-    assert not buttons["Offboard users"].isEnabled()
+    assert buttons["Offboard users"].isEnabled()
     assert not buttons["Delete users"].isEnabled()
 
 
@@ -66,3 +66,4 @@ def test_command_palette_registers_actions(qapp, tmp_path: Path) -> None:
     assert "action.disable_users" in ids
     assert "action.reset_password" in ids
     assert "action.create_tap" in ids
+    assert "action.offboard_users" in ids

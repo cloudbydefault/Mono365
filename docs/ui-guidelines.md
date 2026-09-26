@@ -26,6 +26,11 @@ production actions.
 - Helper text: muted style, `wordWrap` enabled, placed directly under the related
   control.
 
+## Tabs
+
+- Tabbed admin views must use the Mono365 dark `QTabWidget` / `QTabBar` theme from
+  `mono365/ui/theme.py` and must not fall back to native light/white tabs on macOS.
+
 ## Scroll areas
 
 - Use a `QScrollArea` when form content can exceed typical laptop height.
@@ -39,8 +44,9 @@ Before live mutation testing on a changed dialog:
 1. Visual smoke test on macOS at default size.
 2. Confirm no overlap/clipping with Strong, Passphrase, and Manual password-reset modes.
 3. Temporary Access Pass uses its own options dialog before Action Center preview; confirm that layout at default size.
-4. For one-time credential result dialogs, visually verify Copy / Copy all layout on macOS before release.
-5. Confirm scrollbars appear only when needed.
+4. Offboarding uses `OffboardingOptionsDialog` after live discovery; confirm default/minimum size, group/license tables, and Action Center Step results on macOS.
+5. For one-time credential result dialogs, visually verify Copy / Copy all layout on macOS before release.
+6. Confirm scrollbars appear only when needed.
 
 Credential actions (password reset and TAP) always use an options dialog first, then
 Action Center preview, typed confirmation, and execution.

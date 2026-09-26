@@ -1,0 +1,101 @@
+"""Typed live offboarding discovery models (non-secret)."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from enum import Enum
+
+
+class GroupMembershipAction(str, Enum):
+    REMOVABLE = "removable"
+    PROTECTED = "protected"
+
+
+@dataclass(frozen=True, slots=True)
+class GroupMembershipInventory:
+    group_id: str
+    display_name: str
+    action: GroupMembershipAction
+    protection_reason: str | None = None
+    status_label: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class LicenseAssignmentInventory:
+    sku_id: str
+    display_name: str
+    assignment: str
+    action: str
+    assigned_by_group: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class OffboardingUserInventory:
+    object_id: str
+    display_name: str
+    user_principal_name: str
+    account_enabled: bool | None
+    user_type: str | None
+    is_external: bool
+    groups: tuple[GroupMembershipInventory, ...]
+    licenses: tuple[LicenseAssignmentInventory, ...]
+    groups_membership_complete: bool = True
+    groups_metadata_complete: bool = True
+    licenses_discovery_complete: bool = True
+    live_refresh_complete: bool = True
+
+    @property
+    def groups_discovery_complete(self) -> bool:
+        return self.groups_membership_complete and self.groups_metadata_complete
+
+    @property
+    def removable_group_count(self) -> int:
+        return sum(
+            1 for item in self.groups if item.action is GroupMembershipAction.REMOVABLE
+        )
+
+    @property
+    def protected_group_count(self) -> int:
+        return sum(
+            1 for item in self.groups if item.action is GroupMembershipAction.PROTECTED
+        )
+
+    @property
+    def direct_license_count(self) -> int:
+        return sum(1 for item in self.licenses if item.assignment.casefold() == "direct")
+
+    @property
+    def inherited_license_count(self) -> int:
+        return sum(
+            1 for item in self.licenses if item.assignment.casefold() != "direct"
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class OffboardingInventory:
+    users: tuple[OffboardingUserInventory, ...]
+
+    def groups_cleanup_allowed(self) -> bool:
+        if not self.users:
+            return False
+        return all(
+            user.groups_membership_complete and user.groups_metadata_complete
+            for user in self.users
+        )
+
+    def licenses_cleanup_allowed(self) -> bool:
+        if not self.users:
+            return False
+        return all(user.licenses_discovery_complete for user in self.users)
+
+    @property
+    def live_refresh_complete(self) -> bool:
+        if not self.users:
+            return False
+        return all(user.live_refresh_complete for user in self.users)
+
+    def for_user(self, object_id: str) -> OffboardingUserInventory | None:
+        for item in self.users:
+            if item.object_id.casefold() == object_id.casefold():
+                return item
+        return None

@@ -20,6 +20,7 @@ from PyQt6.QtWidgets import (
 from mono365.actions.definitions import (
     ACTION_CREATE_TAP,
     ACTION_DISABLE_USERS,
+    ACTION_OFFBOARD_USERS,
     ACTION_RESET_PASSWORD,
     ACTION_REVOKE_SESSIONS,
 )
@@ -58,7 +59,11 @@ class IdentitiesView(QWidget):
         actions_label = QLabel("Operations")
         actions_label.setObjectName("SectionTitle")
         actions = QGridLayout()
-        actions.addWidget(self._action_button("Offboard users", enabled=False), 0, 0)
+        actions.addWidget(
+            self._action_button("Offboard users", action_id=ACTION_OFFBOARD_USERS),
+            0,
+            0,
+        )
         actions.addWidget(
             self._action_button(
                 "Revoke user sessions",

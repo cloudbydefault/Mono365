@@ -11,6 +11,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from mono365.actions.definitions import ACTION_OFFBOARD_USERS
 from mono365.actions.plan import (
     ActionExecutionResult,
     ActionPlan,
@@ -98,6 +99,8 @@ class ActionCenterView(QWidget):
         password_reset_ready: bool = True,
         tap_summary: str | None = None,
         tap_ready: bool = True,
+        offboarding_summary: str | None = None,
+        offboarding_ready: bool = True,
     ) -> None:
         self._busy = busy
         if plan is None:
@@ -117,6 +120,8 @@ class ActionCenterView(QWidget):
             meta_lines.append(password_reset_summary)
         if tap_summary:
             meta_lines.append(tap_summary)
+        if offboarding_summary:
+            meta_lines.append(offboarding_summary)
         self._meta.setText("\n".join(meta_lines))
         if plan.action_id == "identity.revoke_sessions":
             self._note.setText(
@@ -147,11 +152,21 @@ class ActionCenterView(QWidget):
                 self._table.setItem(row, column, QTableWidgetItem(value))
 
         if execution is not None:
-            self._populate_results(execution.target_results)
+            self._populate_results(
+                execution.target_results,
+                show_step_column=plan.action_id == ACTION_OFFBOARD_USERS,
+            )
         else:
             self._results.setRowCount(0)
 
         executing = busy or plan.status is ActionStatus.EXECUTING
+        if executing:
+            if plan.status is ActionStatus.EXECUTING:
+                self._status.setText("Executing action…")
+            elif busy and not self._status.text():
+                self._status.setText("Preparing preview… resolving live targets.")
+        else:
+            self._status.clear()
         finished = plan.status in {
             ActionStatus.SUCCEEDED,
             ActionStatus.PARTIAL,
@@ -162,6 +177,7 @@ class ActionCenterView(QWidget):
             plan.ready_to_confirm
             and password_reset_ready
             and tap_ready
+            and offboarding_ready
             and not executing
             and not finished
         )
@@ -174,26 +190,55 @@ class ActionCenterView(QWidget):
         else:
             self._execute.setText("Execute action")
 
-    def _populate_results(self, results: tuple[ActionTargetResult, ...]) -> None:
+    def _populate_results(
+        self,
+        results: tuple[ActionTargetResult, ...],
+        *,
+        show_step_column: bool = False,
+    ) -> None:
+        if show_step_column:
+            self._results.setColumnCount(7)
+            self._results.setHorizontalHeaderLabels(
+                ("User", "UPN", "Step", "Outcome", "Verification", "Detail", "Request ID")
+            )
+        else:
+            self._results.setColumnCount(6)
+            self._results.setHorizontalHeaderLabels(
+                ("User", "UPN", "Outcome", "Verification", "Detail", "Request ID")
+            )
         self._results.setRowCount(len(results))
         for row, result in enumerate(results):
             target = result.target
             name = target.display_name or target.input_token or "—"
             upn = target.user_principal_name or "—"
             detail = result.safe_error or "—"
-            values = (
-                name,
-                upn,
-                result.outcome.value,
-                _verification_label(result),
-                detail,
-                result.request_id or "—",
-            )
+            step = result.requested_change or "—"
+            if show_step_column:
+                values = (
+                    name,
+                    upn,
+                    step,
+                    result.outcome.value,
+                    _verification_label(result),
+                    detail,
+                    result.request_id or "—",
+                )
+            else:
+                values = (
+                    name,
+                    upn,
+                    result.outcome.value,
+                    _verification_label(result),
+                    detail,
+                    result.request_id or "—",
+                )
             for column, value in enumerate(values):
                 self._results.setItem(row, column, QTableWidgetItem(str(value)))
 
 
 def _verification_label(result: ActionTargetResult) -> str:
+    if result.outcome is TargetOutcome.SKIPPED:
+        return "Skipped"
     if result.outcome is TargetOutcome.NO_CHANGE:
         return "Already disabled / no change"
     if result.verification is VerificationState.VERIFIED_SUCCESS:

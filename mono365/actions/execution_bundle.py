@@ -6,7 +6,10 @@ from dataclasses import dataclass, field
 
 from mono365.actions.ephemeral import EphemeralCredential
 from mono365.actions.plan import ActionExecutionResult, ActionPlan
+from mono365.actions.offboarding_config import OffboardingOptions
+from mono365.actions.offboarding_inventory import OffboardingInventory
 from mono365.actions.tap_config import TapOptions
+from mono365.graph.client import GraphClient
 from mono365.graph.models import GraphSession
 from mono365.graph.auth_operations import GraphAuthOperations
 from mono365.graph.mutation import GraphMutationClient
@@ -23,6 +26,9 @@ class BoundActionExecution:
     auth_ops: GraphAuthOperations
     password_reset_by_target: dict[str, str] | None = field(default=None, repr=False)
     tap_options: TapOptions | None = None
+    offboarding_options: OffboardingOptions | None = None
+    offboarding_inventory: OffboardingInventory | None = None
+    graph_client: GraphClient | None = None
 
     def __repr__(self) -> str:
         return (

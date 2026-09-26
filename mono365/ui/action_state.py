@@ -11,9 +11,19 @@ from PyQt6.QtCore import QObject, QRunnable, Qt, QThreadPool, pyqtSignal, pyqtSl
 from mono365.actions.audit import ActionAuditStore
 from mono365.actions.definitions import (
     ACTION_CREATE_TAP,
+    ACTION_OFFBOARD_USERS,
     ACTION_RESET_PASSWORD,
     build_default_registry,
 )
+from mono365.actions.offboarding_config import (
+    OffboardingOptions,
+    format_offboarding_preview_summary,
+    offboarding_capabilities_for_options,
+    validate_offboarding_configuration,
+)
+from mono365.actions.offboarding_inventory import OffboardingInventory
+from mono365.actions.offboarding_refresh import refresh_offboarding_plan_targets
+from mono365.graph.offboarding_read import discover_offboarding_inventory
 from mono365.actions.ephemeral import EphemeralCredentialStore
 from mono365.actions.password_reset_config import (
     PasswordResetExecutionInput,
@@ -96,6 +106,12 @@ class PreparationResult:
     preflight: ActionPreflight
 
 
+@dataclass(frozen=True, slots=True)
+class _OffboardingDiscoveryResult:
+    inventory: OffboardingInventory
+    plan: ActionPlan
+
+
 class ActionFlowController(QObject):
     plan_changed = pyqtSignal(object)
     preflight_changed = pyqtSignal(object)
@@ -105,6 +121,7 @@ class ActionFlowController(QObject):
     execution_failed = pyqtSignal(str)
     audit_warning = pyqtSignal(str)
     busy_changed = pyqtSignal(bool)
+    offboarding_discovery_completed = pyqtSignal(object)
 
     def __init__(
         self,
@@ -127,6 +144,9 @@ class ActionFlowController(QObject):
         self._ephemeral = EphemeralCredentialStore()
         self._password_reset_input: PasswordResetExecutionInput | None = None
         self._tap_options: TapOptions | None = None
+        self._offboarding_options: OffboardingOptions | None = None
+        self._offboarding_inventory: OffboardingInventory | None = None
+        self._offboarding_discovery_token = 0
 
     @property
     def plan(self) -> ActionPlan | None:
@@ -196,6 +216,99 @@ class ActionFlowController(QObject):
     def clear_tap_configuration(self) -> None:
         self._tap_options = None
 
+    @property
+    def offboarding_configured(self) -> bool:
+        return self._offboarding_options is not None
+
+    @property
+    def offboarding_options(self) -> OffboardingOptions | None:
+        return self._offboarding_options
+
+    @property
+    def offboarding_inventory(self) -> OffboardingInventory | None:
+        return self._offboarding_inventory
+
+    @property
+    def offboarding_preview_summary(self) -> str | None:
+        if self._offboarding_options is None or self._offboarding_inventory is None:
+            return None
+        return format_offboarding_preview_summary(
+            self._offboarding_options,
+            self._offboarding_inventory,
+        )
+
+    def configure_offboarding(
+        self,
+        options: OffboardingOptions,
+        inventory: OffboardingInventory,
+    ) -> None:
+        validate_offboarding_configuration(options, inventory)
+        self._offboarding_options = options
+        self._offboarding_inventory = inventory
+        if self._plan is not None:
+            caps = offboarding_capabilities_for_options(options, inventory)
+            self._plan = self._plan.with_required_capabilities(caps)
+            session = self._require_session()
+            self._run_preflight(session)
+
+    def clear_offboarding_configuration(self) -> None:
+        self._offboarding_discovery_token += 1
+        self._offboarding_options = None
+        self._offboarding_inventory = None
+
+    def start_offboarding_discovery(self) -> None:
+        if self._plan is None or self._plan.action_id != ACTION_OFFBOARD_USERS:
+            return
+        if self._busy:
+            return
+        self._offboarding_discovery_token += 1
+        token = self._offboarding_discovery_token
+        eligible = [
+            item
+            for item in self._plan.targets
+            if item.eligibility is TargetEligibility.ELIGIBLE
+        ]
+        targets = tuple(item.target for item in eligible)
+
+        def operation() -> _OffboardingDiscoveryResult:
+            users_api = self._graph.graph_users()
+            client = self._graph.graph_client()
+            plan = self._plan
+            assert plan is not None
+            refreshed_plan = refresh_offboarding_plan_targets(plan, users_api)
+            eligible_after = [
+                item
+                for item in refreshed_plan.targets
+                if item.eligibility is TargetEligibility.ELIGIBLE
+            ]
+            discovery_targets = tuple(item.target for item in eligible_after)
+            inventory = discover_offboarding_inventory(
+                discovery_targets,
+                users_api,
+                client,
+            )
+            return _OffboardingDiscoveryResult(
+                inventory=inventory,
+                plan=refreshed_plan,
+            )
+
+        worker = _ActionWorker(
+            operation,
+            kind="offboarding_discovery",
+            generation=self._graph.generation,
+            token=token,
+        )
+        self._workers.add(worker)
+        worker.signals.completed.connect(
+            self._offboarding_discovery_done,
+            Qt.ConnectionType.QueuedConnection,
+        )
+        worker.signals.failed.connect(
+            self._offboarding_discovery_error,
+            Qt.ConnectionType.QueuedConnection,
+        )
+        self._pool.start(worker)
+
     def start_action(self, action_id: str) -> None:
         if self._busy:
             raise ValueError(_BUSY_ACTION_MESSAGE)
@@ -207,6 +320,7 @@ class ActionFlowController(QObject):
         self._ephemeral.clear()
         self.clear_password_reset_configuration()
         self.clear_tap_configuration()
+        self.clear_offboarding_configuration()
         self._plan = self._engine.create_plan(action_id, session)
         self._preflight = None
         self.plan_changed.emit(self._plan)
@@ -254,6 +368,15 @@ class ActionFlowController(QObject):
             raise ValueError("Password reset options are not configured.")
         if plan.action_id == ACTION_CREATE_TAP and self._tap_options is None:
             raise ValueError("Temporary Access Pass options are not configured.")
+        if plan.action_id == ACTION_OFFBOARD_USERS and self._offboarding_options is None:
+            raise ValueError("Offboarding options are not configured.")
+        if plan.action_id == ACTION_OFFBOARD_USERS:
+            from mono365.actions.offboarding_config import validate_offboarding_execution
+
+            validate_offboarding_execution(
+                self._offboarding_options,
+                self._offboarding_inventory,
+            )
         session = self._require_session()
         if session.tenant_id.casefold() != plan.tenant_id.casefold():
             raise ValueError("Authenticated tenant does not match the action plan.")
@@ -273,6 +396,15 @@ class ActionFlowController(QObject):
         self._set_busy(True)
 
         tap_options = self._tap_options if plan.action_id == ACTION_CREATE_TAP else None
+        offboarding_options = (
+            self._offboarding_options if plan.action_id == ACTION_OFFBOARD_USERS else None
+        )
+        offboarding_inventory = (
+            self._offboarding_inventory if plan.action_id == ACTION_OFFBOARD_USERS else None
+        )
+        graph_client = (
+            self._graph.graph_client() if plan.action_id == ACTION_OFFBOARD_USERS else None
+        )
 
         bound = BoundActionExecution(
             plan=executing,
@@ -283,6 +415,9 @@ class ActionFlowController(QObject):
             auth_ops=GraphAuthOperations(self._graph.graph_client()),
             password_reset_by_target=password_reset_by_target,
             tap_options=tap_options,
+            offboarding_options=offboarding_options,
+            offboarding_inventory=offboarding_inventory,
+            graph_client=graph_client,
         )
         worker = _ActionWorker(
             lambda: self._run_execution(bound),
@@ -314,6 +449,7 @@ class ActionFlowController(QObject):
         self._ephemeral.clear()
         self.clear_password_reset_configuration()
         self.clear_tap_configuration()
+        self.clear_offboarding_configuration()
         if self._busy:
             self._set_busy(False)
         self.plan_changed.emit(None)
@@ -434,6 +570,9 @@ class ActionFlowController(QObject):
                 auth_ops=bound.auth_ops,
                 password_reset_by_target=bound.password_reset_by_target,
                 tap_options=bound.tap_options,
+                offboarding_options=bound.offboarding_options,
+                offboarding_inventory=bound.offboarding_inventory,
+                graph_client=bound.graph_client,
             )
             return self._finalize_execution(finished, execution, credentials)
         finally:
@@ -506,6 +645,26 @@ class ActionFlowController(QObject):
         self.plan_changed.emit(value.plan)
         self.preflight_changed.emit(value.preflight)
 
+    @pyqtSlot(object, object)
+    def _offboarding_discovery_done(self, worker: _ActionWorker, value: object) -> None:
+        self._workers.discard(worker)
+        if worker.token != self._offboarding_discovery_token:
+            return
+        if worker.generation != self._graph.generation:
+            return
+        assert isinstance(value, _OffboardingDiscoveryResult)
+        self._plan = value.plan
+        self._offboarding_inventory = value.inventory
+        self.plan_changed.emit(value.plan)
+        self.offboarding_discovery_completed.emit(value.inventory)
+
+    @pyqtSlot(object, str)
+    def _offboarding_discovery_error(self, worker: _ActionWorker, message: str) -> None:
+        self._workers.discard(worker)
+        if worker.token != self._offboarding_discovery_token:
+            return
+        self.preparation_failed.emit(message)
+
     @pyqtSlot(object, str)
     def _preparation_error(self, worker: _ActionWorker, message: str) -> None:
         self._workers.discard(worker)
@@ -525,6 +684,7 @@ class ActionFlowController(QObject):
             tap_copy = self._tap_options.copy_to_clipboard
         self.clear_password_reset_configuration()
         self.clear_tap_configuration()
+        self.clear_offboarding_configuration()
         outcome = value
         if isinstance(value, ActionExecutionOutcome) and tap_copy:
             outcome = ActionExecutionOutcome(

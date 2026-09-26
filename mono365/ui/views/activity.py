@@ -16,11 +16,21 @@ class ActivityView(QWidget):
             "Activity",
             "Structured operation results and audit records will appear here.",
         )
-        self._table = QTableWidget(0, 7)
+        self._table = QTableWidget(0, 8)
         self._table.setHorizontalHeaderLabels(
-            ("When", "Action", "Target", "Outcome", "Verification", "Tenant", "Operation")
+            (
+                "When",
+                "Action",
+                "Target",
+                "Change / Step",
+                "Outcome",
+                "Verification",
+                "Tenant",
+                "Operation",
+            )
         )
         self._table.horizontalHeader().setStretchLastSection(True)
+        self._table.verticalHeader().setVisible(False)
         panel = QVBoxLayout()
         panel.setContentsMargins(32, 30, 32, 30)
         heading = QLabel("Activity")
@@ -56,6 +66,7 @@ class ActivityView(QWidget):
                 record.completed_at,
                 record.action_label,
                 target,
+                record.requested_change or "—",
                 record.outcome,
                 record.verification,
                 record.tenant_id,

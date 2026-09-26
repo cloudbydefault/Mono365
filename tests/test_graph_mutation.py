@@ -123,6 +123,42 @@ def test_network_error_maps_to_uncertain_outcome() -> None:
     assert result.outcome is TargetOutcome.UNCERTAIN
 
 
+def test_delete_reference_accepts_member_ref_path() -> None:
+    auth = FakeAuth()
+
+    class DelHttp:
+        def delete(self, url, **kwargs):
+            return FakeResponse(204, content=b"")
+
+    client = GraphMutationClient(auth, http=DelHttp())
+    gid = "gggggggg-gggg-4ggg-8ggg-gggggggggggg"
+    uid = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+    result = client.delete_reference(
+        f"/groups/{gid}/members/{uid}/$ref",
+        capability=GraphCapability.GROUP_MEMBERS_READWRITE,
+    )
+    assert result.success
+    assert auth.calls == [frozenset({GraphCapability.GROUP_MEMBERS_READWRITE})]
+
+
+def test_delete_reference_rejects_missing_ref_suffix() -> None:
+    client = GraphMutationClient(FakeAuth())
+    with pytest.raises(ValueError, match="reference"):
+        client.delete_reference(
+            "/groups/g1/members/u1",
+            capability=GraphCapability.GROUP_MEMBERS_READWRITE,
+        )
+
+
+def test_delete_reference_rejects_wrong_capability() -> None:
+    client = GraphMutationClient(FakeAuth())
+    with pytest.raises(ValueError, match="GroupMember"):
+        client.delete_reference(
+            "/groups/g1/members/u1/$ref",
+            capability=GraphCapability.USERS_READ,
+        )
+
+
 def test_network_error_does_not_retry_mutation() -> None:
     auth = FakeAuth()
 

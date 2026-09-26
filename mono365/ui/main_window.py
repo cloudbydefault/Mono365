@@ -42,6 +42,7 @@ from mono365.actions.audit import ActionAuditStore
 from mono365.actions.definitions import (
     ACTION_CREATE_TAP,
     ACTION_DISABLE_USERS,
+    ACTION_OFFBOARD_USERS,
     ACTION_RESET_PASSWORD,
     ACTION_REVOKE_SESSIONS,
 )
@@ -162,6 +163,9 @@ class MainWindow(QMainWindow):
         self._home_view.create_tap_requested.connect(
             lambda: self._start_action(ACTION_CREATE_TAP)
         )
+        self._home_view.offboard_users_requested.connect(
+            lambda: self._start_action(ACTION_OFFBOARD_USERS)
+        )
         self._home_view.open_identity_requested.connect(
             lambda: self.navigate_to("identities")
         )
@@ -178,6 +182,9 @@ class MainWindow(QMainWindow):
         self._action_center_view.set_execute_handler(self._confirm_and_execute)
         self._action_flow.plan_changed.connect(self._action_plan_changed)
         self._action_flow.preflight_changed.connect(self._action_preflight_changed)
+        self._action_flow.offboarding_discovery_completed.connect(
+            self._offboarding_discovery_ready
+        )
         self._action_flow.preparation_started.connect(self._action_preparation_started)
         self._action_flow.preparation_failed.connect(self._action_preparation_failed)
         self._action_flow.busy_changed.connect(self._action_busy_changed)
@@ -276,6 +283,14 @@ class MainWindow(QMainWindow):
                 label="Temporary Access Pass",
                 handler=lambda: self._start_action(ACTION_CREATE_TAP),
                 keywords=("identity", "tap", "temporary access pass"),
+            )
+        )
+        self._commands.register(
+            Command(
+                command_id="action.offboard_users",
+                label="Offboard users",
+                handler=lambda: self._start_action(ACTION_OFFBOARD_USERS),
+                keywords=("identity", "offboard", "disable", "revoke"),
             )
         )
         self._targets.subscribe(self._targets_changed)
@@ -482,6 +497,7 @@ class MainWindow(QMainWindow):
             self._action_flow.clear_ephemeral_credentials()
             self._action_flow.clear_password_reset_configuration()
             self._action_flow.clear_tap_configuration()
+            self._action_flow.clear_offboarding_configuration()
             self._graph_controller.configure(graph_configuration_from(deployment))
         self._update_graph_connection(self._graph_controller.service.connection)
 
@@ -489,6 +505,7 @@ class MainWindow(QMainWindow):
         self._action_flow.clear_ephemeral_credentials()
         self._action_flow.clear_password_reset_configuration()
         self._action_flow.clear_tap_configuration()
+        self._action_flow.clear_offboarding_configuration()
         self._graph_controller.sign_out()
 
     def _update_graph_connection(self, connection: GraphConnection) -> None:
@@ -629,6 +646,7 @@ class MainWindow(QMainWindow):
         self._refresh_action_center()
         self._maybe_prompt_password_reset_options(preflight)
         self._maybe_prompt_tap_options(preflight)
+        self._maybe_prompt_offboarding_options(preflight)
 
     def _action_preparation_started(self) -> None:
         self._action_center_view.set_busy(
@@ -637,6 +655,8 @@ class MainWindow(QMainWindow):
         )
 
     def _action_preparation_failed(self, message: str) -> None:
+        self._action_center_view.set_busy(False)
+        self._refresh_action_center()
         inform_action_blocked(self, message)
 
     def _action_busy_changed(self, busy: bool) -> None:
@@ -651,12 +671,17 @@ class MainWindow(QMainWindow):
         password_summary = None
         tap_ready = True
         tap_summary = None
+        offboarding_ready = True
+        offboarding_summary = None
         if plan is not None and plan.action_id == ACTION_RESET_PASSWORD:
             password_ready = self._action_flow.password_reset_configured
             password_summary = self._action_flow.password_reset_preview_summary
         if plan is not None and plan.action_id == ACTION_CREATE_TAP:
             tap_ready = self._action_flow.tap_configured
             tap_summary = self._action_flow.tap_preview_summary
+        if plan is not None and plan.action_id == ACTION_OFFBOARD_USERS:
+            offboarding_ready = self._action_flow.offboarding_configured
+            offboarding_summary = self._action_flow.offboarding_preview_summary
         self._action_center_view.show_plan(
             self._action_flow.plan,
             self._action_flow.preflight,
@@ -666,6 +691,8 @@ class MainWindow(QMainWindow):
             password_reset_ready=password_ready,
             tap_summary=tap_summary,
             tap_ready=tap_ready,
+            offboarding_summary=offboarding_summary,
+            offboarding_ready=offboarding_ready,
         )
 
     def _maybe_prompt_password_reset_options(self, preflight) -> None:
@@ -687,6 +714,35 @@ class MainWindow(QMainWindow):
             dialog.options,
             manual_password=dialog.take_manual_password(),
         )
+        dialog.deleteLater()
+        self._refresh_action_center()
+
+    def _offboarding_discovery_ready(self, _inventory) -> None:
+        self._maybe_prompt_offboarding_options(self._action_flow.preflight)
+
+    def _maybe_prompt_offboarding_options(self, preflight) -> None:
+        plan = self._action_flow.plan
+        if plan is None or plan.action_id != ACTION_OFFBOARD_USERS:
+            return
+        if preflight is None or not preflight.ready_for_preview:
+            return
+        if self._action_flow.offboarding_configured:
+            return
+        session = self._graph_controller.service.session
+        if session is None:
+            return
+        inventory = self._action_flow.offboarding_inventory
+        if inventory is None:
+            self._action_flow.start_offboarding_discovery()
+            return
+        from mono365.ui.offboarding_options_dialog import OffboardingOptionsDialog
+
+        dialog = OffboardingOptionsDialog(plan.targets, inventory, session, self)
+        if dialog.exec() != dialog.DialogCode.Accepted or dialog.options is None:
+            self._action_flow.clear_plan()
+            self._action_center_view.show_plan(None, None)
+            return
+        self._action_flow.configure_offboarding(dialog.options, inventory)
         dialog.deleteLater()
         self._refresh_action_center()
 
@@ -725,13 +781,36 @@ class MainWindow(QMainWindow):
                 "Configure Temporary Access Pass options before executing.",
             )
             return
+        if (
+            plan.action_id == ACTION_OFFBOARD_USERS
+            and not self._action_flow.offboarding_configured
+        ):
+            inform_action_blocked(self, "Configure offboarding options before executing.")
+            return
         if plan.status is not ActionStatus.PREVIEW_READY:
             self._action_flow.refresh_preflight()
             plan = self._action_flow.plan
         if plan is None or plan.status is not ActionStatus.PREVIEW_READY:
             inform_action_blocked(self, "Resolve blocked targets before executing.")
             return
-        dialog = ActionConfirmDialog(plan, self)
+        offboarding_confirmation = None
+        if plan.action_id == ACTION_OFFBOARD_USERS:
+            from mono365.actions.offboarding_preview import (
+                format_offboarding_confirmation_summary,
+            )
+
+            options = self._action_flow.offboarding_options
+            inventory = self._action_flow.offboarding_inventory
+            if options is not None and inventory is not None:
+                offboarding_confirmation = format_offboarding_confirmation_summary(
+                    options,
+                    inventory,
+                )
+        dialog = ActionConfirmDialog(
+            plan,
+            self,
+            offboarding_confirmation=offboarding_confirmation,
+        )
         if dialog.exec() != dialog.DialogCode.Accepted:
             return
         self._action_flow.confirm_plan()

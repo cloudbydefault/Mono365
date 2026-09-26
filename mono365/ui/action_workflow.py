@@ -17,6 +17,7 @@ from PyQt6.QtWidgets import (
 from mono365.actions.definitions import (
     ACTION_CREATE_TAP,
     ACTION_DISABLE_USERS,
+    ACTION_OFFBOARD_USERS,
     ACTION_RESET_PASSWORD,
     ACTION_REVOKE_SESSIONS,
 )
@@ -92,18 +93,29 @@ class ActionTargetChooserDialog(QDialog):
 
 
 class ActionConfirmDialog(QDialog):
-    def __init__(self, plan: ActionPlan, parent=None) -> None:
+    def __init__(
+        self,
+        plan: ActionPlan,
+        parent=None,
+        *,
+        offboarding_confirmation: str | None = None,
+    ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Confirm action")
         layout = QVBoxLayout(self)
         layout.addWidget(QLabel(f"Action: {plan.action_label}"))
         layout.addWidget(QLabel(f"Targets: {plan.eligible_target_count}"))
         layout.addWidget(QLabel(f"Tenant: {plan.tenant_id}"))
-        layout.addWidget(
-            QLabel(
-                "This will change live Microsoft 365 state for the selected users."
+        if offboarding_confirmation:
+            scope = QLabel(offboarding_confirmation)
+            scope.setWordWrap(True)
+            layout.addWidget(scope)
+        else:
+            layout.addWidget(
+                QLabel(
+                    "This will change live Microsoft 365 state for the selected users."
+                )
             )
-        )
         warnings = _plan_warnings(plan)
         if warnings:
             warning_box = QLabel("\n".join(warnings))
@@ -114,6 +126,7 @@ class ActionConfirmDialog(QDialog):
             ACTION_DISABLE_USERS: "DISABLE",
             ACTION_RESET_PASSWORD: "RESET",
             ACTION_CREATE_TAP: "TAP",
+            ACTION_OFFBOARD_USERS: "OFFBOARD",
         }
         confirm_token = typed_actions.get(plan.action_id)
         if confirm_token is not None:
