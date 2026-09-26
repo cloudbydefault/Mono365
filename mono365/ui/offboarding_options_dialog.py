@@ -89,6 +89,20 @@ class OffboardingOptionsDialog(QDialog):
 
         removable, protected = _group_counts(inventory)
         direct, inherited = _license_counts(inventory)
+        self._removable_groups = removable
+        self._direct_licenses = direct
+        self._has_manager = _inventory_has_manager(inventory)
+
+        self._standard_master = QCheckBox("Select all available standard cleanup")
+        self._standard_master.setTristate(True)
+        self._standard_master.setCheckState(Qt.CheckState.Unchecked)
+        layout.addWidget(self._standard_master)
+        layout.addWidget(
+            _muted(
+                "Selects all currently available non-privileged cleanup actions with "
+                "items to remove."
+            )
+        )
 
         access = QGroupBox("Access cleanup")
         access_layout = QVBoxLayout(access)
@@ -154,6 +168,16 @@ class OffboardingOptionsDialog(QDialog):
 
         privileged = QGroupBox("Privileged access")
         privileged_layout = QVBoxLayout(privileged)
+        self._privileged_master = QCheckBox("Select all available privileged cleanup")
+        self._privileged_master.setTristate(True)
+        self._privileged_master.setCheckState(Qt.CheckState.Unchecked)
+        privileged_layout.addWidget(self._privileged_master)
+        privileged_layout.addWidget(
+            _muted(
+                "Selects available direct Entra role and PIM eligibility cleanup. "
+                "These operations can remove administrative access immediately."
+            )
+        )
         self._direct_roles = QCheckBox("Remove direct active directory roles")
         self._direct_roles.setText(
             f"Remove direct active directory roles\n{direct_role_count} direct roles"
@@ -178,7 +202,15 @@ class OffboardingOptionsDialog(QDialog):
         privileged_layout.addWidget(self._eligible_roles_reason)
         layout.addWidget(privileged)
 
+        self._package_count = package_count
+        self._direct_role_count = direct_role_count
+        self._eligible_role_count = eligible_count
+        self._app_direct_count = app_direct
+        self._syncing_masters = False
         self._apply_capability_gates()
+        self._connect_master_checkboxes()
+        self._update_standard_master_state()
+        self._update_privileged_master_state()
 
         details = QGroupBox("Discovery details")
         tabs = QTabWidget()
@@ -213,6 +245,12 @@ class OffboardingOptionsDialog(QDialog):
             self._groups.setToolTip(groups_reason)
             self._groups_reason.setText(groups_reason)
             self._groups_reason.show()
+        elif self._removable_groups == 0:
+            reason = "No removable direct group memberships."
+            self._groups.setEnabled(False)
+            self._groups.setToolTip(reason)
+            self._groups_reason.setText(reason)
+            self._groups_reason.show()
         licenses_ok, licenses_reason = _license_cleanup_gate(
             self._inventory, self._granted
         )
@@ -221,24 +259,35 @@ class OffboardingOptionsDialog(QDialog):
             self._licenses.setToolTip(licenses_reason)
             self._licenses_reason.setText(licenses_reason)
             self._licenses_reason.show()
+        elif self._direct_licenses == 0:
+            reason = "No directly assigned licenses to remove."
+            self._licenses.setEnabled(False)
+            self._licenses.setToolTip(reason)
+            self._licenses_reason.setText(reason)
+            self._licenses_reason.show()
         manager_ok, manager_reason = _manager_cleanup_gate(self._inventory, self._granted)
         if not manager_ok:
             self._manager.setEnabled(False)
             self._manager.setToolTip(manager_reason)
             self._manager_reason.setText(manager_reason)
             self._manager_reason.show()
+        elif not self._has_manager:
+            reason = "No manager relationship to remove."
+            self._manager.setEnabled(False)
+            self._manager.setToolTip(reason)
+            self._manager_reason.setText(reason)
+            self._manager_reason.show()
         apps_ok, apps_reason = _enterprise_apps_cleanup_gate(self._inventory, self._granted)
-        app_direct = sum(u.direct_enterprise_app_count for u in self._inventory.users)
-        if app_direct == 0:
-            self._enterprise_apps.setEnabled(False)
-            reason = "No direct Enterprise App assignments to remove."
-            self._enterprise_apps.setToolTip(reason)
-            self._enterprise_apps_reason.setText(reason)
-            self._enterprise_apps_reason.show()
-        elif not apps_ok:
+        if not apps_ok:
             self._enterprise_apps.setEnabled(False)
             self._enterprise_apps.setToolTip(apps_reason)
             self._enterprise_apps_reason.setText(apps_reason)
+            self._enterprise_apps_reason.show()
+        elif self._app_direct_count == 0:
+            reason = "No direct Enterprise App assignments to remove."
+            self._enterprise_apps.setEnabled(False)
+            self._enterprise_apps.setToolTip(reason)
+            self._enterprise_apps_reason.setText(reason)
             self._enterprise_apps_reason.show()
         packages_ok, packages_reason = _access_packages_cleanup_gate(
             self._inventory, self._granted
@@ -248,11 +297,23 @@ class OffboardingOptionsDialog(QDialog):
             self._access_packages.setToolTip(packages_reason)
             self._access_packages_reason.setText(packages_reason)
             self._access_packages_reason.show()
+        elif self._package_count == 0:
+            reason = "No delivered Access Package assignments to remove."
+            self._access_packages.setEnabled(False)
+            self._access_packages.setToolTip(reason)
+            self._access_packages_reason.setText(reason)
+            self._access_packages_reason.show()
         direct_ok, direct_reason = _direct_roles_cleanup_gate(self._inventory, self._granted)
         if not direct_ok:
             self._direct_roles.setEnabled(False)
             self._direct_roles.setToolTip(direct_reason)
             self._direct_roles_reason.setText(direct_reason)
+            self._direct_roles_reason.show()
+        elif self._direct_role_count == 0:
+            reason = "No direct active directory roles to remove."
+            self._direct_roles.setEnabled(False)
+            self._direct_roles.setToolTip(reason)
+            self._direct_roles_reason.setText(reason)
             self._direct_roles_reason.show()
         eligible_ok, eligible_reason = _eligible_roles_cleanup_gate(
             self._inventory, self._granted
@@ -262,6 +323,118 @@ class OffboardingOptionsDialog(QDialog):
             self._eligible_roles.setToolTip(eligible_reason)
             self._eligible_roles_reason.setText(eligible_reason)
             self._eligible_roles_reason.show()
+        elif self._eligible_role_count == 0:
+            reason = "No eligible PIM directory roles to remove."
+            self._eligible_roles.setEnabled(False)
+            self._eligible_roles.setToolTip(reason)
+            self._eligible_roles_reason.setText(reason)
+            self._eligible_roles_reason.show()
+
+    def _standard_cleanup_checkboxes(self) -> tuple[QCheckBox, ...]:
+        return (
+            self._groups,
+            self._licenses,
+            self._manager,
+            self._enterprise_apps,
+            self._access_packages,
+        )
+
+    def _privileged_cleanup_checkboxes(self) -> tuple[QCheckBox, ...]:
+        return (self._direct_roles, self._eligible_roles)
+
+    def _actionable_checkboxes(
+        self, checkboxes: tuple[QCheckBox, ...]
+    ) -> tuple[QCheckBox, ...]:
+        return tuple(box for box in checkboxes if box.isEnabled())
+
+    def _set_checkbox_checked(self, checkbox: QCheckBox, checked: bool) -> None:
+        checkbox.blockSignals(True)
+        checkbox.setChecked(checked)
+        checkbox.blockSignals(False)
+
+    def _connect_master_checkboxes(self) -> None:
+        self._standard_master.stateChanged.connect(self._on_standard_master_changed)
+        self._privileged_master.stateChanged.connect(self._on_privileged_master_changed)
+        for box in self._standard_cleanup_checkboxes():
+            box.stateChanged.connect(self._on_standard_child_changed)
+        for box in self._privileged_cleanup_checkboxes():
+            box.stateChanged.connect(self._on_privileged_child_changed)
+
+    def _on_standard_master_changed(self, state: int) -> None:
+        if self._syncing_masters:
+            return
+        self._syncing_masters = True
+        try:
+            check_state = Qt.CheckState(state)
+            if check_state == Qt.CheckState.Checked:
+                for box in self._actionable_checkboxes(self._standard_cleanup_checkboxes()):
+                    self._set_checkbox_checked(box, True)
+            elif check_state == Qt.CheckState.Unchecked:
+                for box in self._standard_cleanup_checkboxes():
+                    self._set_checkbox_checked(box, False)
+            self._update_standard_master_state()
+        finally:
+            self._syncing_masters = False
+
+    def _on_privileged_master_changed(self, state: int) -> None:
+        if self._syncing_masters:
+            return
+        self._syncing_masters = True
+        try:
+            check_state = Qt.CheckState(state)
+            if check_state == Qt.CheckState.Checked:
+                for box in self._actionable_checkboxes(self._privileged_cleanup_checkboxes()):
+                    self._set_checkbox_checked(box, True)
+            elif check_state == Qt.CheckState.Unchecked:
+                for box in self._privileged_cleanup_checkboxes():
+                    self._set_checkbox_checked(box, False)
+            self._update_privileged_master_state()
+        finally:
+            self._syncing_masters = False
+
+    def _on_standard_child_changed(self, _state: int) -> None:
+        if self._syncing_masters:
+            return
+        self._update_standard_master_state()
+
+    def _on_privileged_child_changed(self, _state: int) -> None:
+        if self._syncing_masters:
+            return
+        self._update_privileged_master_state()
+
+    def _update_standard_master_state(self) -> None:
+        actionable = self._actionable_checkboxes(self._standard_cleanup_checkboxes())
+        self._standard_master.blockSignals(True)
+        if not actionable:
+            self._standard_master.setEnabled(False)
+            self._standard_master.setCheckState(Qt.CheckState.Unchecked)
+        else:
+            self._standard_master.setEnabled(True)
+            checked = sum(1 for box in actionable if box.isChecked())
+            if checked == 0:
+                self._standard_master.setCheckState(Qt.CheckState.Unchecked)
+            elif checked == len(actionable):
+                self._standard_master.setCheckState(Qt.CheckState.Checked)
+            else:
+                self._standard_master.setCheckState(Qt.CheckState.PartiallyChecked)
+        self._standard_master.blockSignals(False)
+
+    def _update_privileged_master_state(self) -> None:
+        actionable = self._actionable_checkboxes(self._privileged_cleanup_checkboxes())
+        self._privileged_master.blockSignals(True)
+        if not actionable:
+            self._privileged_master.setEnabled(False)
+            self._privileged_master.setCheckState(Qt.CheckState.Unchecked)
+        else:
+            self._privileged_master.setEnabled(True)
+            checked = sum(1 for box in actionable if box.isChecked())
+            if checked == 0:
+                self._privileged_master.setCheckState(Qt.CheckState.Unchecked)
+            elif checked == len(actionable):
+                self._privileged_master.setCheckState(Qt.CheckState.Checked)
+            else:
+                self._privileged_master.setCheckState(Qt.CheckState.PartiallyChecked)
+        self._privileged_master.blockSignals(False)
 
     def _accept(self) -> None:
         self._accepted_options = OffboardingOptions(
@@ -370,6 +543,12 @@ def _manager_label(inventory: OffboardingInventory) -> str:
         if user.manager is not None and user.manager.has_manager:
             return user.manager.display_name or user.manager.user_principal_name or "—"
     return "No manager"
+
+
+def _inventory_has_manager(inventory: OffboardingInventory) -> bool:
+    return any(
+        user.manager is not None and user.manager.has_manager for user in inventory.users
+    )
 
 
 def _muted(text: str) -> QLabel:

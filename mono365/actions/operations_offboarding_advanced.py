@@ -53,6 +53,8 @@ _PIM_PERMISSION = (
     "or signed-in administrator role may not permit this PIM operation."
 )
 _MANAGER_UNVERIFIED = "Current manager relationship could not be verified."
+_APP_VERIFY_TIMEOUT_S = 25.0
+_APP_VERIFY_INTERVAL_S = 2.0
 _MANAGER_CHANGED_AFTER_PREVIEW = (
     "The user's manager changed after preview. No manager change was made."
 )
@@ -131,6 +133,8 @@ def execute_remove_enterprise_app(
     client: GraphClient,
     *,
     assignment: EnterpriseAppAssignmentInventory,
+    sleep: Callable[[float], None] | None = None,
+    clock: Callable[[], float] | None = None,
 ) -> ActionTargetResult:
     assert target.object_id is not None
     label = f"Remove Enterprise App: {assignment.display_name}"
@@ -171,12 +175,20 @@ def execute_remove_enterprise_app(
             error.details.request_id,
             label,
             error.details.message,
+            sleep=sleep or time.sleep,
+            clock=clock or time.monotonic,
         )
     except GraphRequestError as error:
         return _failed(target, error.details.message, error.details.request_id, label)
     if result.success or result.status == 204:
         return _verify_app_removed(
-            target, client, assignment.assignment_id, result.request_id, label
+            target,
+            client,
+            assignment.assignment_id,
+            result.request_id,
+            label,
+            sleep=sleep or time.sleep,
+            clock=clock or time.monotonic,
         )
     return _failed(target, "Enterprise app removal failed.", result.request_id, label)
 
@@ -495,8 +507,30 @@ def _verify_app_removed(
     assignment_id: str,
     request_id: str | None,
     label: str,
+    *,
+    sleep: Callable[[float], None],
+    clock: Callable[[], float],
 ) -> ActionTargetResult:
-    state = _app_assignment_present(client, target.object_id or "", assignment_id)
+    user_id = target.object_id or ""
+
+    def _gone() -> bool:
+        return _app_assignment_present(client, user_id, assignment_id) is False
+
+    if poll_until(
+        _gone,
+        timeout_s=_APP_VERIFY_TIMEOUT_S,
+        interval_s=_APP_VERIFY_INTERVAL_S,
+        sleep=sleep,
+        clock=clock,
+    ):
+        return ActionTargetResult(
+            target=target,
+            outcome=TargetOutcome.SUCCEEDED,
+            verification=VerificationState.VERIFIED_SUCCESS,
+            request_id=request_id,
+            requested_change=label,
+        )
+    state = _app_assignment_present(client, user_id, assignment_id)
     if state is False:
         return ActionTargetResult(
             target=target,
@@ -524,8 +558,30 @@ def _verify_app_after_ambiguity(
     request_id: str | None,
     label: str,
     message: str,
+    *,
+    sleep: Callable[[float], None],
+    clock: Callable[[], float],
 ) -> ActionTargetResult:
-    state = _app_assignment_present(client, target.object_id or "", assignment_id)
+    user_id = target.object_id or ""
+
+    def _gone() -> bool:
+        return _app_assignment_present(client, user_id, assignment_id) is False
+
+    if poll_until(
+        _gone,
+        timeout_s=_APP_VERIFY_TIMEOUT_S,
+        interval_s=_APP_VERIFY_INTERVAL_S,
+        sleep=sleep,
+        clock=clock,
+    ):
+        return ActionTargetResult(
+            target=target,
+            outcome=TargetOutcome.SUCCEEDED,
+            verification=VerificationState.VERIFIED_SUCCESS,
+            request_id=request_id,
+            requested_change=label,
+        )
+    state = _app_assignment_present(client, user_id, assignment_id)
     if state is False:
         return ActionTargetResult(
             target=target,

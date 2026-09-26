@@ -95,7 +95,11 @@ def test_enterprise_app_direct_delete_path_and_capability() -> None:
     client = MagicMock()
     with patch(
         "mono365.actions.operations_offboarding_advanced.discover_enterprise_apps",
-        side_effect=[((_direct_app(),), True), ((), True)],
+        side_effect=[
+            ((_direct_app(),), True),
+            ((_direct_app(),), True),
+            ((), True),
+        ],
     ):
         result = execute_remove_enterprise_app(
             _target(),
@@ -117,7 +121,11 @@ def test_enterprise_app_network_ambiguity_absent_verified() -> None:
     )
     with patch(
         "mono365.actions.operations_offboarding_advanced.discover_enterprise_apps",
-        side_effect=[((_direct_app(),), True), ((), True)],
+        side_effect=[
+            ((_direct_app(),), True),
+            ((_direct_app(),), True),
+            ((), True),
+        ],
     ):
         result = execute_remove_enterprise_app(
             _target(),
@@ -136,14 +144,20 @@ def test_enterprise_app_network_ambiguity_still_present_uncertain() -> None:
     )
     with patch(
         "mono365.actions.operations_offboarding_advanced.discover_enterprise_apps",
-        side_effect=[((_direct_app(),), True), ((_direct_app(),), True)],
+        side_effect=lambda *_a, **_k: ((_direct_app(),), True),
     ):
-        result = execute_remove_enterprise_app(
-            _target(),
-            mutation,
-            MagicMock(),
-            assignment=_direct_app(),
-        )
+        with patch(
+            "mono365.actions.operations_offboarding_advanced.poll_until",
+            return_value=False,
+        ):
+            result = execute_remove_enterprise_app(
+                _target(),
+                mutation,
+                MagicMock(),
+                assignment=_direct_app(),
+                sleep=lambda _s: None,
+                clock=lambda: 0.0,
+            )
     assert result.outcome is TargetOutcome.UNCERTAIN
 
 
