@@ -160,6 +160,13 @@ class ActionCenterView(QWidget):
             self._results.setRowCount(0)
 
         executing = busy or plan.status is ActionStatus.EXECUTING
+        if executing:
+            if plan.status is ActionStatus.EXECUTING:
+                self._status.setText("Executing action…")
+            elif busy and not self._status.text():
+                self._status.setText("Preparing preview… resolving live targets.")
+        else:
+            self._status.clear()
         finished = plan.status in {
             ActionStatus.SUCCEEDED,
             ActionStatus.PARTIAL,

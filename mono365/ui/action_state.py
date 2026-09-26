@@ -221,14 +221,21 @@ class ActionFlowController(QObject):
         return self._offboarding_options is not None
 
     @property
+    def offboarding_options(self) -> OffboardingOptions | None:
+        return self._offboarding_options
+
+    @property
     def offboarding_inventory(self) -> OffboardingInventory | None:
         return self._offboarding_inventory
 
     @property
     def offboarding_preview_summary(self) -> str | None:
-        if self._offboarding_options is None:
+        if self._offboarding_options is None or self._offboarding_inventory is None:
             return None
-        return format_offboarding_preview_summary(self._offboarding_options)
+        return format_offboarding_preview_summary(
+            self._offboarding_options,
+            self._offboarding_inventory,
+        )
 
     def configure_offboarding(
         self,

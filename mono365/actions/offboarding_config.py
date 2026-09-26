@@ -81,21 +81,10 @@ def validate_offboarding_execution(
         raise ValueError("Offboarding targets were not refreshed from live Graph.")
 
 
-def format_offboarding_preview_summary(options: OffboardingOptions) -> str:
-    lines = [
-        "Core:",
-        "✓ Disable account",
-        "✓ Revoke sessions",
-        "Access cleanup:",
-        (
-            "✓ Remove direct group memberships"
-            if options.remove_direct_groups
-            else "— Remove direct group memberships"
-        ),
-        (
-            "✓ Remove direct licenses"
-            if options.remove_direct_licenses
-            else "— Remove direct licenses"
-        ),
-    ]
-    return "\n".join(lines)
+def format_offboarding_preview_summary(
+    options: OffboardingOptions,
+    inventory: OffboardingInventory,
+) -> str:
+    from mono365.actions.offboarding_preview import format_offboarding_preview_summary as _format
+
+    return _format(options, inventory)

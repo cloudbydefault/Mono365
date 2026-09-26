@@ -655,6 +655,8 @@ class MainWindow(QMainWindow):
         )
 
     def _action_preparation_failed(self, message: str) -> None:
+        self._action_center_view.set_busy(False)
+        self._refresh_action_center()
         inform_action_blocked(self, message)
 
     def _action_busy_changed(self, busy: bool) -> None:
@@ -791,7 +793,24 @@ class MainWindow(QMainWindow):
         if plan is None or plan.status is not ActionStatus.PREVIEW_READY:
             inform_action_blocked(self, "Resolve blocked targets before executing.")
             return
-        dialog = ActionConfirmDialog(plan, self)
+        offboarding_confirmation = None
+        if plan.action_id == ACTION_OFFBOARD_USERS:
+            from mono365.actions.offboarding_preview import (
+                format_offboarding_confirmation_summary,
+            )
+
+            options = self._action_flow.offboarding_options
+            inventory = self._action_flow.offboarding_inventory
+            if options is not None and inventory is not None:
+                offboarding_confirmation = format_offboarding_confirmation_summary(
+                    options,
+                    inventory,
+                )
+        dialog = ActionConfirmDialog(
+            plan,
+            self,
+            offboarding_confirmation=offboarding_confirmation,
+        )
         if dialog.exec() != dialog.DialogCode.Accepted:
             return
         self._action_flow.confirm_plan()
