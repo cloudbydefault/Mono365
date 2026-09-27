@@ -66,6 +66,12 @@ def fetch_distribution_group(
             else None
         ),
         is_dynamic=bool(result.get("is_dynamic")),
+        external_directory_object_id=(
+            str(result.get("external_directory_object_id"))
+            if result.get("external_directory_object_id")
+            else None
+        ),
+        is_dir_synced=bool(result.get("is_dir_synced")),
     )
 
 

@@ -29,6 +29,12 @@ def remove_distribution_group_member(
     if response.ok:
         return
     message = response.error_message or "Exchange membership removal failed."
+    if response.ambiguity:
+        raise ExchangeError(
+            message,
+            code=response.error_code or "mutation_failed",
+            ambiguity=True,
+        )
     lowered = message.casefold()
     if "accessdenied" in lowered or "not authorized" in lowered or "403" in lowered:
         raise ExchangePermissionError(_RBAC_MESSAGE, code="permission_denied")

@@ -201,15 +201,19 @@ def targeted_group_totals(
     granted: frozenset[GraphCapability] | None,
 ) -> tuple[int, int, int, int, int]:
     """standard_remove, exchange_remove, role_remove, role_preserved, other_preserved."""
-    standard, exchange_candidates, role_assignable, preserved = inventory_group_totals(
+    exchange_cleanup_available = bool(
+        inventory.group_execution_scope
+        and inventory.group_execution_scope.exchange_cleanup_available
+    )
+    standard, _exchange_display, role_assignable, preserved = inventory_group_totals(
         inventory,
-        exchange_cleanup_available=bool(
-            inventory.group_execution_scope
-            and inventory.group_execution_scope.exchange_cleanup_available
-        ),
+        exchange_cleanup_available=exchange_cleanup_available,
+    )
+    all_exchange_candidates = sum(
+        user.exchange_candidate_group_count for user in inventory.users
     )
     if not options.remove_direct_groups:
-        return 0, 0, 0, role_assignable, preserved + exchange_candidates
+        return 0, 0, 0, role_assignable, preserved + all_exchange_candidates
     scope = resolve_group_execution_scope(options, inventory, granted)
     role_remove = sum(
         1 for item in scope.removals if item.kind is GroupRemovalKind.ROLE_ASSIGNABLE
@@ -221,7 +225,7 @@ def targeted_group_totals(
         1 for item in scope.removals if item.kind is GroupRemovalKind.EXCHANGE
     )
     role_preserved = role_assignable - role_remove
-    exchange_preserved = exchange_candidates - exchange_remove
+    exchange_preserved = all_exchange_candidates - exchange_remove
     return (
         standard_remove,
         exchange_remove,
@@ -261,19 +265,19 @@ def format_group_checkbox_counts(
     parts: list[str] = []
     if standard:
         parts.append(f"{standard} standard")
-    if exchange or (
-        not exchange_cleanup_available
-        and sum(user.exchange_candidate_group_count for user in inventory.users)
-    ):
-        count = exchange
+    exchange_candidates = sum(
+        user.exchange_candidate_group_count for user in inventory.users
+    )
+    exchange_verified = sum(user.exchange_verified_group_count for user in inventory.users)
+    if exchange_candidates:
         if not exchange_cleanup_available:
-            count = sum(
-                user.exchange_candidate_group_count for user in inventory.users
-            )
-            if count:
-                parts.append(f"{count} Exchange unavailable")
-        elif count:
-            parts.append(f"{count} Exchange")
+            parts.append(f"{exchange_candidates} Exchange unavailable")
+        else:
+            if exchange_verified:
+                parts.append(f"{exchange_verified} Exchange")
+            unverified = exchange_candidates - exchange_verified
+            if unverified:
+                parts.append(f"{unverified} Exchange preserved")
     if role_assignable:
         if role_assignable_cleanup_available(granted):
             parts.append(f"{role_assignable} role-assignable")

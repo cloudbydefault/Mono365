@@ -14,6 +14,7 @@ class ExchangeSessionStatus(str, Enum):
     WRONG_TENANT = "wrong_tenant"
     MODULE_MISSING = "module_missing"
     POWERSHELL_MISSING = "powershell_missing"
+    MODULE_UNSUPPORTED = "module_unsupported"
     BROKEN = "broken"
 
 
@@ -22,6 +23,7 @@ class ExchangeConnectionInfo:
     tenant_id: str
     user_principal_name: str
     connection_id: str
+    state: str
     token_expiry_utc: str | None
     module_version: str | None
 
@@ -48,6 +50,8 @@ class ExchangeGroupSnapshot:
     primary_smtp_address: str | None
     recipient_type_details: str | None
     is_dynamic: bool
+    external_directory_object_id: str | None = None
+    is_dir_synced: bool = False
 
 
 @dataclass(frozen=True, slots=True)

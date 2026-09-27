@@ -600,6 +600,10 @@ class MainWindow(QMainWindow):
             lines.append("Exchange session: Wrong tenant")
         elif status is ExchangeSessionStatus.MODULE_MISSING:
             lines.append("Exchange session: Module unavailable")
+        elif status is ExchangeSessionStatus.MODULE_UNSUPPORTED:
+            version = env.module_version if env else "unknown"
+            lines.append(f"ExchangeOnlineManagement: {version} — unsupported")
+            lines.append("Version 3.0.0 or later is required.")
         elif status is ExchangeSessionStatus.POWERSHELL_MISSING:
             lines.append("Exchange session: PowerShell 7 unavailable")
         else:
@@ -617,7 +621,7 @@ class MainWindow(QMainWindow):
         self._settings_view.exchange_disconnect_button.setEnabled(connected)
 
     def closeEvent(self, event) -> None:  # noqa: N802
-        self._exchange_controller.shutdown()
+        self._exchange_controller.shutdown_bounded(wait_s=2.0)
         super().closeEvent(event)
 
     def _update_graph_connection(self, connection: GraphConnection) -> None:

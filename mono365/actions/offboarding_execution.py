@@ -172,6 +172,7 @@ def _run_exchange_group_cleanup(
             execute_remove_exchange_group_membership(
                 target,
                 exchange,
+                frozen_graph_group_id=removal.group_id,
                 group_display_name=removal.group_display_name,
                 exchange_identity=removal.exchange_identity,
                 primary_smtp=removal.primary_smtp_address,

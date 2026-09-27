@@ -12,8 +12,9 @@ from mono365.exchange.discovery import (
     member_list_contains_user,
 )
 from mono365.exchange.errors import ExchangeError, ExchangePermissionError
+from mono365.exchange.group_validation import validate_exchange_group_for_removal
 from mono365.exchange.mutation import remove_distribution_group_member
-from mono365.exchange.session import ExchangeSessionService, normalize_tenant_id
+from mono365.exchange.session import ExchangeSessionService
 from mono365.exchange.worker import ExchangeWorkerClient
 
 _UNCERTAIN_MESSAGE = (
@@ -26,6 +27,7 @@ def execute_remove_exchange_group_membership(
     target: ActionTarget,
     exchange: ExchangeSessionService,
     *,
+    frozen_graph_group_id: str,
     group_display_name: str,
     exchange_identity: str | None,
     primary_smtp: str | None,
@@ -49,12 +51,13 @@ def execute_remove_exchange_group_membership(
         group_snapshot = fetch_distribution_group(worker, identity)
     except ExchangeError as error:
         return _uncertain(target, label, error.message)
-    if group_snapshot.is_dynamic:
-        return _blocked(
-            target,
-            label,
-            "Dynamic Distribution Group membership cannot be changed directly.",
-        )
+    block_reason = validate_exchange_group_for_removal(
+        group_snapshot,
+        frozen_graph_group_id=frozen_graph_group_id,
+        frozen_exchange_kind=exchange_group_kind,
+    )
+    if block_reason:
+        return _blocked(target, label, block_reason)
     try:
         members = fetch_distribution_group_members(worker, group_snapshot.identity)
     except ExchangeError as error:
@@ -89,7 +92,7 @@ def execute_remove_exchange_group_membership(
         if error.ambiguity:
             return _verify_after_ambiguity(
                 target,
-                worker,
+                exchange,
                 group_snapshot.identity,
                 user_object_id,
                 user_upn,
@@ -105,7 +108,7 @@ def execute_remove_exchange_group_membership(
         )
     return _verify_removed(
         target,
-        worker,
+        exchange,
         group_snapshot.identity,
         user_object_id,
         user_upn,
@@ -115,12 +118,16 @@ def execute_remove_exchange_group_membership(
 
 def _verify_removed(
     target: ActionTarget,
-    worker: ExchangeWorkerClient,
+    exchange: ExchangeSessionService,
     group_identity: str,
     user_object_id: str,
     user_upn: str | None,
     label: str,
 ) -> ActionTargetResult:
+    if not exchange.verify_connection_active():
+        return _uncertain(target, label, _UNCERTAIN_MESSAGE)
+    worker = exchange.worker_client()
+
     def read_absent() -> bool | None:
         try:
             members = fetch_distribution_group_members(worker, group_identity)
@@ -161,13 +168,16 @@ def _verify_removed(
 
 def _verify_after_ambiguity(
     target: ActionTarget,
-    worker: ExchangeWorkerClient,
+    exchange: ExchangeSessionService,
     group_identity: str,
     user_object_id: str,
     user_upn: str | None,
     label: str,
     message: str,
 ) -> ActionTargetResult:
+    if not exchange.verify_connection_active():
+        return _uncertain(target, label, message)
+    worker = exchange.worker_client()
     try:
         members = fetch_distribution_group_members(worker, group_identity)
     except ExchangeError:

@@ -99,12 +99,22 @@ function Invoke-AllowedOperation {
             if ($group.RecipientTypeDetails -match "Dynamic") {
                 $dynamic = $true
             }
+            $externalId = $null
+            if ($group.ExternalDirectoryObjectId) {
+                $externalId = [string]$group.ExternalDirectoryObjectId
+            }
+            $dirSynced = $false
+            if ($group.IsDirSynced -eq $true) {
+                $dirSynced = $true
+            }
             return @{
                 identity = [string]$group.Identity
                 display_name = [string]$group.DisplayName
                 primary_smtp_address = [string]$group.PrimarySmtpAddress
                 recipient_type_details = [string]$group.RecipientTypeDetails
                 is_dynamic = $dynamic
+                external_directory_object_id = $externalId
+                is_dir_synced = $dirSynced
             }
         }
         "get_distribution_group_members" {
@@ -172,10 +182,6 @@ while ($true) {
     }
     catch {
         $message = $_.Exception.Message
-        $ambiguity = $false
-        if ($message -match "timeout|timed out|broken pipe|connection") {
-            $ambiguity = $true
-        }
-        Fail-Request -RequestId $requestId -Code "operation_failed" -Message $message -Ambiguity $ambiguity
+        Fail-Request -RequestId $requestId -Code "operation_failed" -Message $message -Ambiguity $false
     }
 }

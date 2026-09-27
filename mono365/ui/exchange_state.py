@@ -72,8 +72,14 @@ class ExchangeStateController(QObject):
     def bind_graph_generation(self, generation: int) -> None:
         if generation != self._graph_generation:
             self._graph_generation = generation
-            self._service.on_graph_session_changed(generation=generation)
+            self._service.invalidate_local_state()
             self.state_changed.emit(self._service.state)
+            if self._service.worker_client().is_running:
+                self._start(
+                    "disconnect",
+                    self._service.disconnect_best_effort,
+                    graph_generation=generation,
+                )
 
     def refresh_probe(self) -> None:
         self._service.refresh_environment_probe()
@@ -98,11 +104,15 @@ class ExchangeStateController(QObject):
         self._start("connect", operation, graph_generation=graph_generation)
 
     def disconnect_exchange(self) -> None:
-        self._service.disconnect()
+        self._service.invalidate_local_state()
         self.state_changed.emit(self._service.state)
+        self._start("disconnect", self._service.disconnect_best_effort, graph_generation=self._graph_generation)
 
     def shutdown(self) -> None:
-        self._service.disconnect()
+        self._service.shutdown_bounded(wait_s=2.0)
+
+    def shutdown_bounded(self, *, wait_s: float = 2.0) -> None:
+        self._service.shutdown_bounded(wait_s=wait_s)
 
     def _start(
         self,
