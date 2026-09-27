@@ -90,6 +90,7 @@ class AssistedUserResolutionDialog(QDialog):
     def set_search_busy(self, busy: bool) -> None:
         self._search_button.setEnabled(not busy)
         self._candidates.setEnabled(not busy)
+        self._token_list.setEnabled(not busy)
 
     def set_status(self, message: str) -> None:
         self._status.setText(message)
@@ -98,9 +99,15 @@ class AssistedUserResolutionDialog(QDialog):
         self,
         input_token: str,
         candidates: tuple[AssistedUserCandidate, ...],
+        *,
+        search_text: str | None = None,
     ) -> None:
         if input_token != self._selected_token:
             return
+        if search_text is not None:
+            current_query = self._search.text().strip()
+            if current_query != search_text.strip():
+                return
         self._candidates.clear()
         for candidate in candidates:
             label = _format_candidate(candidate)

@@ -192,6 +192,7 @@ class MainWindow(QMainWindow):
         self._action_center_view.set_resolve_handler(self._open_assisted_resolution)
         self._assisted_dialog = None
         self._pending_assisted_token = None
+        self._assisted_apply_pending = False
         self._assisted_search_generation = 0
         self._assisted_search_tenant_id = ""
         self._action_flow.assisted_search_completed.connect(
@@ -788,6 +789,7 @@ class MainWindow(QMainWindow):
         dialog = AssistedUserResolutionDialog(tokens, parent=self)
         self._assisted_dialog = dialog
         self._pending_assisted_token = None
+        self._assisted_apply_pending = False
         dialog.search_requested.connect(self._assisted_search_requested)
         dialog.apply_requested.connect(self._assisted_apply_requested)
         dialog.exec()
@@ -809,6 +811,7 @@ class MainWindow(QMainWindow):
         self._assisted_dialog.set_candidates(
             payload.input_token,
             payload.result.candidates,
+            search_text=payload.search_text,
         )
         if payload.result.candidates:
             self._assisted_dialog.set_status(
@@ -826,6 +829,7 @@ class MainWindow(QMainWindow):
 
     def _assisted_apply_requested(self, input_token: str, object_id: str) -> None:
         self._pending_assisted_token = input_token
+        self._assisted_apply_pending = True
         try:
             self._action_flow.apply_assisted_selection(
                 input_token,
@@ -834,17 +838,22 @@ class MainWindow(QMainWindow):
                 search_tenant_id=self._assisted_search_tenant_id,
             )
         except ValueError as error:
-            self._pending_assisted_token = None
+            self._clear_pending_assisted_apply()
             inform_action_blocked(self, str(error))
+
+    def _clear_pending_assisted_apply(self) -> None:
+        self._pending_assisted_token = None
+        self._assisted_apply_pending = False
 
     def _action_plan_changed(self, plan) -> None:
         if (
             self._assisted_dialog is not None
+            and self._assisted_apply_pending
             and self._pending_assisted_token
             and plan is not None
         ):
             self._assisted_dialog.mark_token_resolved(self._pending_assisted_token)
-            self._pending_assisted_token = None
+            self._clear_pending_assisted_apply()
         self._refresh_action_center()
 
     def _action_preflight_changed(self, preflight) -> None:
@@ -860,6 +869,9 @@ class MainWindow(QMainWindow):
         )
 
     def _action_preparation_failed(self, message: str) -> None:
+        if self._assisted_apply_pending and self._assisted_dialog is not None:
+            self._clear_pending_assisted_apply()
+            self._assisted_dialog.set_status(message)
         self._action_center_view.set_busy(False)
         self._refresh_action_center()
         inform_action_blocked(self, message)

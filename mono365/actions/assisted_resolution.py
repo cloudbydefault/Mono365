@@ -35,7 +35,10 @@ class AssistedUserCandidate:
 
 @dataclass(frozen=True, slots=True)
 class AssistedResolutionResult:
-    input_token: str
+    """Ranked suggestions for one assisted-resolution search."""
+
+    original_input_token: str
+    search_text: str
     candidates: tuple[AssistedUserCandidate, ...]
 
 
@@ -81,14 +84,15 @@ def derive_search_anchors(query: str) -> tuple[str, ...]:
 
 
 def rank_assisted_candidates(
-    input_token: str,
+    search_text: str,
     users: tuple[LiveUser, ...],
     *,
+    original_input_token: str,
     limit: int = MAX_SUGGESTIONS,
 ) -> AssistedResolutionResult:
     scored: list[AssistedUserCandidate] = []
     for user in users:
-        candidate = _score_user(input_token, user)
+        candidate = _score_user(search_text, user)
         if candidate is not None:
             scored.append(candidate)
     scored.sort(
@@ -100,7 +104,8 @@ def rank_assisted_candidates(
         )
     )
     return AssistedResolutionResult(
-        input_token=input_token,
+        original_input_token=original_input_token,
+        search_text=search_text,
         candidates=tuple(scored[:limit]),
     )
 

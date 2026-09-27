@@ -49,6 +49,7 @@ def test_adel_van_ranks_adele_first_strong() -> None:
     ranked = rank_assisted_candidates(
         "adel van",
         (_adele(), _adam(), _unrelated()),
+        original_input_token="adel van",
     )
     assert ranked.candidates
     assert ranked.candidates[0].display_name == "Adele Vance"
@@ -171,7 +172,11 @@ def test_ambiguous_candidates_both_ranked_no_auto_resolve() -> None:
         external_user_state=None,
         on_premises_sync_enabled=False,
     )
-    ranked = rank_assisted_candidates("maria garci", (twin_a, twin_b))
+    ranked = rank_assisted_candidates(
+        "maria garci",
+        (twin_a, twin_b),
+        original_input_token="maria garci",
+    )
     assert len(ranked.candidates) == 2
     assert all(c.strength is MatchStrength.STRONG for c in ranked.candidates)
 
@@ -260,6 +265,165 @@ def test_assisted_search_uses_read_only_graph_get(qapp) -> None:
     assert completed
     service.users.find_assisted_candidates.assert_called_once()
     service.mutation.post.assert_not_called()
+
+
+def _jonathan() -> LiveUser:
+    return LiveUser(
+        id="e2980000-0000-0000-0000-000000000010",
+        display_name="Jonathan Duthil",
+        user_principal_name="JonathanD@contoso.com",
+        mail="JonathanD@contoso.com",
+        account_enabled=True,
+        user_type="Member",
+        external_user_state=None,
+        on_premises_sync_enabled=False,
+    )
+
+
+def test_rank_uses_search_text_not_original_input_token() -> None:
+    ranked = rank_assisted_candidates(
+        "Jonathan",
+        (_jonathan(), _adele()),
+        original_input_token="adel van",
+    )
+    assert ranked.original_input_token == "adel van"
+    assert ranked.search_text == "Jonathan"
+    assert ranked.candidates[0].display_name == "Jonathan Duthil"
+
+
+class _HoldPool:
+    def __init__(self) -> None:
+        self.workers: list = []
+
+    def start(self, worker) -> None:
+        self.workers.append(worker)
+
+
+def _search_payload(
+    *,
+    input_token: str,
+    search_text: str,
+    search_token: int,
+    generation: int,
+    tenant_id: str,
+) -> object:
+    from mono365.actions.assisted_resolution import AssistedResolutionResult
+    from mono365.ui.action_state import AssistedSearchPayload
+
+    return AssistedSearchPayload(
+        input_token=input_token,
+        search_text=search_text,
+        result=AssistedResolutionResult(
+            original_input_token=input_token,
+            search_text=search_text,
+            candidates=(),
+        ),
+        graph_generation=generation,
+        tenant_id=tenant_id,
+        search_token=search_token,
+    )
+
+
+def test_stale_assisted_search_completion_ignored(qapp) -> None:
+    from unittest.mock import MagicMock
+
+    from tests.test_action_flow_controller import FakeGraphService
+
+    from mono365.ui.action_state import ActionFlowController
+
+    service = FakeGraphService()
+    pool = _HoldPool()
+    controller = ActionFlowController(service, MagicMock(), thread_pool=pool)
+    completed: list = []
+    controller.assisted_search_completed.connect(completed.append)
+    controller.start_assisted_search("token-a", "token-a")
+    worker_a = pool.workers[0]
+    controller.start_assisted_search("token-b", "token-b")
+    worker_b = pool.workers[1]
+    controller._assisted_search_done(
+        worker_b,
+        _search_payload(
+            input_token="token-b",
+            search_text="token-b",
+            search_token=worker_b.token,
+            generation=service.generation,
+            tenant_id=service.session.tenant_id,
+        ),
+    )
+    assert len(completed) == 1
+    assert completed[0].input_token == "token-b"
+    controller._assisted_search_done(
+        worker_a,
+        _search_payload(
+            input_token="token-a",
+            search_text="token-a",
+            search_token=worker_a.token,
+            generation=service.generation,
+            tenant_id=service.session.tenant_id,
+        ),
+    )
+    assert len(completed) == 1
+
+
+def test_stale_assisted_search_error_ignored_after_newer_success(qapp) -> None:
+    from unittest.mock import MagicMock
+
+    from tests.test_action_flow_controller import FakeGraphService
+
+    from mono365.ui.action_state import ActionFlowController
+
+    service = FakeGraphService()
+    pool = _HoldPool()
+    controller = ActionFlowController(service, MagicMock(), thread_pool=pool)
+    completed: list = []
+    failed: list = []
+    controller.assisted_search_completed.connect(completed.append)
+    controller.assisted_search_failed.connect(failed.append)
+    controller.start_assisted_search("token-a", "token-a")
+    worker_a = pool.workers[0]
+    controller.start_assisted_search("token-b", "token-b")
+    worker_b = pool.workers[1]
+    controller._assisted_search_done(
+        worker_b,
+        _search_payload(
+            input_token="token-b",
+            search_text="token-b",
+            search_token=worker_b.token,
+            generation=service.generation,
+            tenant_id=service.session.tenant_id,
+        ),
+    )
+    controller._assisted_search_error(worker_a, "stale failure")
+    assert len(completed) == 1
+    assert failed == []
+
+
+def test_assisted_apply_surfaces_safe_value_error_message(qapp) -> None:
+    from unittest.mock import MagicMock
+
+    from mono365.graph.errors import GraphErrorDetails, GraphNotFoundError
+    from tests.test_action_flow_controller import FakeGraphService, RunPool
+
+    from mono365.ui.action_state import ActionFlowController
+
+    service = FakeGraphService()
+    service.users.get.side_effect = GraphNotFoundError(
+        GraphErrorDetails(status=404, code="Request_ResourceNotFound", message="missing")
+    )
+    controller = ActionFlowController(service, MagicMock(), thread_pool=RunPool())
+    controller._plan = MagicMock()
+    messages: list = []
+    controller.preparation_failed.connect(messages.append)
+    controller.apply_assisted_selection(
+        "adel van",
+        _adele().id,
+        search_generation=service.generation,
+        search_tenant_id=service.session.tenant_id,
+    )
+    qapp.processEvents()
+    assert messages
+    assert "no longer available" in messages[0]
+    assert "unexpected internal error" not in messages[0].casefold()
 
 
 def test_probe_failure_raises_not_missing_prerequisites() -> None:

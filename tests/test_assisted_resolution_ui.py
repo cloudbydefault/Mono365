@@ -29,3 +29,33 @@ def test_resolve_button_enabled_with_unresolved(qapp) -> None:
 def test_use_selected_requires_explicit_selection(qapp) -> None:
     dialog = AssistedUserResolutionDialog(("adel van",), parent=None)
     assert not dialog._use_selected.isEnabled()
+
+
+def test_failed_assisted_apply_clears_pending_and_skips_false_resolve(qapp, monkeypatch) -> None:
+    from unittest.mock import MagicMock
+
+    from mono365.ui.main_window import MainWindow
+
+    monkeypatch.setattr(
+        "mono365.ui.main_window.inform_action_blocked",
+        lambda *_args, **_kwargs: None,
+    )
+    dialog = MagicMock()
+    window = MainWindow.__new__(MainWindow)
+    window._assisted_dialog = dialog
+    window._pending_assisted_token = "adel van"
+    window._assisted_apply_pending = True
+    window._action_center_view = MagicMock()
+    window._action_flow = MagicMock()
+    window._action_flow.plan = None
+    window._refresh_action_center = MagicMock()
+
+    window._action_preparation_failed("The selected user is no longer available.")
+    assert window._pending_assisted_token is None
+    assert window._assisted_apply_pending is False
+    dialog.mark_token_resolved.assert_not_called()
+
+    window._pending_assisted_token = None
+    window._assisted_apply_pending = False
+    window._action_plan_changed(MagicMock())
+    dialog.mark_token_resolved.assert_not_called()

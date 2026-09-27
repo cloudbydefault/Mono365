@@ -100,6 +100,17 @@ class _ActionWorker(QRunnable):
     def run(self) -> None:
         try:
             value = self._operation()
+        except ValueError as error:
+            if self.kind in ("prepare", "assisted_apply", "assisted_search"):
+                self.signals.failed.emit(self, str(error))
+            else:
+                logger.exception("Action worker failed (%s)", self.kind)
+                message = (
+                    _UNEXPECTED_EXECUTION_DETAIL
+                    if self.kind == "execute"
+                    else _UNEXPECTED_PREPARATION_ERROR
+                )
+                self.signals.failed.emit(self, message)
         except Exception:
             logger.exception("Action worker failed unexpectedly (%s)", self.kind)
             message = (
@@ -125,6 +136,7 @@ class AssistedSearchPayload:
     result: AssistedResolutionResult
     graph_generation: int
     tenant_id: str
+    search_token: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -412,13 +424,18 @@ class ActionFlowController(QObject):
         def operation() -> AssistedSearchPayload:
             users_api = self._graph.graph_users()
             discovered = users_api.find_assisted_candidates(search_text)
-            ranked = rank_assisted_candidates(input_token, discovered)
+            ranked = rank_assisted_candidates(
+                search_text,
+                discovered,
+                original_input_token=input_token,
+            )
             return AssistedSearchPayload(
                 input_token=input_token,
                 search_text=search_text,
                 result=ranked,
                 graph_generation=generation,
                 tenant_id=tenant_id,
+                search_token=token,
             )
 
         worker = _ActionWorker(
@@ -454,6 +471,7 @@ class ActionFlowController(QObject):
                 search_tenant_id=search_tenant_id,
             ),
             generation=self._graph.generation,
+            worker_kind="assisted_apply",
         )
 
     def _apply_assisted_selection(
@@ -670,6 +688,7 @@ class ActionFlowController(QObject):
         operation: Callable[[], PreparationResult],
         *,
         generation: int,
+        worker_kind: str = "prepare",
     ) -> None:
         if self._busy:
             raise ValueError("An action is already in progress.")
@@ -679,7 +698,7 @@ class ActionFlowController(QObject):
         self.preparation_started.emit()
         worker = _ActionWorker(
             operation,
-            kind="prepare",
+            kind=worker_kind,
             generation=generation,
             token=token,
         )
@@ -760,6 +779,8 @@ class ActionFlowController(QObject):
     @pyqtSlot(object, object)
     def _assisted_search_done(self, worker: _ActionWorker, value: object) -> None:
         self._workers.discard(worker)
+        if worker.token != self._assisted_search_token:
+            return
         if not isinstance(value, AssistedSearchPayload):
             return
         if value.graph_generation != self._graph.generation:
@@ -769,6 +790,8 @@ class ActionFlowController(QObject):
     @pyqtSlot(object, str)
     def _assisted_search_error(self, worker: _ActionWorker, message: str) -> None:
         self._workers.discard(worker)
+        if worker.token != self._assisted_search_token:
+            return
         self.assisted_search_failed.emit(message)
 
     def _run_preflight(self, session: GraphSession) -> None:
