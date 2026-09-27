@@ -85,7 +85,9 @@ def _discover_user(
     licenses, licenses_complete = _discover_licenses(client, object_id)
     manager, manager_complete = discover_manager(client, object_id)
     enterprise_apps, apps_complete = discover_enterprise_apps(client, object_id)
-    access_packages, packages_complete = discover_access_packages(client, object_id)
+    access_packages, packages_complete, packages_error = discover_access_packages(
+        client, object_id
+    )
     direct_roles, direct_roles_complete = discover_direct_directory_roles(
         client, object_id
     )
@@ -111,6 +113,7 @@ def _discover_user(
         enterprise_apps_discovery_complete=apps_complete,
         access_packages=access_packages,
         access_packages_discovery_complete=packages_complete,
+        access_packages_discovery_error=packages_error,
         direct_directory_roles=direct_roles,
         direct_roles_discovery_complete=direct_roles_complete,
         eligible_directory_roles=eligible_roles,

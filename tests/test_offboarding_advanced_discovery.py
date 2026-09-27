@@ -117,7 +117,7 @@ def test_access_package_filter_uses_delivered() -> None:
         side_effect=fake_params,
     ):
         discover_access_packages(client, TARGET)
-    assert "delivered" in captured["params"]["$filter"]
+    assert "state eq 'Delivered'" in captured["params"]["$filter"]
     assert "accessPackage" in captured["params"]["$expand"]
 
 
@@ -129,9 +129,10 @@ def test_access_package_malformed_row_incomplete() -> None:
         "mono365.graph.offboarding_advanced_read._fetch_collection_pages_with_params",
         lambda *_a, **_k: (({"state": "delivered"},), True),
     ):
-        items, complete = discover_access_packages(client, TARGET)
+        items, complete, error = discover_access_packages(client, TARGET)
     assert items == ()
     assert complete is False
+    assert error is None
 
 
 def test_eligible_missing_both_scopes_incomplete() -> None:

@@ -414,7 +414,7 @@ def _package_delivered(
     user_id: str,
     assignment_id: str,
 ) -> bool | None:
-    packages, complete = discover_access_packages(client, user_id)
+    packages, complete, _error = discover_access_packages(client, user_id)
     if not complete:
         return None
     return any(item.assignment_id == assignment_id for item in packages)

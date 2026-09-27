@@ -144,7 +144,7 @@ baseline Graph connection:
 | --- | --- |
 | `User.ReadWrite.All` | Remove user manager relationship (`DELETE .../manager/$ref` only) |
 | `AppRoleAssignment.ReadWrite.All` | Discover and remove direct user Enterprise Application app-role assignments |
-| `EntitlementManagement.Read.All` | Discover delivered Access Package assignments |
+| `EntitlementManagement.Read.All` | Discover delivered Access Package assignments (`state eq 'Delivered'`) |
 | `EntitlementManagement.ReadWrite.All` | Submit `adminRemove` Access Package assignment requests |
 | `RoleManagement.Read.Directory` | Discover direct directory role assignments |
 | `RoleManagement.ReadWrite.Directory` | Remove direct directory role assignments |
@@ -154,6 +154,36 @@ baseline Graph connection:
 Advanced scopes are required only when the matching optional cleanup is selected.
 Directory role and PIM mutations typically require suitable Entra administrative
 roles in addition to delegated permissions; Mono365 does not infer operator roles.
+
+### Access Package assignments (Entitlement Management)
+
+Delegated OAuth scopes (`EntitlementManagement.Read.All` /
+`EntitlementManagement.ReadWrite.All`) indicate the app registration is allowed
+to call the Graph APIs. They do **not** prove the signed-in operator holds an
+Entra administrative role that Microsoft Graph accepts for those calls. Mono365
+does not verify operator roles; Graph `403` responses are shown as safe
+authorization failures referencing delegated permission **or** signed-in
+administrator role.
+
+Microsoft documents supported built-in roles (examples; tenant policy may vary):
+
+**Read assignments** (`EntitlementManagement.Read.All`), for example:
+
+- Catalog Reader
+- Catalog Creator
+- Access Package Manager
+- Security Reader
+- Global Reader
+- Compliance Administrator
+- Security Administrator
+- Identity Governance Administrator
+
+**adminRemove** (`EntitlementManagement.ReadWrite.All`), for example:
+
+- Access Package Assignment Manager
+- Access Package Manager
+- Catalog Owner
+- Identity Governance Administrator
 
 `User.Read.All` remains required for Disable User live state and post-change
 verification (`accountEnabled`). These action permissions require administrator

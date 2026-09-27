@@ -58,6 +58,7 @@ class OffboardingUserInventory:
     enterprise_apps_discovery_complete: bool = True
     access_packages: tuple[AccessPackageAssignmentInventory, ...] = ()
     access_packages_discovery_complete: bool = True
+    access_packages_discovery_error: str | None = None
     direct_directory_roles: tuple[DirectoryRoleAssignmentInventory, ...] = ()
     direct_roles_discovery_complete: bool = True
     eligible_directory_roles: tuple[EligibleRoleAssignmentInventory, ...] = ()
@@ -137,6 +138,12 @@ class OffboardingInventory:
         if not self.users:
             return False
         return all(user.access_packages_discovery_complete for user in self.users)
+
+    def access_packages_discovery_failure_reason(self) -> str | None:
+        for user in self.users:
+            if not user.access_packages_discovery_complete and user.access_packages_discovery_error:
+                return user.access_packages_discovery_error
+        return None
 
     def direct_roles_cleanup_allowed(self) -> bool:
         if not self.users:

@@ -504,6 +504,9 @@ def _access_packages_cleanup_gate(
     granted: frozenset[GraphCapability],
 ) -> tuple[bool, str]:
     if not inventory.access_packages_cleanup_allowed():
+        detail = inventory.access_packages_discovery_failure_reason()
+        if detail:
+            return False, f"Access Package discovery failed: {detail}"
         return False, "Access Package discovery was incomplete; package cleanup is disabled."
     if GraphCapability.ENTITLEMENT_MANAGEMENT_READ not in granted:
         return False, "Access Package discovery permission is not available."

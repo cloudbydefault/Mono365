@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from urllib.parse import quote
 
 from mono365.actions.offboarding_advanced_inventory import (
@@ -15,9 +16,30 @@ from mono365.actions.offboarding_advanced_inventory import (
 from mono365.graph.capabilities import GraphCapability
 from mono365.graph.client import GraphClient
 from mono365.graph.collection_pages import fetch_collection_pages
-from mono365.graph.errors import GraphNotFoundError
+from mono365.graph.errors import (
+    GraphNetworkError,
+    GraphNotFoundError,
+    GraphPermissionError,
+    GraphRequestError,
+)
 
-_DELIVERED_STATE = "delivered"
+logger = logging.getLogger(__name__)
+
+_DELIVERED_FILTER_VALUE = "Delivered"
+_DELIVERED_CANONICAL = "delivered"
+
+_PACKAGE_DISCOVERY_PERMISSION = (
+    "Microsoft Graph denied Access Package discovery. The delegated permission "
+    "or signed-in administrator role may not permit Entitlement Management "
+    "assignment access."
+)
+_PACKAGE_DISCOVERY_NETWORK = (
+    "Microsoft Graph could not be reached while discovering Access Package "
+    "assignments."
+)
+_PACKAGE_DISCOVERY_UNEXPECTED = (
+    "Access Package discovery failed due to an unexpected error."
+)
 
 
 def discover_manager(
@@ -100,10 +122,12 @@ def discover_enterprise_apps(
 def discover_access_packages(
     client: GraphClient,
     object_id: str,
-) -> tuple[tuple[AccessPackageAssignmentInventory, ...], bool]:
+) -> tuple[tuple[AccessPackageAssignmentInventory, ...], bool, str | None]:
     path = "/identityGovernance/entitlementManagement/assignments"
     params = {
-        "$filter": f"target/objectId eq '{object_id}' and state eq '{_DELIVERED_STATE}'",
+        "$filter": (
+            f"target/objectId eq '{object_id}' and state eq '{_DELIVERED_FILTER_VALUE}'"
+        ),
         "$expand": "target,accessPackage",
     }
     try:
@@ -113,8 +137,21 @@ def discover_access_packages(
             params=params,
             capability=GraphCapability.ENTITLEMENT_MANAGEMENT_READ,
         )
+    except GraphPermissionError as error:
+        return (), False, _format_package_discovery_error(
+            _PACKAGE_DISCOVERY_PERMISSION,
+            error.details.request_id,
+        )
+    except GraphNetworkError:
+        return (), False, _PACKAGE_DISCOVERY_NETWORK
+    except GraphRequestError as error:
+        return (), False, _format_package_discovery_error(
+            error.details.message,
+            error.details.request_id,
+        )
     except Exception:
-        return (), False
+        logger.exception("Unexpected Access Package discovery failure")
+        return (), False, _PACKAGE_DISCOVERY_UNEXPECTED
     items: list[AccessPackageAssignmentInventory] = []
     row_complete = True
     for row in rows:
@@ -128,7 +165,7 @@ def discover_access_packages(
         if isinstance(package, dict):
             package_id = _text(package.get("id")) or ""
             display = _text(package.get("displayName")) or package_id or assignment_id
-        state = _text(row.get("state")) or _DELIVERED_STATE
+        state = _canonical_delivered_state(row.get("state"))
         status = _text(row.get("status"))
         items.append(
             AccessPackageAssignmentInventory(
@@ -139,7 +176,20 @@ def discover_access_packages(
                 status=status,
             )
         )
-    return tuple(items), pages_complete and row_complete
+    return tuple(items), pages_complete and row_complete, None
+
+
+def _canonical_delivered_state(value: object) -> str:
+    text = _text(value)
+    if text and text.casefold() == _DELIVERED_CANONICAL:
+        return _DELIVERED_CANONICAL
+    return text or _DELIVERED_CANONICAL
+
+
+def _format_package_discovery_error(message: str, request_id: str | None) -> str:
+    if request_id:
+        return f"{message} (Request ID: {request_id})"
+    return message
 
 
 def discover_direct_directory_roles(
