@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
+    QGroupBox,
     QLabel,
+    QPlainTextEdit,
     QPushButton,
+    QSizePolicy,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -23,6 +27,9 @@ from mono365.actions.plan import (
 )
 from mono365.ui.widgets import EmptyStateView
 
+_SCOPE_MIN_HEIGHT = 120
+_SCOPE_MAX_HEIGHT = 260
+
 
 class ActionCenterView(QWidget):
     def __init__(self) -> None:
@@ -40,6 +47,25 @@ class ActionCenterView(QWidget):
         self._meta = QLabel()
         self._meta.setObjectName("Muted")
         self._meta.setWordWrap(True)
+        self._scope_box = QGroupBox("Scope preview")
+        scope_layout = QVBoxLayout(self._scope_box)
+        scope_layout.setContentsMargins(12, 16, 12, 12)
+        self._scope_preview = QPlainTextEdit()
+        self._scope_preview.setReadOnly(True)
+        self._scope_preview.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
+        self._scope_preview.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        self._scope_preview.setMinimumHeight(_SCOPE_MIN_HEIGHT)
+        self._scope_preview.setMaximumHeight(_SCOPE_MAX_HEIGHT)
+        scope_policy = QSizePolicy(
+            QSizePolicy.Policy.Expanding,
+            QSizePolicy.Policy.Preferred,
+        )
+        scope_policy.setVerticalStretch(0)
+        self._scope_preview.setSizePolicy(scope_policy)
+        scope_layout.addWidget(self._scope_preview)
+        self._scope_box.hide()
         self._note = QLabel()
         self._note.setWordWrap(True)
         self._status = QLabel()
@@ -48,6 +74,12 @@ class ActionCenterView(QWidget):
         self._table.setHorizontalHeaderLabels(
             ("User", "UPN", "Live", "Current", "Planned", "Eligibility", "Warnings")
         )
+        table_policy = QSizePolicy(
+            QSizePolicy.Policy.Expanding,
+            QSizePolicy.Policy.Preferred,
+        )
+        table_policy.setVerticalStretch(1)
+        self._table.setSizePolicy(table_policy)
         self._results = QTableWidget(0, 6)
         self._results.setHorizontalHeaderLabels(
             ("User", "UPN", "Outcome", "Verification", "Detail", "Request ID")
@@ -56,6 +88,13 @@ class ActionCenterView(QWidget):
         self._table.horizontalHeader().setStretchLastSection(True)
         self._table.verticalHeader().setVisible(False)
         self._results.verticalHeader().setVisible(False)
+        results_policy = QSizePolicy(
+            QSizePolicy.Policy.Expanding,
+            QSizePolicy.Policy.Preferred,
+        )
+        results_policy.setVerticalStretch(1)
+        self._results.setSizePolicy(results_policy)
+        self._results.hide()
         self._execute = QPushButton("Execute action")
         self._execute.setEnabled(False)
         self._execute.clicked.connect(self._execute_clicked)
@@ -63,6 +102,7 @@ class ActionCenterView(QWidget):
         self._busy = False
         panel_layout.addWidget(self._summary)
         panel_layout.addWidget(self._meta)
+        panel_layout.addWidget(self._scope_box)
         panel_layout.addWidget(self._note)
         panel_layout.addWidget(self._status)
         panel_layout.addWidget(self._table, 1)
@@ -88,6 +128,15 @@ class ActionCenterView(QWidget):
         if self._execute_handler is not None and not self._busy:
             self._execute_handler()
 
+    def _set_scope_preview(self, text: str | None) -> None:
+        cleaned = (text or "").strip()
+        if cleaned:
+            self._scope_preview.setPlainText(cleaned)
+            self._scope_box.show()
+        else:
+            self._scope_preview.clear()
+            self._scope_box.hide()
+
     def show_plan(
         self,
         plan: ActionPlan | None,
@@ -106,6 +155,7 @@ class ActionCenterView(QWidget):
         if plan is None:
             self._panel.hide()
             self._empty.show()
+            self._results.hide()
             return
         self._empty.hide()
         self._panel.show()
@@ -116,21 +166,25 @@ class ActionCenterView(QWidget):
             f"Operator: {operator}",
             f"Targets: {len(plan.targets)} · Operation ID: {plan.operation_id}",
         ]
-        if password_reset_summary:
-            meta_lines.append(password_reset_summary)
-        if tap_summary:
-            meta_lines.append(tap_summary)
-        if offboarding_summary:
-            meta_lines.append(offboarding_summary)
         self._meta.setText("\n".join(meta_lines))
+
+        scope_parts: list[str] = []
+        if password_reset_summary:
+            scope_parts.append(password_reset_summary)
+        if tap_summary:
+            scope_parts.append(tap_summary)
+        if offboarding_summary:
+            scope_parts.append(offboarding_summary)
+        self._set_scope_preview("\n\n".join(scope_parts) if scope_parts else None)
+
         if plan.action_id == "identity.revoke_sessions":
             self._note.setText(
                 "Microsoft Graph session revocation may take several minutes to take effect."
             )
+        elif preflight and preflight.blocked_reason:
+            self._note.setText(f"Blocked: {preflight.blocked_reason}")
         else:
             self._note.setText("")
-        if preflight and preflight.blocked_reason:
-            self._meta.setText(self._meta.text() + f"\nBlocked: {preflight.blocked_reason}")
         self._table.setRowCount(len(plan.targets))
         for row, item in enumerate(plan.targets):
             target = item.target
@@ -156,8 +210,10 @@ class ActionCenterView(QWidget):
                 execution.target_results,
                 show_step_column=plan.action_id == ACTION_OFFBOARD_USERS,
             )
+            self._results.show()
         else:
             self._results.setRowCount(0)
+            self._results.hide()
 
         executing = busy or plan.status is ActionStatus.EXECUTING
         if executing:

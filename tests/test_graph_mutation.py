@@ -159,6 +159,37 @@ def test_delete_reference_rejects_wrong_capability() -> None:
         )
 
 
+def test_delete_role_assignable_member_ref_requests_both_capabilities() -> None:
+    auth = FakeAuth()
+
+    class DelHttp:
+        def delete(self, url, **kwargs):
+            return FakeResponse(204, content=b"")
+
+    client = GraphMutationClient(auth, http=DelHttp())
+    gid = "gggggggg-gggg-4ggg-8ggg-gggggggggggg"
+    uid = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+    client.delete_role_assignable_group_member_reference(
+        f"/groups/{gid}/members/{uid}/$ref",
+    )
+    assert auth.calls == [
+        frozenset(
+            {
+                GraphCapability.GROUP_MEMBERS_READWRITE,
+                GraphCapability.DIRECTORY_ROLE_ASSIGNMENT_READWRITE,
+            }
+        )
+    ]
+
+
+def test_delete_role_assignable_rejects_user_path() -> None:
+    client = GraphMutationClient(FakeAuth())
+    with pytest.raises(ValueError):
+        client.delete_role_assignable_group_member_reference(
+            "/users/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+        )
+
+
 def test_network_error_does_not_retry_mutation() -> None:
     auth = FakeAuth()
 

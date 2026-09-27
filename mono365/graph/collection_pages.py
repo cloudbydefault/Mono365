@@ -38,6 +38,7 @@ def fetch_collection_pages(
     *,
     capability: GraphCapability,
     max_pages: int = MAX_COLLECTION_PAGES,
+    consistency_level_eventual: bool = False,
 ) -> tuple[tuple[dict[str, object], ...], bool]:
     """Return collected rows and whether pagination completed within the page limit."""
     safe_path = "/" + path.lstrip("/")
@@ -47,7 +48,11 @@ def fetch_collection_pages(
         pages += 1
         if pages > max_pages:
             return tuple(items), False
-        payload = client.get(safe_path, capability=capability)
+        payload = client.get(
+            safe_path,
+            capability=capability,
+            consistency_level_eventual=consistency_level_eventual,
+        )
         values = payload.get("value")
         if isinstance(values, list):
             for entry in values:

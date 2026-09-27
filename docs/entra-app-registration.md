@@ -125,7 +125,8 @@ separately; missing optional permissions do not fail the Graph connection:
 | --- | --- |
 | `GroupMember.Read.All` | Enumerate direct group memberships for offboarding preview |
 | `Group.Read.All` | Read authoritative group metadata for safe removable vs protected classification (required only when optional group cleanup is selected) |
-| `GroupMember.ReadWrite.All` | Remove direct group memberships (`DELETE .../members/.../$ref` only; no user or group delete) |
+| `GroupMember.ReadWrite.All` | Remove ordinary direct group memberships (`DELETE .../members/.../$ref` only; no user or group delete) |
+| `RoleManagement.ReadWrite.Directory` | Additionally required to remove direct memberships from role-assignable groups (same `.../members/.../$ref` path; membership only) |
 | `LicenseAssignment.ReadWrite.All` | Remove directly assigned licenses (`assignLicense`) |
 
 `Group.Read.All` is optional for core Offboarding (disable account and revoke sessions).
@@ -133,16 +134,87 @@ Mono365 requires it together with `GroupMember.Read.All` and `GroupMember.ReadWr
 before optional direct group membership removal is offered.
 
 Group membership removal and license assignment changes are role-sensitive.
-Mono365 surfaces Graph `403` responses as safe authorization failures without
-inferring Entra administrator roles.
+Role-assignable group membership changes also require a supported Entra
+administrator role for the signed-in operator; Mono365 does not verify that
+role. Mono365 surfaces Graph `403` responses as safe authorization failures
+without inferring Entra administrator roles.
+
+Optional **advanced Offboarding** permissions (v0.8). Probed separately; all
+default OFF in the Offboarding options dialog. Missing scopes do not fail
+baseline Graph connection:
+
+| Permission | Purpose |
+| --- | --- |
+| `User.ReadWrite.All` | Remove user manager relationship (`DELETE .../manager/$ref` only) |
+| `AppRoleAssignment.ReadWrite.All` | Discover and remove direct user Enterprise Application app-role assignments |
+| `EntitlementManagement.Read.All` | Discover delivered Access Package assignments (`state eq 'Delivered'`) |
+| `EntitlementManagement.ReadWrite.All` | Submit `adminRemove` Access Package assignment requests |
+| `RoleManagement.Read.Directory` | Discover direct directory role assignments |
+| `RoleManagement.ReadWrite.Directory` | List assignments and remove direct directory roles (ReadWrite alone is sufficient for discovery when Read is not in the session) |
+| `RoleEligibilitySchedule.Read.Directory` | Discover eligible/PIM role schedules |
+| `RoleEligibilitySchedule.ReadWrite.Directory` | List eligibility schedules and submit PIM `adminRemove` requests (ReadWrite alone is sufficient for discovery when Read is not in the session) |
+
+Advanced scopes are required only when the matching optional cleanup is selected.
+Directory role and PIM mutations typically require suitable Entra administrative
+roles in addition to delegated permissions; Mono365 does not infer operator roles.
+
+### Access Package assignments (Entitlement Management)
+
+Delegated OAuth scopes (`EntitlementManagement.Read.All` /
+`EntitlementManagement.ReadWrite.All`) indicate the app registration is allowed
+to call the Graph APIs. They do **not** prove the signed-in operator holds an
+Entra administrative role that Microsoft Graph accepts for those calls. Mono365
+does not verify operator roles; Graph `403` responses are shown as safe
+authorization failures referencing delegated permission **or** signed-in
+administrator role.
+
+`EntitlementManagement.Read.All` is sufficient for **discovery** of delivered
+assignments in the Offboarding options dialog. `EntitlementManagement.ReadWrite.All`
+is the higher-privileged scope Microsoft Graph also accepts for listing
+assignments and for `adminRemove`. Operators who will perform Access Package
+cleanup can grant **ReadWrite.All alone** from an OAuth perspective; Mono365
+acquires that token for discovery when Read.All is not present in the session.
+Removal still requires ReadWrite.All in the active session.
+
+For **directory roles**, `RoleManagement.Read.Directory` supports discovery only.
+`RoleManagement.ReadWrite.Directory` is accepted by Microsoft Graph for listing
+`roleAssignments` and for deleting direct assignments. Operators performing role
+cleanup may grant ReadWrite.Directory alone; Mono365 falls back to that token when
+Read.Directory is not acquired.
+
+For **PIM eligibility**, `RoleEligibilitySchedule.Read.Directory` supports
+discovery only. `RoleEligibilitySchedule.ReadWrite.Directory` is accepted for
+listing `roleEligibilitySchedules` and for `adminRemove`. ReadWrite alone is
+sufficient for discovery when the Read scope is not in the session.
+
+Microsoft documents supported built-in roles (examples; tenant policy may vary):
+
+**Read assignments** (`EntitlementManagement.Read.All`), for example:
+
+- Catalog Reader
+- Catalog Creator
+- Access Package Manager
+- Security Reader
+- Global Reader
+- Compliance Administrator
+- Security Administrator
+- Identity Governance Administrator
+
+**adminRemove** (`EntitlementManagement.ReadWrite.All`), for example:
+
+- Access Package Assignment Manager
+- Access Package Manager
+- Catalog Owner
+- Identity Governance Administrator
 
 `User.Read.All` remains required for Disable User live state and post-change
 verification (`accountEnabled`). These action permissions require administrator
 consent. Mono365 probes them silently after deployment sign-in; it does not
 prompt for them during baseline `User.Read` interactive login.
 
-Do not substitute broader permissions such as `Directory.ReadWrite.All` or
-`User.ReadWrite.All` when these scoped permissions are sufficient.
+Do not substitute `Directory.ReadWrite.All` for scoped Offboarding permissions.
+`User.ReadWrite.All` is optional and used only for manager removal when that
+cleanup is explicitly selected.
 
 Disable User also requires a supported Microsoft Entra administrator role in
 addition to the delegated Graph permissions above. Mono365 does not infer

@@ -271,6 +271,17 @@ class SettingsView(QWidget):
                 f"Groups remove {'✓' if 'group_members_readwrite' in granted else '✕'} · "
                 f"Licenses remove {'✓' if 'license_assignment_readwrite' in granted else '✕'}"
             )
+            rows.append(
+                "Advanced Offboarding: "
+                f"Manager remove {'✓' if 'user_manager_readwrite' in granted else '✕'} · "
+                f"Enterprise apps {'✓' if 'app_role_assignment_readwrite' in granted else '✕'} · "
+                f"Access packages read {'✓' if 'entitlement_management_read' in granted else '✕'} · "
+                f"remove {'✓' if 'entitlement_management_readwrite' in granted else '✕'} · "
+                f"Directory roles read {'✓' if 'directory_role_assignment_read' in granted else '✕'} · "
+                f"remove {'✓' if 'directory_role_assignment_readwrite' in granted else '✕'} · "
+                f"PIM eligibility read {'✓' if 'role_eligibility_read' in granted else '✕'} · "
+                f"remove {'✓' if 'role_eligibility_readwrite' in granted else '✕'}"
+            )
         self.graph_status.setText("\n".join(rows))
         if powershell_test:
             self.graph_auth_note.setText(_POWERSHELL_TEST_AUTH_NOTE)

@@ -150,8 +150,9 @@ def test_action_center_shows_tap_summary_without_secret(qapp) -> None:
         tap_summary=summary,
         tap_ready=True,
     )
-    assert "Lifetime: 90 minutes" in view._meta.text()
-    assert SENTINEL not in view._meta.text()
+    assert "Lifetime: 90 minutes" in view._scope_preview.toPlainText()
+    assert SENTINEL not in view._scope_preview.toPlainText()
+    assert "Lifetime" not in view._meta.text()
     assert view._execute.isEnabled()
 
 

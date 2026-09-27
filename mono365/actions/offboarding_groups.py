@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+from urllib.parse import quote
+
 from mono365.actions.offboarding_inventory import (
     GroupMembershipAction,
     GroupMembershipInventory,
 )
+from mono365.graph.capabilities import GraphCapability
+from mono365.graph.client import GraphClient
 
 _GROUP_METADATA_SELECT = (
     "id,displayName,groupTypes,membershipRule,membershipRuleProcessingState,"
@@ -46,7 +50,14 @@ def classify_group(payload: dict[str, object]) -> GroupMembershipInventory:
     if "DynamicMembership" in group_types:
         return _protected(group_id, display_name, "Dynamic membership", "Dynamic")
     if payload.get("isAssignableToRole") is True:
-        return _protected(group_id, display_name, "Role-assignable group", "Role-assignable")
+        return GroupMembershipInventory(
+            group_id=group_id,
+            display_name=display_name,
+            action=GroupMembershipAction.PROTECTED,
+            protection_reason="Role-assignable group",
+            status_label="Role-assignable",
+            is_role_assignable=True,
+        )
     if payload.get("onPremisesSyncEnabled") is True:
         return _protected(group_id, display_name, "Managed from on-premises", "On-premises")
     mail_enabled = payload.get("mailEnabled")
@@ -67,6 +78,7 @@ def classify_group(payload: dict[str, object]) -> GroupMembershipInventory:
             display_name=display_name,
             action=GroupMembershipAction.REMOVABLE,
             status_label="Microsoft 365",
+            is_role_assignable=False,
         )
     if security_enabled is True and mail_enabled is False:
         return GroupMembershipInventory(
@@ -74,6 +86,7 @@ def classify_group(payload: dict[str, object]) -> GroupMembershipInventory:
             display_name=display_name,
             action=GroupMembershipAction.REMOVABLE,
             status_label="Static cloud security",
+            is_role_assignable=False,
         )
     processing = _text(payload.get("membershipRuleProcessingState"))
     if processing and processing.casefold() != "on":
@@ -95,6 +108,7 @@ def _protected(
         action=GroupMembershipAction.PROTECTED,
         protection_reason=reason,
         status_label=status_label,
+        is_role_assignable=False,
     )
 
 
@@ -106,3 +120,24 @@ def _group_types(value: object) -> list[str]:
 
 def _text(value: object) -> str | None:
     return value if isinstance(value, str) and value else None
+
+
+def read_group_is_role_assignable(
+    client: GraphClient,
+    group_id: str,
+) -> bool | None:
+    path = (
+        f"/groups/{quote(group_id, safe='')}?$select=isAssignableToRole"
+    )
+    try:
+        payload = client.get(path, capability=GraphCapability.GROUPS_READ)
+    except Exception:
+        return None
+    if not isinstance(payload, dict):
+        return None
+    value = payload.get("isAssignableToRole")
+    if value is True:
+        return True
+    if value is False:
+        return False
+    return None

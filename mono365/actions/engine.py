@@ -300,6 +300,11 @@ class ActionEngine:
                 user_inventory = None
                 if offboarding_inventory is not None and item.target.object_id:
                     user_inventory = offboarding_inventory.for_user(item.target.object_id)
+                group_scope = (
+                    offboarding_inventory.group_execution_scope
+                    if offboarding_inventory is not None
+                    else None
+                )
                 step_results = execute_offboard_user(
                     item.target,
                     mutation,
@@ -307,6 +312,7 @@ class ActionEngine:
                     graph_client,
                     options=offboarding_options,
                     inventory=user_inventory,
+                    group_scope=group_scope,
                 )
                 results.extend(step_results)
             else:

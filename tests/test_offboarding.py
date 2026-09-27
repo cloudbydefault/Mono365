@@ -140,6 +140,7 @@ def test_classify_role_assignable_protected() -> None:
         {"id": "g1", "displayName": "Tier0", "isAssignableToRole": True}
     )
     assert item.action is GroupMembershipAction.PROTECTED
+    assert item.is_role_assignable is True
 
 
 def test_next_link_validation_rejects_untrusted_host() -> None:

@@ -167,8 +167,8 @@ def test_preview_selected_groups_shows_counts() -> None:
         OffboardingOptions(remove_direct_groups=True),
         _inventory(),
     )
-    assert "Remove 11 removable direct group memberships" in summary
-    assert "1 protected membership will be preserved" in summary
+    assert "Remove 11 standard group memberships" in summary
+    assert "1 other protected membership preserved" in summary
     assert "protected discovered" not in summary
 
 
@@ -178,7 +178,7 @@ def test_preview_unselected_groups_shows_discovered_counts() -> None:
         _inventory(),
     )
     assert "Direct group cleanup not selected" in summary
-    assert "11 removable · 1 protected discovered" in summary
+    assert "11 standard · 1 preserved discovered" in summary
 
 
 def test_preview_selected_licenses_shows_counts() -> None:
@@ -196,7 +196,7 @@ def test_confirmation_contains_selected_steps_and_preserved() -> None:
         _inventory(),
     )
     assert "Disable 1 account" in text
-    assert "Remove 11 direct group memberships" in text
+    assert "Remove 11 standard group memberships" in text
     assert "Remove 2 directly assigned licenses" in text
     assert "Preserved:" in text
     assert "1 protected group membership" in text
@@ -241,7 +241,7 @@ def test_offboard_confirm_dialog_shows_scope(qapp) -> None:
     dialog = ActionConfirmDialog(_plan(), offboarding_confirmation=scope)
     combined = "\n".join(label.text() for label in dialog.findChildren(QLabel))
     assert "This will:" in combined
-    assert "Remove 11 direct group memberships" in combined
+    assert "Remove 11 standard group memberships" in combined
     assert "Type OFFBOARD to confirm:" in combined
     assert dialog._typed is not None
 
@@ -301,7 +301,7 @@ def test_configure_offboarding_preserves_options_in_preview(qapp) -> None:
     assert controller.offboarding_options == options
     summary = controller.offboarding_preview_summary
     assert summary is not None
-    assert "Remove 11 removable direct group memberships" in summary
+    assert "Remove 11 standard group memberships" in summary
     assert "Direct license cleanup not selected" in summary
     assert "2 direct · 0 group-inherited discovered" in summary
 
@@ -316,5 +316,5 @@ def test_both_selected_survive_preflight_recalculation(qapp) -> None:
     assert controller.offboarding_options.remove_direct_groups
     assert controller.offboarding_options.remove_direct_licenses
     summary = controller.offboarding_preview_summary or ""
-    assert "Remove 11 removable direct group memberships" in summary
+    assert "Remove 11 standard group memberships" in summary
     assert "Remove 2 directly assigned licenses" in summary
