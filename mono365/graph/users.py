@@ -80,6 +80,45 @@ class GraphUsers:
             return ()
         return tuple(_live_user(item) for item in values if isinstance(item, dict))
 
+    def find_assisted_candidates(
+        self,
+        query: str,
+        *,
+        limit: int = 25,
+    ) -> tuple[LiveUser, ...]:
+        from mono365.actions.assisted_resolution import derive_search_anchors
+
+        anchors = derive_search_anchors(query)
+        if not anchors:
+            return ()
+        seen: dict[str, LiveUser] = {}
+        cap = max(1, min(limit, 25))
+        for anchor in anchors:
+            for user in self._find_starts_with(anchor, limit=cap):
+                seen[user.id.casefold()] = user
+            if len(seen) >= cap:
+                break
+        return tuple(list(seen.values())[:cap])
+
+    def _find_starts_with(self, anchor: str, *, limit: int) -> tuple[LiveUser, ...]:
+        escaped = anchor.replace("'", "''")
+        payload = self._client.get(
+            "/users",
+            capability=GraphCapability.USERS_READ,
+            params={
+                "$filter": (
+                    f"startsWith(displayName,'{escaped}') or "
+                    f"startsWith(userPrincipalName,'{escaped}')"
+                ),
+                "$select": _SELECT,
+                "$top": str(limit),
+            },
+        )
+        values = payload.get("value")
+        if not isinstance(values, list):
+            return ()
+        return tuple(_live_user(item) for item in values if isinstance(item, dict))
+
 
 def _live_user(payload: dict[str, object]) -> LiveUser:
     object_id = payload.get("id")

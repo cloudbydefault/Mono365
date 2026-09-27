@@ -106,6 +106,42 @@ class ActionEngine:
         merged = _merge_targets(plan.targets, _plan_targets_from_action_targets(targets))
         return plan.with_targets(merged).with_status(ActionStatus.DRAFT)
 
+    def replace_assisted_target(
+        self,
+        plan: ActionPlan,
+        *,
+        input_token: str,
+        resolved: ActionTarget,
+    ) -> ActionPlan:
+        token_key = input_token.casefold()
+        updated: list[ActionPlanTarget] = []
+        replaced = False
+        for item in plan.targets:
+            target = item.target
+            if (
+                not replaced
+                and target.input_token
+                and target.input_token.casefold() == token_key
+                and target.origin is ActionTargetOrigin.MANUAL_LIVE
+                and not target.is_resolved
+            ):
+                updated.append(
+                    ActionPlanTarget(
+                        target=resolved,
+                        eligibility=TargetEligibility.BLOCKED_UNRESOLVED,
+                        live_state="Resolved",
+                        current_state="—",
+                        planned_change="—",
+                        block_reason=None,
+                    )
+                )
+                replaced = True
+            else:
+                updated.append(item)
+        if not replaced:
+            raise ValueError("Unresolved manual target was not found in the action plan.")
+        return plan.with_targets(tuple(updated)).with_status(ActionStatus.DRAFT)
+
     def add_snapshot_targets(
         self,
         plan: ActionPlan,

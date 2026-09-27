@@ -189,6 +189,17 @@ class MainWindow(QMainWindow):
         )
         self._identities_view.action_requested.connect(self._start_action)
         self._action_center_view.set_execute_handler(self._confirm_and_execute)
+        self._action_center_view.set_resolve_handler(self._open_assisted_resolution)
+        self._assisted_dialog = None
+        self._pending_assisted_token = None
+        self._assisted_search_generation = 0
+        self._assisted_search_tenant_id = ""
+        self._action_flow.assisted_search_completed.connect(
+            self._assisted_search_completed
+        )
+        self._action_flow.assisted_search_failed.connect(
+            self._assisted_search_failed
+        )
         self._action_flow.plan_changed.connect(self._action_plan_changed)
         self._action_flow.preflight_changed.connect(self._action_preflight_changed)
         self._action_flow.offboarding_discovery_completed.connect(
@@ -761,7 +772,79 @@ class MainWindow(QMainWindow):
             self._action_flow.clear_plan()
             return
 
+    def _assisted_resolution_available(self) -> bool:
+        return bool(self._action_flow.manual_unresolved_targets())
+
+    def _open_assisted_resolution(self) -> None:
+        tokens = tuple(
+            target.input_token
+            for target in self._action_flow.manual_unresolved_targets()
+            if target.input_token
+        )
+        if not tokens:
+            return
+        from mono365.ui.assisted_user_resolution import AssistedUserResolutionDialog
+
+        dialog = AssistedUserResolutionDialog(tokens, parent=self)
+        self._assisted_dialog = dialog
+        self._pending_assisted_token = None
+        dialog.search_requested.connect(self._assisted_search_requested)
+        dialog.apply_requested.connect(self._assisted_apply_requested)
+        dialog.exec()
+        self._assisted_dialog = None
+        self._refresh_action_center()
+
+    def _assisted_search_requested(self, input_token: str, search_text: str) -> None:
+        if self._assisted_dialog is not None:
+            self._assisted_dialog.set_search_busy(True)
+            self._assisted_dialog.set_status("Searching live users…")
+        self._action_flow.start_assisted_search(input_token, search_text)
+
+    def _assisted_search_completed(self, payload) -> None:
+        self._assisted_search_generation = payload.graph_generation
+        self._assisted_search_tenant_id = payload.tenant_id
+        if self._assisted_dialog is None:
+            return
+        self._assisted_dialog.set_search_busy(False)
+        self._assisted_dialog.set_candidates(
+            payload.input_token,
+            payload.result.candidates,
+        )
+        if payload.result.candidates:
+            self._assisted_dialog.set_status(
+                "Select a user and click Use selected user."
+            )
+        else:
+            self._assisted_dialog.set_status(
+                "No likely matches. Try a different search."
+            )
+
+    def _assisted_search_failed(self, message: str) -> None:
+        if self._assisted_dialog is not None:
+            self._assisted_dialog.set_search_busy(False)
+            self._assisted_dialog.set_status(message)
+
+    def _assisted_apply_requested(self, input_token: str, object_id: str) -> None:
+        self._pending_assisted_token = input_token
+        try:
+            self._action_flow.apply_assisted_selection(
+                input_token,
+                object_id,
+                search_generation=self._assisted_search_generation,
+                search_tenant_id=self._assisted_search_tenant_id,
+            )
+        except ValueError as error:
+            self._pending_assisted_token = None
+            inform_action_blocked(self, str(error))
+
     def _action_plan_changed(self, plan) -> None:
+        if (
+            self._assisted_dialog is not None
+            and self._pending_assisted_token
+            and plan is not None
+        ):
+            self._assisted_dialog.mark_token_resolved(self._pending_assisted_token)
+            self._pending_assisted_token = None
         self._refresh_action_center()
 
     def _action_preflight_changed(self, preflight) -> None:
@@ -815,6 +898,7 @@ class MainWindow(QMainWindow):
             tap_ready=tap_ready,
             offboarding_summary=offboarding_summary,
             offboarding_ready=offboarding_ready,
+            assisted_resolution_available=self._assisted_resolution_available(),
         )
 
     def _maybe_prompt_password_reset_options(self, preflight) -> None:

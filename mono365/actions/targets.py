@@ -12,6 +12,7 @@ from mono365.targets.models import TargetIdentity
 class ActionTargetOrigin(str, Enum):
     SNAPSHOT = "snapshot"
     MANUAL_LIVE = "manual_live"
+    ASSISTED_LIVE = "assisted_live"
 
 
 @dataclass(frozen=True, slots=True)
