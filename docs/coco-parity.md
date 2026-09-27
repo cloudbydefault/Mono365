@@ -100,7 +100,8 @@ remove eligible/PIM directory role assignments.
 **Out of v0.8:** Exchange Online / distribution list cleanup (planned v0.9);
 user deletion; group-inherited app roles; devices; Autopilot/Intune cleanup.
 
-**Status:** development until dedicated live-tenant validation passes.
+**Status:** live-tenant validation completed for v0.8 scope (PR #14). Distribution
+list membership removal remains planned for v0.9 Exchange/DL offboarding.
 
 ### Reset password — intentional differences from Coco
 
