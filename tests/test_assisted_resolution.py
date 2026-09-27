@@ -56,6 +56,66 @@ def test_adel_van_ranks_adele_first_strong() -> None:
     assert ranked.candidates[0].strength is MatchStrength.STRONG
 
 
+def test_jdoe_detects_upn_local_part_similarity() -> None:
+    user = LiveUser(
+        id="e2980000-0000-0000-0000-000000000020",
+        display_name="Quirk Zebra",
+        user_principal_name="jdoe@contoso.com",
+        mail=None,
+        account_enabled=True,
+        user_type="Member",
+        external_user_state=None,
+        on_premises_sync_enabled=False,
+    )
+    ranked = rank_assisted_candidates(
+        "jdoe",
+        (user,),
+        original_input_token="jdoe",
+    )
+    assert ranked.candidates
+    assert "UPN similarity" in ranked.candidates[0].reasons
+
+
+def test_jdoe_upn_local_part_ranks_without_display_match() -> None:
+    unrelated = _unrelated()
+    jdoe_user = LiveUser(
+        id="e2980000-0000-0000-0000-000000000021",
+        display_name="Quirk Zebra",
+        user_principal_name="jdoe@contoso.com",
+        mail=None,
+        account_enabled=True,
+        user_type="Member",
+        external_user_state=None,
+        on_premises_sync_enabled=False,
+    )
+    ranked = rank_assisted_candidates(
+        "jdoe",
+        (unrelated, jdoe_user),
+        original_input_token="jdoe",
+    )
+    assert ranked.candidates[0].user_principal_name == "jdoe@contoso.com"
+
+
+def test_mail_local_part_similarity_detected() -> None:
+    user = LiveUser(
+        id="e2980000-0000-0000-0000-000000000022",
+        display_name="Quirk Zebra",
+        user_principal_name="other@contoso.com",
+        mail="jdoe@contoso.com",
+        account_enabled=True,
+        user_type="Member",
+        external_user_state=None,
+        on_premises_sync_enabled=False,
+    )
+    ranked = rank_assisted_candidates(
+        "jdo",
+        (user,),
+        original_input_token="jdo",
+    )
+    assert ranked.candidates
+    assert "mail local-part similarity" in ranked.candidates[0].reasons
+
+
 def test_exact_display_name_not_assisted_path() -> None:
     from mono365.actions.resolution import _resolve_one
 
@@ -363,6 +423,25 @@ def test_stale_assisted_search_completion_ignored(qapp) -> None:
         ),
     )
     assert len(completed) == 1
+
+
+def test_stale_graph_generation_search_error_ignored(qapp) -> None:
+    from unittest.mock import MagicMock
+
+    from tests.test_action_flow_controller import FakeGraphService
+
+    from mono365.ui.action_state import ActionFlowController
+
+    service = FakeGraphService()
+    pool = _HoldPool()
+    controller = ActionFlowController(service, MagicMock(), thread_pool=pool)
+    failed: list = []
+    controller.assisted_search_failed.connect(failed.append)
+    controller.start_assisted_search("token-a", "token-a")
+    worker = pool.workers[0]
+    service.generation = 2
+    controller._assisted_search_error(worker, "graph error from stale session")
+    assert failed == []
 
 
 def test_stale_assisted_search_error_ignored_after_newer_success(qapp) -> None:

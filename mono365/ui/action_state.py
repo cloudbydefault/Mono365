@@ -792,6 +792,8 @@ class ActionFlowController(QObject):
         self._workers.discard(worker)
         if worker.token != self._assisted_search_token:
             return
+        if worker.generation != self._graph.generation:
+            return
         self.assisted_search_failed.emit(message)
 
     def _run_preflight(self, session: GraphSession) -> None:

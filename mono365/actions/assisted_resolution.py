@@ -55,6 +55,13 @@ def normalize_identity_text(value: str | None) -> str:
     return text.casefold()
 
 
+def normalize_address_local_part(value: str | None) -> str:
+    if not value:
+        return ""
+    local = value.split("@", 1)[0]
+    return normalize_identity_text(local)
+
+
 def tokenize(value: str) -> tuple[str, ...]:
     normalized = normalize_identity_text(value)
     if not normalized:
@@ -129,13 +136,19 @@ def _score_user(input_token: str, user: LiveUser) -> AssistedUserCandidate | Non
     display = normalize_identity_text(user.display_name)
     upn = normalize_identity_text(user.user_principal_name)
     mail = normalize_identity_text(user.mail)
-    upn_local = upn.split("@", 1)[0] if "@" in upn else upn
-    mail_local = mail.split("@", 1)[0] if "@" in mail else mail
+    upn_local = normalize_address_local_part(user.user_principal_name)
+    mail_local = normalize_address_local_part(user.mail)
 
     reasons: list[str] = []
     score = 0.0
 
-    if query_norm == display or query_norm == upn or query_norm == mail:
+    if (
+        query_norm == display
+        or query_norm == upn
+        or query_norm == mail
+        or (upn_local and query_norm == upn_local)
+        or (mail_local and query_norm == mail_local)
+    ):
         score += 100.0
         reasons.append("exact normalized match")
 
@@ -172,8 +185,13 @@ def _score_user(input_token: str, user: LiveUser) -> AssistedUserCandidate | Non
     if mail_local and query_tokens:
         joined = "".join(query_tokens)
         if mail_local.startswith(joined) or joined in mail_local:
-            score += 8.0
+            score += 14.0
             reasons.append("mail local-part similarity")
+        else:
+            ratio = SequenceMatcher(None, joined, mail_local).ratio()
+            if ratio >= 0.55:
+                score += ratio * 10.0
+                reasons.append("mail local-part similarity")
 
     if score < 12.0:
         return None
