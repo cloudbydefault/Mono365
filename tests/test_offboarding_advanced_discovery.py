@@ -146,7 +146,7 @@ def test_eligible_missing_both_scopes_incomplete() -> None:
             True,
         ),
     ):
-        items, complete = discover_eligible_directory_roles(client, TARGET)
+        items, complete, _error = discover_eligible_directory_roles(client, TARGET)
     assert items == ()
     assert complete is False
 
@@ -159,6 +159,6 @@ def test_eligible_missing_role_definition_incomplete() -> None:
         "mono365.graph.offboarding_advanced_read.fetch_collection_pages",
         lambda *_a, **_k: (({"id": "sched1"},), True),
     ):
-        items, complete = discover_eligible_directory_roles(client, TARGET)
+        items, complete, _error = discover_eligible_directory_roles(client, TARGET)
     assert items == ()
     assert complete is False

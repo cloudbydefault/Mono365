@@ -65,7 +65,7 @@ def test_discovery_preserves_tenant_wide_directory_scope() -> None:
             "mono365.graph.offboarding_advanced_read.resolve_role_definition_name",
             lambda *_a, **_k: "Role",
         ):
-            items, complete = discover_eligible_directory_roles(client, TARGET)
+            items, complete, _error = discover_eligible_directory_roles(client, TARGET)
     assert complete is True
     assert items[0].directory_scope_id == "/"
     assert items[0].app_scope_id is None
@@ -91,7 +91,7 @@ def test_discovery_preserves_admin_unit_scope() -> None:
             "mono365.graph.offboarding_advanced_read.resolve_role_definition_name",
             lambda *_a, **_k: "Role",
         ):
-            items, complete = discover_eligible_directory_roles(client, TARGET)
+            items, complete, _error = discover_eligible_directory_roles(client, TARGET)
     assert complete is True
     assert items[0].directory_scope_id == au_scope
 
@@ -115,7 +115,7 @@ def test_discovery_preserves_app_scope() -> None:
             "mono365.graph.offboarding_advanced_read.resolve_role_definition_name",
             lambda *_a, **_k: "Role",
         ):
-            items, complete = discover_eligible_directory_roles(client, TARGET)
+            items, complete, _error = discover_eligible_directory_roles(client, TARGET)
     assert complete is True
     assert items[0].app_scope_id == "app-scope-1"
 
@@ -129,7 +129,7 @@ def test_discovery_missing_scope_incomplete() -> None:
             True,
         ),
     ):
-        items, complete = discover_eligible_directory_roles(client, TARGET)
+        items, complete, _error = discover_eligible_directory_roles(client, TARGET)
     assert items == ()
     assert complete is False
 

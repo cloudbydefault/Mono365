@@ -362,7 +362,7 @@ def test_direct_role_delete_endpoint_and_ambiguity() -> None:
     assignment = DirectoryRoleAssignmentInventory("ra1", "role1", "User Administrator")
     with patch(
         "mono365.actions.operations_offboarding_advanced.discover_direct_directory_roles",
-        side_effect=[((assignment,), True), ((), True)],
+        side_effect=[((assignment,), True, None), ((), True, None)],
     ):
         result = execute_remove_direct_directory_role(
             _target(),
@@ -383,7 +383,7 @@ def test_direct_role_network_ambiguity_present_uncertain() -> None:
     assignment = DirectoryRoleAssignmentInventory("ra1", "role1", "User Administrator")
     with patch(
         "mono365.actions.operations_offboarding_advanced.discover_direct_directory_roles",
-        side_effect=[((assignment,), True), ((assignment,), True)],
+        side_effect=[((assignment,), True, None), ((assignment,), True, None)],
     ):
         result = execute_remove_direct_directory_role(
             _target(),

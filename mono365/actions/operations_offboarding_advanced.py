@@ -403,7 +403,7 @@ def _directory_role_present(
     user_id: str,
     assignment_id: str,
 ) -> bool | None:
-    roles, complete = discover_direct_directory_roles(client, user_id)
+    roles, complete, _error = discover_direct_directory_roles(client, user_id)
     if not complete:
         return None
     return any(item.assignment_id == assignment_id for item in roles)
@@ -425,7 +425,7 @@ def _eligible_present(
     user_id: str,
     assignment: EligibleRoleAssignmentInventory,
 ) -> bool | None:
-    schedules, complete = discover_eligible_directory_roles(client, user_id)
+    schedules, complete, _error = discover_eligible_directory_roles(client, user_id)
     if not complete:
         return None
     return any(item.schedule_id == assignment.schedule_id for item in schedules)
@@ -436,7 +436,7 @@ def _eligible_pre_mutation_state(
     user_id: str,
     captured: EligibleRoleAssignmentInventory,
 ) -> str:
-    schedules, complete = discover_eligible_directory_roles(client, user_id)
+    schedules, complete, _error = discover_eligible_directory_roles(client, user_id)
     if not complete:
         return "unreadable"
     live = next(

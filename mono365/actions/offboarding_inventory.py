@@ -61,8 +61,10 @@ class OffboardingUserInventory:
     access_packages_discovery_error: str | None = None
     direct_directory_roles: tuple[DirectoryRoleAssignmentInventory, ...] = ()
     direct_roles_discovery_complete: bool = True
+    direct_roles_discovery_error: str | None = None
     eligible_directory_roles: tuple[EligibleRoleAssignmentInventory, ...] = ()
     eligible_roles_discovery_complete: bool = True
+    eligible_roles_discovery_error: str | None = None
 
     @property
     def groups_discovery_complete(self) -> bool:
@@ -150,10 +152,25 @@ class OffboardingInventory:
             return False
         return all(user.direct_roles_discovery_complete for user in self.users)
 
+    def direct_roles_discovery_failure_reason(self) -> str | None:
+        for user in self.users:
+            if not user.direct_roles_discovery_complete and user.direct_roles_discovery_error:
+                return user.direct_roles_discovery_error
+        return None
+
     def eligible_roles_cleanup_allowed(self) -> bool:
         if not self.users:
             return False
         return all(user.eligible_roles_discovery_complete for user in self.users)
+
+    def eligible_roles_discovery_failure_reason(self) -> str | None:
+        for user in self.users:
+            if (
+                not user.eligible_roles_discovery_complete
+                and user.eligible_roles_discovery_error
+            ):
+                return user.eligible_roles_discovery_error
+        return None
 
     @property
     def live_refresh_complete(self) -> bool:

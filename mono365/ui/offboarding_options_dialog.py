@@ -524,14 +524,31 @@ def _access_packages_cleanup_gate(
     return True, ""
 
 
+def _directory_role_discovery_granted(granted: frozenset[GraphCapability]) -> bool:
+    return (
+        GraphCapability.DIRECTORY_ROLE_ASSIGNMENT_READ in granted
+        or GraphCapability.DIRECTORY_ROLE_ASSIGNMENT_READWRITE in granted
+    )
+
+
+def _role_eligibility_discovery_granted(granted: frozenset[GraphCapability]) -> bool:
+    return (
+        GraphCapability.ROLE_ELIGIBILITY_READ in granted
+        or GraphCapability.ROLE_ELIGIBILITY_READWRITE in granted
+    )
+
+
 def _direct_roles_cleanup_gate(
     inventory: OffboardingInventory,
     granted: frozenset[GraphCapability],
 ) -> tuple[bool, str]:
     if not inventory.direct_roles_cleanup_allowed():
+        detail = inventory.direct_roles_discovery_failure_reason()
+        if detail:
+            return False, f"Directory role discovery failed: {detail}"
         return False, "Directory role discovery was incomplete; role cleanup is disabled."
-    if GraphCapability.DIRECTORY_ROLE_ASSIGNMENT_READ not in granted:
-        return False, "Directory role read permission is not available."
+    if not _directory_role_discovery_granted(granted):
+        return False, "Directory role discovery permission is not available."
     if GraphCapability.DIRECTORY_ROLE_ASSIGNMENT_READWRITE not in granted:
         return False, "Directory role removal permission is not available."
     return True, ""
@@ -542,9 +559,12 @@ def _eligible_roles_cleanup_gate(
     granted: frozenset[GraphCapability],
 ) -> tuple[bool, str]:
     if not inventory.eligible_roles_cleanup_allowed():
+        detail = inventory.eligible_roles_discovery_failure_reason()
+        if detail:
+            return False, f"PIM eligibility discovery failed: {detail}"
         return False, "PIM eligibility discovery was incomplete; eligibility cleanup is disabled."
-    if GraphCapability.ROLE_ELIGIBILITY_READ not in granted:
-        return False, "PIM eligibility read permission is not available."
+    if not _role_eligibility_discovery_granted(granted):
+        return False, "PIM eligibility discovery permission is not available."
     if GraphCapability.ROLE_ELIGIBILITY_READWRITE not in granted:
         return False, "PIM eligibility removal permission is not available."
     return True, ""

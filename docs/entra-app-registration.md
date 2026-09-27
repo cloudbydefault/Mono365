@@ -147,9 +147,9 @@ baseline Graph connection:
 | `EntitlementManagement.Read.All` | Discover delivered Access Package assignments (`state eq 'Delivered'`) |
 | `EntitlementManagement.ReadWrite.All` | Submit `adminRemove` Access Package assignment requests |
 | `RoleManagement.Read.Directory` | Discover direct directory role assignments |
-| `RoleManagement.ReadWrite.Directory` | Remove direct directory role assignments |
+| `RoleManagement.ReadWrite.Directory` | List assignments and remove direct directory roles (ReadWrite alone is sufficient for discovery when Read is not in the session) |
 | `RoleEligibilitySchedule.Read.Directory` | Discover eligible/PIM role schedules |
-| `RoleEligibilitySchedule.ReadWrite.Directory` | Submit PIM `adminRemove` eligibility requests |
+| `RoleEligibilitySchedule.ReadWrite.Directory` | List eligibility schedules and submit PIM `adminRemove` requests (ReadWrite alone is sufficient for discovery when Read is not in the session) |
 
 Advanced scopes are required only when the matching optional cleanup is selected.
 Directory role and PIM mutations typically require suitable Entra administrative
@@ -172,6 +172,17 @@ assignments and for `adminRemove`. Operators who will perform Access Package
 cleanup can grant **ReadWrite.All alone** from an OAuth perspective; Mono365
 acquires that token for discovery when Read.All is not present in the session.
 Removal still requires ReadWrite.All in the active session.
+
+For **directory roles**, `RoleManagement.Read.Directory` supports discovery only.
+`RoleManagement.ReadWrite.Directory` is accepted by Microsoft Graph for listing
+`roleAssignments` and for deleting direct assignments. Operators performing role
+cleanup may grant ReadWrite.Directory alone; Mono365 falls back to that token when
+Read.Directory is not acquired.
+
+For **PIM eligibility**, `RoleEligibilitySchedule.Read.Directory` supports
+discovery only. `RoleEligibilitySchedule.ReadWrite.Directory` is accepted for
+listing `roleEligibilitySchedules` and for `adminRemove`. ReadWrite alone is
+sufficient for discovery when the Read scope is not in the session.
 
 Microsoft documents supported built-in roles (examples; tenant policy may vary):
 

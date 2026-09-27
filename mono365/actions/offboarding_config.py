@@ -65,19 +65,9 @@ def offboarding_capabilities_for_options(
     if options.remove_access_package_assignments:
         caps.add(GraphCapability.ENTITLEMENT_MANAGEMENT_READWRITE)
     if options.remove_direct_directory_roles:
-        caps.update(
-            {
-                GraphCapability.DIRECTORY_ROLE_ASSIGNMENT_READ,
-                GraphCapability.DIRECTORY_ROLE_ASSIGNMENT_READWRITE,
-            }
-        )
+        caps.add(GraphCapability.DIRECTORY_ROLE_ASSIGNMENT_READWRITE)
     if options.remove_eligible_directory_roles:
-        caps.update(
-            {
-                GraphCapability.ROLE_ELIGIBILITY_READ,
-                GraphCapability.ROLE_ELIGIBILITY_READWRITE,
-            }
-        )
+        caps.add(GraphCapability.ROLE_ELIGIBILITY_READWRITE)
     return frozenset(caps)
 
 

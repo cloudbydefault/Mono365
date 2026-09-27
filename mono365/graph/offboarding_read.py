@@ -88,10 +88,10 @@ def _discover_user(
     access_packages, packages_complete, packages_error = discover_access_packages(
         client, object_id
     )
-    direct_roles, direct_roles_complete = discover_direct_directory_roles(
-        client, object_id
+    direct_roles, direct_roles_complete, direct_roles_error = (
+        discover_direct_directory_roles(client, object_id)
     )
-    eligible_roles, eligible_complete = discover_eligible_directory_roles(
+    eligible_roles, eligible_complete, eligible_error = discover_eligible_directory_roles(
         client, object_id
     )
     return OffboardingUserInventory(
@@ -116,8 +116,10 @@ def _discover_user(
         access_packages_discovery_error=packages_error,
         direct_directory_roles=direct_roles,
         direct_roles_discovery_complete=direct_roles_complete,
+        direct_roles_discovery_error=direct_roles_error,
         eligible_directory_roles=eligible_roles,
         eligible_roles_discovery_complete=eligible_complete,
+        eligible_roles_discovery_error=eligible_error,
     )
 
 

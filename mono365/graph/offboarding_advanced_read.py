@@ -193,10 +193,46 @@ def _canonical_delivered_state(value: object) -> str:
     return text or _DELIVERED_CANONICAL
 
 
-def _format_package_discovery_error(message: str, request_id: str | None) -> str:
+def _format_graph_discovery_error(message: str, request_id: str | None) -> str:
     if request_id:
         return f"{message} (Request ID: {request_id})"
     return message
+
+
+def _format_package_discovery_error(message: str, request_id: str | None) -> str:
+    return _format_graph_discovery_error(message, request_id)
+
+
+_DIRECT_ROLE_DISCOVERY_PERMISSION = (
+    "Microsoft Graph denied directory-role discovery. The delegated permission "
+    "or signed-in administrator role may not permit role-assignment access."
+)
+_DIRECT_ROLE_DISCOVERY_NETWORK = (
+    "Microsoft Graph could not be reached while discovering directory role "
+    "assignments."
+)
+_DIRECT_ROLE_DISCOVERY_NO_TOKEN = (
+    "Directory role discovery permission is not available in the current Mono365 "
+    "session. Sign out and reconnect after granting directory role permissions."
+)
+_DIRECT_ROLE_DISCOVERY_UNEXPECTED = (
+    "Directory role discovery failed due to an unexpected error."
+)
+_PIM_DISCOVERY_PERMISSION = (
+    "Microsoft Graph denied PIM eligibility discovery. The delegated permission "
+    "or signed-in administrator role may not permit role eligibility access."
+)
+_PIM_DISCOVERY_NETWORK = (
+    "Microsoft Graph could not be reached while discovering PIM eligibility "
+    "schedules."
+)
+_PIM_DISCOVERY_NO_TOKEN = (
+    "Role eligibility permission is not available in the current Mono365 session. "
+    "Sign out and reconnect after granting role eligibility permissions."
+)
+_PIM_DISCOVERY_UNEXPECTED = (
+    "PIM eligibility discovery failed due to an unexpected error."
+)
 
 
 def fetch_access_package_assignment_pages(
@@ -221,23 +257,72 @@ def fetch_access_package_assignment_pages(
         )
 
 
+def fetch_directory_role_assignment_pages(
+    client: GraphClient,
+    path: str,
+) -> tuple[tuple[dict[str, object], ...], bool]:
+    """List directory role assignments; fall back READ→READWRITE only on token failure."""
+    try:
+        return fetch_collection_pages(
+            client,
+            path,
+            capability=GraphCapability.DIRECTORY_ROLE_ASSIGNMENT_READ,
+        )
+    except GraphNotConnectedError:
+        return fetch_collection_pages(
+            client,
+            path,
+            capability=GraphCapability.DIRECTORY_ROLE_ASSIGNMENT_READWRITE,
+        )
+
+
+def fetch_role_eligibility_schedule_pages(
+    client: GraphClient,
+    path: str,
+) -> tuple[tuple[dict[str, object], ...], bool]:
+    """List PIM eligibility schedules; fall back READ→READWRITE only on token failure."""
+    try:
+        return fetch_collection_pages(
+            client,
+            path,
+            capability=GraphCapability.ROLE_ELIGIBILITY_READ,
+        )
+    except GraphNotConnectedError:
+        return fetch_collection_pages(
+            client,
+            path,
+            capability=GraphCapability.ROLE_ELIGIBILITY_READWRITE,
+        )
+
+
 def discover_direct_directory_roles(
     client: GraphClient,
     object_id: str,
-) -> tuple[tuple[DirectoryRoleAssignmentInventory, ...], bool]:
+) -> tuple[tuple[DirectoryRoleAssignmentInventory, ...], bool, str | None]:
     filter_value = f"principalId eq '{object_id}'"
     path = (
         "/roleManagement/directory/roleAssignments"
         f"?$filter={quote(filter_value, safe='')}"
     )
     try:
-        rows, pages_complete = fetch_collection_pages(
-            client,
-            path,
-            capability=GraphCapability.DIRECTORY_ROLE_ASSIGNMENT_READ,
+        rows, pages_complete = fetch_directory_role_assignment_pages(client, path)
+    except GraphNotConnectedError:
+        return (), False, _DIRECT_ROLE_DISCOVERY_NO_TOKEN
+    except GraphPermissionError as error:
+        return (), False, _format_graph_discovery_error(
+            _DIRECT_ROLE_DISCOVERY_PERMISSION,
+            error.details.request_id,
+        )
+    except GraphNetworkError:
+        return (), False, _DIRECT_ROLE_DISCOVERY_NETWORK
+    except GraphRequestError as error:
+        return (), False, _format_graph_discovery_error(
+            error.details.message,
+            error.details.request_id,
         )
     except Exception:
-        return (), False
+        logger.exception("Unexpected directory role discovery failure")
+        return (), False, _DIRECT_ROLE_DISCOVERY_UNEXPECTED
     items: list[DirectoryRoleAssignmentInventory] = []
     role_name_cache: dict[str, str] = {}
     row_complete = True
@@ -262,26 +347,37 @@ def discover_direct_directory_roles(
                 app_scope_id=_text(row.get("appScopeId")),
             )
         )
-    return tuple(items), pages_complete and row_complete
+    return tuple(items), pages_complete and row_complete, None
 
 
 def discover_eligible_directory_roles(
     client: GraphClient,
     object_id: str,
-) -> tuple[tuple[EligibleRoleAssignmentInventory, ...], bool]:
+) -> tuple[tuple[EligibleRoleAssignmentInventory, ...], bool, str | None]:
     filter_value = f"principalId eq '{object_id}'"
     path = (
         "/roleManagement/directory/roleEligibilitySchedules"
         f"?$filter={quote(filter_value, safe='')}"
     )
     try:
-        rows, pages_complete = fetch_collection_pages(
-            client,
-            path,
-            capability=GraphCapability.ROLE_ELIGIBILITY_READ,
+        rows, pages_complete = fetch_role_eligibility_schedule_pages(client, path)
+    except GraphNotConnectedError:
+        return (), False, _PIM_DISCOVERY_NO_TOKEN
+    except GraphPermissionError as error:
+        return (), False, _format_graph_discovery_error(
+            _PIM_DISCOVERY_PERMISSION,
+            error.details.request_id,
+        )
+    except GraphNetworkError:
+        return (), False, _PIM_DISCOVERY_NETWORK
+    except GraphRequestError as error:
+        return (), False, _format_graph_discovery_error(
+            error.details.message,
+            error.details.request_id,
         )
     except Exception:
-        return (), False
+        logger.exception("Unexpected PIM eligibility discovery failure")
+        return (), False, _PIM_DISCOVERY_UNEXPECTED
     items: list[EligibleRoleAssignmentInventory] = []
     role_name_cache: dict[str, str] = {}
     row_complete = True
@@ -299,7 +395,10 @@ def discover_eligible_directory_roles(
         if not directory_scope_id and not app_scope_id:
             row_complete = False
             continue
-        display = resolve_role_definition_name(client, role_def, role_name_cache)
+        try:
+            display = resolve_role_definition_name(client, role_def, role_name_cache)
+        except Exception:
+            display = role_def
         items.append(
             EligibleRoleAssignmentInventory(
                 schedule_id=schedule_id,
@@ -309,7 +408,7 @@ def discover_eligible_directory_roles(
                 app_scope_id=app_scope_id,
             )
         )
-    return tuple(items), pages_complete and row_complete
+    return tuple(items), pages_complete and row_complete, None
 
 
 def resolve_role_definition_name(
@@ -324,10 +423,16 @@ def resolve_role_definition_name(
         f"{quote(role_definition_id, safe='')}"
     )
     try:
-        payload = client.get(
-            path,
-            capability=GraphCapability.DIRECTORY_ROLE_ASSIGNMENT_READ,
-        )
+        try:
+            payload = client.get(
+                path,
+                capability=GraphCapability.DIRECTORY_ROLE_ASSIGNMENT_READ,
+            )
+        except GraphNotConnectedError:
+            payload = client.get(
+                path,
+                capability=GraphCapability.DIRECTORY_ROLE_ASSIGNMENT_READWRITE,
+            )
     except Exception:
         cache[role_definition_id] = role_definition_id
         return role_definition_id
