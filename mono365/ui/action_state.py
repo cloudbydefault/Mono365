@@ -43,7 +43,14 @@ from mono365.actions.plan import (
     ActionStatus,
     TargetEligibility,
 )
+from mono365.graph.errors import GraphNotFoundError
+from mono365.actions.assisted_resolution import (
+    AssistedResolutionResult,
+    build_assisted_action_target,
+    rank_assisted_candidates,
+)
 from mono365.actions.resolution import parse_identifier_lines
+from mono365.actions.targets import ActionTarget, ActionTargetOrigin
 from mono365.graph.auth_operations import GraphAuthOperations
 from mono365.graph.errors import GraphNotConnectedError
 from mono365.graph.models import GraphSession
@@ -93,6 +100,17 @@ class _ActionWorker(QRunnable):
     def run(self) -> None:
         try:
             value = self._operation()
+        except ValueError as error:
+            if self.kind in ("prepare", "assisted_apply", "assisted_search"):
+                self.signals.failed.emit(self, str(error))
+            else:
+                logger.exception("Action worker failed (%s)", self.kind)
+                message = (
+                    _UNEXPECTED_EXECUTION_DETAIL
+                    if self.kind == "execute"
+                    else _UNEXPECTED_PREPARATION_ERROR
+                )
+                self.signals.failed.emit(self, message)
         except Exception:
             logger.exception("Action worker failed unexpectedly (%s)", self.kind)
             message = (
@@ -112,6 +130,16 @@ class PreparationResult:
 
 
 @dataclass(frozen=True, slots=True)
+class AssistedSearchPayload:
+    input_token: str
+    search_text: str
+    result: AssistedResolutionResult
+    graph_generation: int
+    tenant_id: str
+    search_token: int
+
+
+@dataclass(frozen=True, slots=True)
 class _OffboardingDiscoveryResult:
     inventory: OffboardingInventory
     plan: ActionPlan
@@ -127,6 +155,9 @@ class ActionFlowController(QObject):
     audit_warning = pyqtSignal(str)
     busy_changed = pyqtSignal(bool)
     offboarding_discovery_completed = pyqtSignal(object)
+    assisted_search_completed = pyqtSignal(object)
+    assisted_search_failed = pyqtSignal(str)
+    assisted_resolution_applied = pyqtSignal(object)
 
     def __init__(
         self,
@@ -154,6 +185,7 @@ class ActionFlowController(QObject):
         self._offboarding_options: OffboardingOptions | None = None
         self._offboarding_inventory: OffboardingInventory | None = None
         self._offboarding_discovery_token = 0
+        self._assisted_search_token = 0
 
     @property
     def plan(self) -> ActionPlan | None:
@@ -370,6 +402,113 @@ class ActionFlowController(QObject):
             generation=self._graph.generation,
         )
 
+    def manual_unresolved_targets(self) -> tuple[ActionTarget, ...]:
+        plan = self._plan
+        if plan is None:
+            return ()
+        return tuple(
+            item.target
+            for item in plan.targets
+            if item.target.origin is ActionTargetOrigin.MANUAL_LIVE
+            and not item.target.is_resolved
+            and item.eligibility is TargetEligibility.BLOCKED_UNRESOLVED
+        )
+
+    def start_assisted_search(self, input_token: str, search_text: str) -> None:
+        session = self._require_session()
+        self._assisted_search_token += 1
+        token = self._assisted_search_token
+        generation = self._graph.generation
+        tenant_id = session.tenant_id
+
+        def operation() -> AssistedSearchPayload:
+            users_api = self._graph.graph_users()
+            discovered = users_api.find_assisted_candidates(search_text)
+            ranked = rank_assisted_candidates(
+                search_text,
+                discovered,
+                original_input_token=input_token,
+            )
+            return AssistedSearchPayload(
+                input_token=input_token,
+                search_text=search_text,
+                result=ranked,
+                graph_generation=generation,
+                tenant_id=tenant_id,
+                search_token=token,
+            )
+
+        worker = _ActionWorker(
+            operation,
+            kind="assisted_search",
+            generation=generation,
+            token=token,
+        )
+        self._workers.add(worker)
+        worker.signals.completed.connect(
+            self._assisted_search_done,
+            Qt.ConnectionType.QueuedConnection,
+        )
+        worker.signals.failed.connect(
+            self._assisted_search_error,
+            Qt.ConnectionType.QueuedConnection,
+        )
+        self._pool.start(worker)
+
+    def apply_assisted_selection(
+        self,
+        input_token: str,
+        object_id: str,
+        *,
+        search_generation: int,
+        search_tenant_id: str,
+    ) -> None:
+        self._start_preparation(
+            lambda: self._apply_assisted_selection(
+                input_token,
+                object_id,
+                search_generation=search_generation,
+                search_tenant_id=search_tenant_id,
+            ),
+            generation=self._graph.generation,
+            worker_kind="assisted_apply",
+        )
+
+    def _apply_assisted_selection(
+        self,
+        input_token: str,
+        object_id: str,
+        *,
+        search_generation: int,
+        search_tenant_id: str,
+    ) -> PreparationResult:
+        plan = self._require_plan()
+        session = self._require_session()
+        if (
+            self._graph.generation != search_generation
+            or session.tenant_id.casefold() != search_tenant_id.casefold()
+        ):
+            raise ValueError(
+                "Graph session changed before assisted resolution could be applied."
+            )
+        users = self._graph.graph_users()
+        try:
+            live = users.get(object_id)
+        except GraphNotFoundError:
+            raise ValueError(
+                "The selected user is no longer available in the connected tenant."
+            ) from None
+        resolved = build_assisted_action_target(live, input_token)
+        plan = self._engine.replace_assisted_target(
+            plan,
+            input_token=input_token,
+            resolved=resolved,
+        )
+        if plan.action_id == ACTION_OFFBOARD_USERS:
+            self.clear_offboarding_configuration()
+        plan, preflight = self._engine.run_preflight(plan, session, users=users)
+        return PreparationResult(plan=plan, preflight=preflight)
+
     def refresh_preflight(self) -> None:
         session = self._require_session()
         self._run_preflight(session)
@@ -549,6 +688,7 @@ class ActionFlowController(QObject):
         operation: Callable[[], PreparationResult],
         *,
         generation: int,
+        worker_kind: str = "prepare",
     ) -> None:
         if self._busy:
             raise ValueError("An action is already in progress.")
@@ -558,7 +698,7 @@ class ActionFlowController(QObject):
         self.preparation_started.emit()
         worker = _ActionWorker(
             operation,
-            kind="prepare",
+            kind=worker_kind,
             generation=generation,
             token=token,
         )
@@ -635,6 +775,26 @@ class ActionFlowController(QObject):
             audit_warning=audit_warning,
             ephemeral_credentials=ephemeral_credentials,
         )
+
+    @pyqtSlot(object, object)
+    def _assisted_search_done(self, worker: _ActionWorker, value: object) -> None:
+        self._workers.discard(worker)
+        if worker.token != self._assisted_search_token:
+            return
+        if not isinstance(value, AssistedSearchPayload):
+            return
+        if value.graph_generation != self._graph.generation:
+            return
+        self.assisted_search_completed.emit(value)
+
+    @pyqtSlot(object, str)
+    def _assisted_search_error(self, worker: _ActionWorker, message: str) -> None:
+        self._workers.discard(worker)
+        if worker.token != self._assisted_search_token:
+            return
+        if worker.generation != self._graph.generation:
+            return
+        self.assisted_search_failed.emit(message)
 
     def _run_preflight(self, session: GraphSession) -> None:
         if self._plan is None:

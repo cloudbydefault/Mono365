@@ -16,6 +16,7 @@ from PyQt6.QtWidgets import (
 )
 
 from mono365.actions.definitions import ACTION_OFFBOARD_USERS
+from mono365.actions.targets import ActionTargetOrigin
 from mono365.actions.plan import (
     ActionExecutionResult,
     ActionPlan,
@@ -95,6 +96,10 @@ class ActionCenterView(QWidget):
         results_policy.setVerticalStretch(1)
         self._results.setSizePolicy(results_policy)
         self._results.hide()
+        self._resolve_unresolved = QPushButton("Resolve unresolved users…")
+        self._resolve_unresolved.setEnabled(False)
+        self._resolve_handler = None
+        self._resolve_unresolved.clicked.connect(self._resolve_clicked)
         self._execute = QPushButton("Execute action")
         self._execute.setEnabled(False)
         self._execute.clicked.connect(self._execute_clicked)
@@ -107,6 +112,7 @@ class ActionCenterView(QWidget):
         panel_layout.addWidget(self._status)
         panel_layout.addWidget(self._table, 1)
         panel_layout.addWidget(self._results, 1)
+        panel_layout.addWidget(self._resolve_unresolved)
         panel_layout.addWidget(self._execute)
         self._layout = QVBoxLayout(self)
         self._layout.setContentsMargins(0, 0, 0, 0)
@@ -116,6 +122,16 @@ class ActionCenterView(QWidget):
 
     def set_execute_handler(self, handler) -> None:
         self._execute_handler = handler
+
+    def set_resolve_handler(self, handler) -> None:
+        self._resolve_handler = handler
+
+    def set_assisted_resolution_available(self, available: bool) -> None:
+        self._resolve_unresolved.setEnabled(available and not self._busy)
+
+    def _resolve_clicked(self) -> None:
+        if self._resolve_handler is not None and not self._busy:
+            self._resolve_handler()
 
     def set_busy(self, busy: bool, *, message: str | None = None) -> None:
         self._busy = busy
@@ -150,6 +166,7 @@ class ActionCenterView(QWidget):
         tap_ready: bool = True,
         offboarding_summary: str | None = None,
         offboarding_ready: bool = True,
+        assisted_resolution_available: bool = False,
     ) -> None:
         self._busy = busy
         if plan is None:
@@ -190,13 +207,19 @@ class ActionCenterView(QWidget):
             target = item.target
             name = target.display_name or target.input_token or "—"
             upn = target.user_principal_name or "—"
-            warning_text = " · ".join(item.warnings) if item.warnings else (
+            live_state = item.live_state
+            if target.origin is ActionTargetOrigin.ASSISTED_LIVE:
+                live_state = f"{live_state} · assisted"
+            warning_parts = list(item.warnings)
+            if target.origin is ActionTargetOrigin.ASSISTED_LIVE and target.input_token:
+                warning_parts.append(f"Original input: {target.input_token}")
+            warning_text = " · ".join(warning_parts) if warning_parts else (
                 item.block_reason or "—"
             )
             values = (
                 name,
                 upn,
-                item.live_state,
+                live_state,
                 item.current_state,
                 item.planned_change,
                 item.eligibility.value,
@@ -215,6 +238,7 @@ class ActionCenterView(QWidget):
             self._results.setRowCount(0)
             self._results.hide()
 
+        self.set_assisted_resolution_available(assisted_resolution_available)
         executing = busy or plan.status is ActionStatus.EXECUTING
         if executing:
             if plan.status is ActionStatus.EXECUTING:

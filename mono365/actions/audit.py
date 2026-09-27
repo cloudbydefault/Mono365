@@ -30,6 +30,7 @@ class AuditRecord:
     verification: str
     safe_error: str | None
     request_id: str | None
+    input_token: str | None = None
 
 
 class ActionAuditStore:
@@ -71,6 +72,7 @@ class ActionAuditStore:
                 verification=result.verification.value,
                 safe_error=result.safe_error,
                 request_id=result.request_id,
+                input_token=target.input_token,
             )
             lines.append(json.dumps(asdict(record), separators=(",", ":")))
         with self._path.open("a", encoding="utf-8") as handle:
@@ -85,5 +87,11 @@ class ActionAuditStore:
             if not line.strip():
                 continue
             payload = json.loads(line)
-            rows.append(AuditRecord(**payload))
+            rows.append(_audit_record_from_payload(payload))
         return tuple(reversed(rows[-limit:]))
+
+
+def _audit_record_from_payload(payload: dict[str, object]) -> AuditRecord:
+    fields = AuditRecord.__dataclass_fields__
+    kwargs = {key: payload[key] for key in fields if key in payload}
+    return AuditRecord(**kwargs)

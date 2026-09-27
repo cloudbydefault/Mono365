@@ -37,7 +37,7 @@ Status definitions:
 ## Administrative utilities
 
 - Asset Handover — **PLANNED** and explicitly in Mono365 scope
-- Resolve UPNs — **FOUNDATION** through current-snapshot Paste Mode
+- Resolve UPNs — **IMPLEMENTED** (assisted live-user suggestions; operator must confirm; no automatic fuzzy binding)
 - Resolve Devices / Serials — **FOUNDATION** through current device search
 - Compare User Groups — **PLANNED** as an operational current-state utility,
   not historical comparison
