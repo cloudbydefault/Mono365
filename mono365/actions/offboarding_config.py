@@ -63,12 +63,7 @@ def offboarding_capabilities_for_options(
     if options.remove_enterprise_app_assignments:
         caps.add(GraphCapability.APP_ROLE_ASSIGNMENT_READWRITE)
     if options.remove_access_package_assignments:
-        caps.update(
-            {
-                GraphCapability.ENTITLEMENT_MANAGEMENT_READ,
-                GraphCapability.ENTITLEMENT_MANAGEMENT_READWRITE,
-            }
-        )
+        caps.add(GraphCapability.ENTITLEMENT_MANAGEMENT_READWRITE)
     if options.remove_direct_directory_roles:
         caps.update(
             {

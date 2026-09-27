@@ -18,6 +18,7 @@ from mono365.graph.client import GraphClient
 from mono365.graph.collection_pages import fetch_collection_pages
 from mono365.graph.errors import (
     GraphNetworkError,
+    GraphNotConnectedError,
     GraphNotFoundError,
     GraphPermissionError,
     GraphRequestError,
@@ -39,6 +40,11 @@ _PACKAGE_DISCOVERY_NETWORK = (
 )
 _PACKAGE_DISCOVERY_UNEXPECTED = (
     "Access Package discovery failed due to an unexpected error."
+)
+_PACKAGE_DISCOVERY_NO_TOKEN = (
+    "Access Package discovery permission is not available in the current Mono365 "
+    "session. Sign out and reconnect after granting Entitlement Management "
+    "permissions."
 )
 
 
@@ -131,12 +137,13 @@ def discover_access_packages(
         "$expand": "target,accessPackage",
     }
     try:
-        rows, pages_complete = _fetch_collection_pages_with_params(
+        rows, pages_complete = fetch_access_package_assignment_pages(
             client,
             path,
-            params=params,
-            capability=GraphCapability.ENTITLEMENT_MANAGEMENT_READ,
+            params,
         )
+    except GraphNotConnectedError:
+        return (), False, _PACKAGE_DISCOVERY_NO_TOKEN
     except GraphPermissionError as error:
         return (), False, _format_package_discovery_error(
             _PACKAGE_DISCOVERY_PERMISSION,
@@ -190,6 +197,28 @@ def _format_package_discovery_error(message: str, request_id: str | None) -> str
     if request_id:
         return f"{message} (Request ID: {request_id})"
     return message
+
+
+def fetch_access_package_assignment_pages(
+    client: GraphClient,
+    path: str,
+    params: dict[str, str],
+) -> tuple[tuple[dict[str, object], ...], bool]:
+    """List Access Package assignments; fall back READ→READWRITE only on token failure."""
+    try:
+        return _fetch_collection_pages_with_params(
+            client,
+            path,
+            params=params,
+            capability=GraphCapability.ENTITLEMENT_MANAGEMENT_READ,
+        )
+    except GraphNotConnectedError:
+        return _fetch_collection_pages_with_params(
+            client,
+            path,
+            params=params,
+            capability=GraphCapability.ENTITLEMENT_MANAGEMENT_READWRITE,
+        )
 
 
 def discover_direct_directory_roles(

@@ -499,6 +499,15 @@ def _enterprise_apps_cleanup_gate(
     return True, ""
 
 
+def _entitlement_management_discovery_granted(
+    granted: frozenset[GraphCapability],
+) -> bool:
+    return (
+        GraphCapability.ENTITLEMENT_MANAGEMENT_READ in granted
+        or GraphCapability.ENTITLEMENT_MANAGEMENT_READWRITE in granted
+    )
+
+
 def _access_packages_cleanup_gate(
     inventory: OffboardingInventory,
     granted: frozenset[GraphCapability],
@@ -508,7 +517,7 @@ def _access_packages_cleanup_gate(
         if detail:
             return False, f"Access Package discovery failed: {detail}"
         return False, "Access Package discovery was incomplete; package cleanup is disabled."
-    if GraphCapability.ENTITLEMENT_MANAGEMENT_READ not in granted:
+    if not _entitlement_management_discovery_granted(granted):
         return False, "Access Package discovery permission is not available."
     if GraphCapability.ENTITLEMENT_MANAGEMENT_READWRITE not in granted:
         return False, "Access Package removal permission is not available."

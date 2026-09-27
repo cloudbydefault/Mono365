@@ -165,6 +165,14 @@ does not verify operator roles; Graph `403` responses are shown as safe
 authorization failures referencing delegated permission **or** signed-in
 administrator role.
 
+`EntitlementManagement.Read.All` is sufficient for **discovery** of delivered
+assignments in the Offboarding options dialog. `EntitlementManagement.ReadWrite.All`
+is the higher-privileged scope Microsoft Graph also accepts for listing
+assignments and for `adminRemove`. Operators who will perform Access Package
+cleanup can grant **ReadWrite.All alone** from an OAuth perspective; Mono365
+acquires that token for discovery when Read.All is not present in the session.
+Removal still requires ReadWrite.All in the active session.
+
 Microsoft documents supported built-in roles (examples; tenant policy may vary):
 
 **Read assignments** (`EntitlementManagement.Read.All`), for example:
