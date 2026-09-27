@@ -14,11 +14,9 @@ from mono365.exchange.worker import ExchangeWorkerClient
 def probe_environment(worker: ExchangeWorkerClient) -> ExchangeEnvironmentProbe:
     response = worker.request("probe_environment", timeout_s=30.0)
     if not response.ok or response.result is None:
-        return ExchangeEnvironmentProbe(
-            powershell_available=False,
-            module_installed=False,
-            module_version=None,
-            powershell_path=None,
+        raise ExchangeError(
+            response.error_message or "Exchange environment probe failed.",
+            code=response.error_code or "probe_failed",
         )
     result = response.result
     return ExchangeEnvironmentProbe(

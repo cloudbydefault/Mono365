@@ -238,3 +238,23 @@ def test_worker_ps1_has_no_invoke_expression() -> None:
     text = Path("mono365/exchange/worker.ps1").read_text(encoding="utf-8")
     assert "Invoke-Expression" not in text
     assert "iex" not in text.casefold()
+
+
+def test_worker_ps1_invoke_allowed_operation_uses_arguments_not_args() -> None:
+    from pathlib import Path
+    import re
+
+    text = Path("mono365/exchange/worker.ps1").read_text(encoding="utf-8")
+    match = re.search(
+        r"function Invoke-AllowedOperation\s*\{([^}]+)\}",
+        text,
+        re.DOTALL,
+    )
+    assert match is not None
+    header = match.group(1)
+    assert "[hashtable]$Arguments" in header
+    assert "[hashtable]$Args" not in header
+    assert "$Arguments[" in text
+    assert "$Args[" not in text
+    assert "-Arguments $argsTable" in text
+    assert "-Args $argsTable" not in text

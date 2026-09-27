@@ -38,7 +38,7 @@ function Ok-Request {
 function Invoke-AllowedOperation {
     param(
         [string]$Operation,
-        [hashtable]$Args
+        [hashtable]$Arguments
     )
     switch ($Operation) {
         "probe_environment" {
@@ -61,7 +61,7 @@ function Invoke-AllowedOperation {
             return @{ imported = $true }
         }
         "connect_exchange" {
-            $upn = $Args["user_principal_name"]
+            $upn = $Arguments["user_principal_name"]
             if ([string]::IsNullOrWhiteSpace($upn)) {
                 throw "user_principal_name is required."
             }
@@ -90,7 +90,7 @@ function Invoke-AllowedOperation {
             return @{ disconnected = $true }
         }
         "get_distribution_group" {
-            $identity = $Args["identity"]
+            $identity = $Arguments["identity"]
             if ([string]::IsNullOrWhiteSpace($identity)) {
                 throw "identity is required."
             }
@@ -118,7 +118,7 @@ function Invoke-AllowedOperation {
             }
         }
         "get_distribution_group_members" {
-            $identity = $Args["identity"]
+            $identity = $Arguments["identity"]
             if ([string]::IsNullOrWhiteSpace($identity)) {
                 throw "identity is required."
             }
@@ -134,8 +134,8 @@ function Invoke-AllowedOperation {
             return @{ members = $mapped }
         }
         "remove_distribution_group_member" {
-            $groupIdentity = $Args["group_identity"]
-            $memberIdentity = $Args["member_identity"]
+            $groupIdentity = $Arguments["group_identity"]
+            $memberIdentity = $Arguments["member_identity"]
             if ([string]::IsNullOrWhiteSpace($groupIdentity) -or [string]::IsNullOrWhiteSpace($memberIdentity)) {
                 throw "group_identity and member_identity are required."
             }
@@ -177,7 +177,7 @@ while ($true) {
         continue
     }
     try {
-        $result = Invoke-AllowedOperation -Operation $operation -Args $argsTable
+        $result = Invoke-AllowedOperation -Operation $operation -Arguments $argsTable
         Ok-Request -RequestId $requestId -Result $result
     }
     catch {

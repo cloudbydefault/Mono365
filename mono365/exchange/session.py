@@ -10,7 +10,11 @@ from typing import Any
 
 from mono365.exchange.connection_select import select_active_connection
 from mono365.exchange.discovery import probe_environment
-from mono365.exchange.errors import ExchangeProtocolError, ExchangeSessionError
+from mono365.exchange.errors import (
+    ExchangeError,
+    ExchangeProtocolError,
+    ExchangeSessionError,
+)
 from mono365.exchange.models import (
     ExchangeConnectionInfo,
     ExchangeEnvironmentProbe,
@@ -85,7 +89,19 @@ class ExchangeSessionService:
                 self._state.environment = probe
                 self._state.status = ExchangeSessionStatus.BROKEN
                 return probe
-        probe = probe_environment(self._worker)
+        try:
+            probe = probe_environment(self._worker)
+        except ExchangeError as error:
+            probe = ExchangeEnvironmentProbe(
+                powershell_available=True,
+                module_installed=False,
+                module_version=None,
+                powershell_path=pwsh_path,
+            )
+            self._state.environment = probe
+            self._state.status = ExchangeSessionStatus.BROKEN
+            self._state.last_error = sanitize_exchange_error(error.message)
+            return probe
         self._state.environment = probe
         if not probe.module_installed:
             self._state.status = ExchangeSessionStatus.MODULE_MISSING
