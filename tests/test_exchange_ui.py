@@ -38,11 +38,91 @@ def test_graph_generation_invalidates_immediately(qapp) -> None:
 
 def test_duplicate_disconnect_does_not_spawn_second_teardown(qapp) -> None:
     service, _worker = _service(running=True)
+    service._state.status = ExchangeSessionStatus.CONNECTED
     controller = ExchangeStateController(service)
     with patch.object(controller, "_start") as start:
         controller.disconnect_exchange()
+        epoch_after_first = service.lifecycle_epoch
         controller.disconnect_exchange()
     assert start.call_count == 1
+    assert service.lifecycle_epoch == epoch_after_first
+    assert controller.teardown_in_flight
+
+
+def test_duplicate_disconnect_teardown_completion_accepted(qapp) -> None:
+    service, _worker = _service(running=True)
+    service._state.status = ExchangeSessionStatus.CONNECTED
+    controller = ExchangeStateController(service)
+    captured: dict[str, object] = {}
+
+    def start(name, operation, **kwargs):
+        captured["epoch"] = kwargs.get("operation_epoch")
+
+    controller._start = start  # type: ignore[method-assign]
+    controller.disconnect_exchange()
+    teardown_epoch = captured["epoch"]
+    assert controller.teardown_in_flight
+    controller.disconnect_exchange()
+    assert service.lifecycle_epoch == teardown_epoch
+    emitted: list[object] = []
+    controller.state_changed.connect(emitted.append)
+    controller._complete(
+        MagicMock(),
+        "disconnect",
+        None,
+        controller._graph_generation,
+        teardown_epoch,
+    )
+    assert not controller.teardown_in_flight
+    assert emitted
+    assert service.state.status is ExchangeSessionStatus.DISCONNECTED
+
+
+def test_graph_sign_out_duplicate_lifecycle_during_teardown(qapp) -> None:
+    service, _worker = _service(running=True)
+    service._state.status = ExchangeSessionStatus.CONNECTED
+    controller = ExchangeStateController(service)
+    captured: dict[str, object] = {}
+
+    def start(name, operation, **kwargs):
+        if name == "disconnect":
+            captured["epoch"] = kwargs.get("operation_epoch")
+            captured["graph_generation"] = kwargs.get("graph_generation")
+
+    controller._start = start  # type: ignore[method-assign]
+    controller.disconnect_exchange()
+    teardown_epoch = captured["epoch"]
+    controller.bind_graph_generation(2)
+    assert service.lifecycle_epoch == teardown_epoch
+    assert controller.teardown_in_flight
+    emitted: list[object] = []
+    controller.state_changed.connect(emitted.append)
+    controller._complete(
+        MagicMock(),
+        "disconnect",
+        None,
+        captured["graph_generation"],
+        teardown_epoch,
+    )
+    assert not controller.teardown_in_flight
+    assert emitted
+
+
+def test_connect_in_progress_graph_generation_still_invalidates(qapp) -> None:
+    service, worker = _service(running=True)
+    probe = MagicMock(
+        powershell_available=True,
+        module_installed=True,
+        module_version="3.0.0",
+    )
+    service.refresh_environment_probe = MagicMock(return_value=probe)
+    service._state.environment = probe
+    controller = ExchangeStateController(service)
+    connect_epoch = service.begin_connect()
+    service._state.status = ExchangeSessionStatus.AUTHENTICATING
+    controller.bind_graph_generation(2)
+    assert service.lifecycle_epoch > connect_epoch
+    assert service.state.status is ExchangeSessionStatus.DISCONNECTED
 
 
 def test_normal_connect_commits_connected(qapp) -> None:

@@ -96,7 +96,7 @@ class ExchangeStateController(QObject):
     ) -> None:
         if self._teardown_in_flight:
             return
-        self.bind_graph_generation(graph_generation)
+        self._graph_generation = graph_generation
         epoch = self._service.begin_connect()
 
         def operation() -> object:
@@ -124,11 +124,12 @@ class ExchangeStateController(QObject):
         self._service.shutdown_bounded(wait_s=wait_s)
 
     def _disconnect_local_and_maybe_teardown(self) -> None:
+        if self._teardown_in_flight:
+            self.state_changed.emit(self._service.state)
+            return
         self._service.invalidate_local_state()
         self.state_changed.emit(self._service.state)
         if not self._service.worker_client().is_running:
-            return
-        if self._teardown_in_flight:
             return
         self._teardown_in_flight = True
         self._start(
@@ -176,7 +177,11 @@ class ExchangeStateController(QObject):
         self._workers.discard(worker)
         if name == "disconnect":
             self._teardown_in_flight = False
-        if not self._completion_is_current(graph_generation, operation_epoch):
+        if not self._completion_is_current(
+            graph_generation,
+            operation_epoch,
+            operation_name=name,
+        ):
             return
         self.state_changed.emit(self._service.state)
 
@@ -192,7 +197,11 @@ class ExchangeStateController(QObject):
         self._workers.discard(worker)
         if name == "disconnect":
             self._teardown_in_flight = False
-        if not self._completion_is_current(graph_generation, operation_epoch):
+        if not self._completion_is_current(
+            graph_generation,
+            operation_epoch,
+            operation_name=name,
+        ):
             return
         self.operation_failed.emit(name, message)
         self.state_changed.emit(self._service.state)
@@ -201,8 +210,11 @@ class ExchangeStateController(QObject):
         self,
         graph_generation: int,
         operation_epoch: int,
+        *,
+        operation_name: str,
     ) -> bool:
-        return (
-            graph_generation == self._graph_generation
-            and operation_epoch == self._service.lifecycle_epoch
-        )
+        if operation_epoch != self._service.lifecycle_epoch:
+            return False
+        if operation_name == "disconnect":
+            return True
+        return graph_generation == self._graph_generation
