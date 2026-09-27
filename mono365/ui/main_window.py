@@ -742,7 +742,11 @@ class MainWindow(QMainWindow):
             self._action_flow.clear_plan()
             self._action_center_view.show_plan(None, None)
             return
-        self._action_flow.configure_offboarding(dialog.options, inventory)
+        self._action_flow.configure_offboarding(
+            dialog.options,
+            inventory,
+            session.granted_capabilities,
+        )
         dialog.deleteLater()
         self._refresh_action_center()
 
@@ -802,9 +806,16 @@ class MainWindow(QMainWindow):
             options = self._action_flow.offboarding_options
             inventory = self._action_flow.offboarding_inventory
             if options is not None and inventory is not None:
+                session = self._graph_controller.service.session
+                granted = (
+                    session.granted_capabilities
+                    if session is not None
+                    else frozenset()
+                )
                 offboarding_confirmation = format_offboarding_confirmation_summary(
                     options,
                     inventory,
+                    granted=granted,
                 )
         dialog = ActionConfirmDialog(
             plan,

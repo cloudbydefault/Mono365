@@ -4,6 +4,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from mono365.actions.offboarding_group_scope import GroupExecutionScope
 
 from mono365.actions.offboarding_advanced_inventory import (
     AccessPackageAssignmentInventory,
@@ -27,6 +31,7 @@ class GroupMembershipInventory:
     action: GroupMembershipAction
     protection_reason: str | None = None
     status_label: str = ""
+    is_role_assignable: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,10 +76,40 @@ class OffboardingUserInventory:
         return self.groups_membership_complete and self.groups_metadata_complete
 
     @property
-    def removable_group_count(self) -> int:
-        return sum(
-            1 for item in self.groups if item.action is GroupMembershipAction.REMOVABLE
+    def standard_removable_groups(self) -> tuple[GroupMembershipInventory, ...]:
+        return tuple(
+            item
+            for item in self.groups
+            if item.action is GroupMembershipAction.REMOVABLE and not item.is_role_assignable
         )
+
+    @property
+    def role_assignable_groups(self) -> tuple[GroupMembershipInventory, ...]:
+        return tuple(item for item in self.groups if item.is_role_assignable)
+
+    @property
+    def non_removable_protected_groups(self) -> tuple[GroupMembershipInventory, ...]:
+        return tuple(
+            item
+            for item in self.groups
+            if item.action is GroupMembershipAction.PROTECTED and not item.is_role_assignable
+        )
+
+    @property
+    def standard_removable_group_count(self) -> int:
+        return len(self.standard_removable_groups)
+
+    @property
+    def role_assignable_group_count(self) -> int:
+        return len(self.role_assignable_groups)
+
+    @property
+    def non_removable_protected_group_count(self) -> int:
+        return len(self.non_removable_protected_groups)
+
+    @property
+    def removable_group_count(self) -> int:
+        return self.standard_removable_group_count
 
     @property
     def protected_group_count(self) -> int:
@@ -112,6 +147,7 @@ class OffboardingUserInventory:
 @dataclass(frozen=True, slots=True)
 class OffboardingInventory:
     users: tuple[OffboardingUserInventory, ...]
+    group_execution_scope: GroupExecutionScope | None = None
 
     def groups_cleanup_allowed(self) -> bool:
         if not self.users:

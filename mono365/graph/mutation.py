@@ -26,6 +26,12 @@ _MEMBER_REF_PATTERN = re.compile(
     r"^/groups/[^/]+/members/[^/]+/\$ref$",
     re.IGNORECASE,
 )
+_ROLE_ASSIGNABLE_MEMBER_REF_CAPABILITIES = frozenset(
+    {
+        GraphCapability.GROUP_MEMBERS_READWRITE,
+        GraphCapability.DIRECTORY_ROLE_ASSIGNMENT_READWRITE,
+    }
+)
 _MANAGER_REF_PATTERN = re.compile(
     r"^/users/[^/]+/manager/\$ref$",
     re.IGNORECASE,
@@ -113,6 +119,22 @@ class GraphMutationClient:
             json_body=None,
         )
 
+    def delete_role_assignable_group_member_reference(
+        self,
+        path: str,
+    ) -> GraphMutationResult:
+        safe_path = "/" + path.lstrip("/")
+        if _MEMBER_REF_PATTERN.fullmatch(safe_path) is None:
+            raise ValueError(
+                "Only group membership reference deletions are permitted."
+            )
+        return self._request(
+            "DELETE",
+            safe_path,
+            capabilities=_ROLE_ASSIGNABLE_MEMBER_REF_CAPABILITIES,
+            json_body=None,
+        )
+
     def delete_user_manager_reference(
         self,
         path: str,
@@ -162,11 +184,20 @@ class GraphMutationClient:
         method: str,
         path: str,
         *,
-        capability: GraphCapability,
+        capability: GraphCapability | None = None,
+        capabilities: frozenset[GraphCapability] | None = None,
         json_body: Mapping[str, object] | None,
     ) -> GraphMutationResult:
         safe_path = "/" + path.lstrip("/")
-        token = self._auth.acquire_access_token(frozenset({capability}))
+        if capabilities is None:
+            if capability is None:
+                raise ValueError("A Graph capability is required for mutation.")
+            scope = frozenset({capability})
+        else:
+            if capability is not None:
+                raise ValueError("Pass either capability or capabilities, not both.")
+            scope = capabilities
+        token = self._auth.acquire_access_token(scope)
         refreshed = False
         started = time.monotonic()
         try:
@@ -195,7 +226,7 @@ class GraphMutationClient:
 
         if response.status_code == 401 and not refreshed:
             token = self._auth.acquire_access_token(
-                frozenset({capability}),
+                scope,
                 force_refresh=True,
             )
             refreshed = True

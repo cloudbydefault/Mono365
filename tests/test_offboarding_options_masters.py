@@ -251,7 +251,7 @@ def test_zero_groups_disables_checkbox_with_reason(qapp) -> None:
     )
     dialog = _dialog(inventory)
     assert not dialog._groups.isEnabled()
-    assert "No removable direct group memberships" in dialog._groups_reason.text()
+    assert "No direct group memberships can be removed" in dialog._groups_reason.text()
 
 
 def test_incomplete_discovery_shows_incomplete_not_zero_message(qapp) -> None:

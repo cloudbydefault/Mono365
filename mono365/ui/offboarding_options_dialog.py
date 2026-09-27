@@ -21,10 +21,13 @@ from PyQt6.QtWidgets import (
 )
 
 from mono365.actions.offboarding_config import OffboardingOptions
-from mono365.actions.offboarding_inventory import (
-    GroupMembershipAction,
-    OffboardingInventory,
+from mono365.actions.offboarding_group_scope import (
+    format_group_checkbox_counts,
+    format_role_assignable_helper_copy,
+    group_cleanup_actionable,
+    group_tab_action_label,
 )
+from mono365.actions.offboarding_inventory import OffboardingInventory
 from mono365.actions.plan import ActionPlanTarget, TargetEligibility
 from mono365.graph.capabilities import GraphCapability
 from mono365.graph.models import GraphSession
@@ -87,9 +90,11 @@ class OffboardingOptionsDialog(QDialog):
         core_layout.addWidget(_muted("Required for Member users."))
         layout.addWidget(core)
 
-        removable, protected = _group_counts(inventory)
+        group_counts = format_group_checkbox_counts(inventory, self._granted)
         direct, inherited = _license_counts(inventory)
-        self._removable_groups = removable
+        self._group_cleanup_actionable = group_cleanup_actionable(
+            inventory, self._granted
+        )
         self._direct_licenses = direct
         self._has_manager = _inventory_has_manager(inventory)
 
@@ -106,9 +111,9 @@ class OffboardingOptionsDialog(QDialog):
 
         access = QGroupBox("Access cleanup")
         access_layout = QVBoxLayout(access)
-        self._groups = QCheckBox("Remove removable direct group memberships")
+        self._groups = QCheckBox("Remove direct group memberships")
         self._groups.setText(
-            f"Remove removable direct group memberships\n{removable} removable · {protected} protected"
+            f"Remove direct group memberships\n{group_counts}"
         )
         self._licenses = QCheckBox("Remove directly assigned licenses")
         self._licenses.setText(
@@ -118,6 +123,13 @@ class OffboardingOptionsDialog(QDialog):
         self._groups_reason = _muted("")
         self._groups_reason.hide()
         access_layout.addWidget(self._groups_reason)
+        role_assignable_helper = format_role_assignable_helper_copy(inventory)
+        self._groups_role_assignable_helper = _muted(role_assignable_helper or "")
+        if role_assignable_helper:
+            self._groups_role_assignable_helper.show()
+        else:
+            self._groups_role_assignable_helper.hide()
+        access_layout.addWidget(self._groups_role_assignable_helper)
         access_layout.addWidget(self._licenses)
         self._licenses_reason = _muted("")
         self._licenses_reason.hide()
@@ -214,7 +226,7 @@ class OffboardingOptionsDialog(QDialog):
 
         details = QGroupBox("Discovery details")
         tabs = QTabWidget()
-        tabs.addTab(_groups_table(inventory), "Groups")
+        tabs.addTab(_groups_table(inventory, self._granted), "Groups")
         tabs.addTab(_licenses_table(inventory), "Licenses")
         tabs.addTab(_enterprise_apps_table(inventory), "Enterprise Apps")
         tabs.addTab(_access_packages_table(inventory), "Access Packages")
@@ -245,8 +257,8 @@ class OffboardingOptionsDialog(QDialog):
             self._groups.setToolTip(groups_reason)
             self._groups_reason.setText(groups_reason)
             self._groups_reason.show()
-        elif self._removable_groups == 0:
-            reason = "No removable direct group memberships."
+        elif not self._group_cleanup_actionable:
+            reason = "No direct group memberships can be removed with current permissions."
             self._groups.setEnabled(False)
             self._groups.setToolTip(reason)
             self._groups_reason.setText(reason)
@@ -590,27 +602,20 @@ def _muted(text: str) -> QLabel:
     return label
 
 
-def _group_counts(inventory: OffboardingInventory) -> tuple[int, int]:
-    removable = sum(entry.removable_group_count for entry in inventory.users)
-    protected = sum(entry.protected_group_count for entry in inventory.users)
-    return removable, protected
-
-
 def _license_counts(inventory: OffboardingInventory) -> tuple[int, int]:
     direct = sum(entry.direct_license_count for entry in inventory.users)
     inherited = sum(entry.inherited_license_count for entry in inventory.users)
     return direct, inherited
 
 
-def _groups_table(inventory: OffboardingInventory) -> QTableWidget:
+def _groups_table(
+    inventory: OffboardingInventory,
+    granted: frozenset[GraphCapability],
+) -> QTableWidget:
     rows = []
     for user in inventory.users:
         for group in user.groups:
-            action = (
-                "Remove if selected"
-                if group.action is GroupMembershipAction.REMOVABLE
-                else "Preserve"
-            )
+            action = group_tab_action_label(group, granted)
             rows.append(
                 (
                     user.display_name,

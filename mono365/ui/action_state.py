@@ -232,23 +232,32 @@ class ActionFlowController(QObject):
     def offboarding_preview_summary(self) -> str | None:
         if self._offboarding_options is None or self._offboarding_inventory is None:
             return None
+        session = self._require_session()
         return format_offboarding_preview_summary(
             self._offboarding_options,
             self._offboarding_inventory,
+            granted=session.granted_capabilities,
         )
 
     def configure_offboarding(
         self,
         options: OffboardingOptions,
         inventory: OffboardingInventory,
+        granted: frozenset | None = None,
     ) -> None:
+        from mono365.actions.offboarding_group_scope import attach_group_execution_scope
+
+        session = self._require_session()
+        granted_caps = granted or session.granted_capabilities
+        inventory = attach_group_execution_scope(inventory, options, granted_caps)
         validate_offboarding_configuration(options, inventory)
         self._offboarding_options = options
         self._offboarding_inventory = inventory
         if self._plan is not None:
-            caps = offboarding_capabilities_for_options(options, inventory)
+            caps = offboarding_capabilities_for_options(
+                options, inventory, granted_caps
+            )
             self._plan = self._plan.with_required_capabilities(caps)
-            session = self._require_session()
             self._run_preflight(session)
 
     def clear_offboarding_configuration(self) -> None:

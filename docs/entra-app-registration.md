@@ -125,7 +125,8 @@ separately; missing optional permissions do not fail the Graph connection:
 | --- | --- |
 | `GroupMember.Read.All` | Enumerate direct group memberships for offboarding preview |
 | `Group.Read.All` | Read authoritative group metadata for safe removable vs protected classification (required only when optional group cleanup is selected) |
-| `GroupMember.ReadWrite.All` | Remove direct group memberships (`DELETE .../members/.../$ref` only; no user or group delete) |
+| `GroupMember.ReadWrite.All` | Remove ordinary direct group memberships (`DELETE .../members/.../$ref` only; no user or group delete) |
+| `RoleManagement.ReadWrite.Directory` | Additionally required to remove direct memberships from role-assignable groups (same `.../members/.../$ref` path; membership only) |
 | `LicenseAssignment.ReadWrite.All` | Remove directly assigned licenses (`assignLicense`) |
 
 `Group.Read.All` is optional for core Offboarding (disable account and revoke sessions).
@@ -133,8 +134,10 @@ Mono365 requires it together with `GroupMember.Read.All` and `GroupMember.ReadWr
 before optional direct group membership removal is offered.
 
 Group membership removal and license assignment changes are role-sensitive.
-Mono365 surfaces Graph `403` responses as safe authorization failures without
-inferring Entra administrator roles.
+Role-assignable group membership changes also require a supported Entra
+administrator role for the signed-in operator; Mono365 does not verify that
+role. Mono365 surfaces Graph `403` responses as safe authorization failures
+without inferring Entra administrator roles.
 
 Optional **advanced Offboarding** permissions (v0.8). Probed separately; all
 default OFF in the Offboarding options dialog. Missing scopes do not fail

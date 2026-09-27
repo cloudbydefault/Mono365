@@ -78,8 +78,15 @@ FOUNDATION or PLANNED.
 **Core (always):** disable account; revoke sign-in sessions (skipped for external
 users with explicit warning).
 
-**Optional (operator opt-in):** remove removable direct group memberships;
-remove directly assigned licenses.
+**Optional (operator opt-in):** remove direct group memberships (supported
+ordinary direct cloud groups plus direct role-assignable group memberships when
+privileged Graph access is available); remove directly assigned licenses.
+
+Mono365 preserves dynamic, on-premises synchronized, distribution,
+mail-enabled security, and unverifiable groups. Role-assignable membership removal
+uses an explicit privileged Graph boundary and pre-mutation metadata
+revalidation (safer than legacy Coco group enumeration alone). Exchange/DL
+cleanup is not in v0.8.
 
 **Validated manually** against the real test tenant (PR #13).
 

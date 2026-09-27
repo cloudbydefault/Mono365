@@ -3,7 +3,14 @@
 from __future__ import annotations
 
 from mono365.actions.offboarding_config import OffboardingOptions
+from mono365.actions.offboarding_group_scope import (
+    ROLE_ASSIGNABLE_GROUP_CONFIRMATION_WARNING,
+    format_group_checkbox_counts,
+    inventory_group_totals,
+    targeted_group_totals,
+)
 from mono365.actions.offboarding_inventory import OffboardingInventory
+from mono365.graph.capabilities import GraphCapability
 
 _OFFBOARDING_ACCESS_WARNING = (
     "These changes can remove access to Microsoft 365 applications, Teams, "
@@ -14,8 +21,10 @@ _OFFBOARDING_ACCESS_WARNING = (
 def format_offboarding_preview_summary(
     options: OffboardingOptions,
     inventory: OffboardingInventory,
+    *,
+    granted: frozenset[GraphCapability] | None = None,
 ) -> str:
-    removable, protected, direct, inherited = _inventory_totals(inventory)
+    _, _, direct, inherited = _license_totals(inventory)
     lines = [
         "Core:",
         "✓ Disable account",
@@ -23,18 +32,37 @@ def format_offboarding_preview_summary(
         "",
         "Access cleanup:",
     ]
+    disc_summary = format_group_checkbox_counts(inventory, granted or frozenset())
     if options.remove_direct_groups:
-        lines.append(
-            f"✓ Remove {removable} removable direct group membership"
-            f"{'' if removable == 1 else 's'}"
+        std_rm, role_rm, role_preserved, other_preserved = targeted_group_totals(
+            options, inventory, granted
         )
-        lines.append(
-            f"  {protected} protected membership"
-            f"{'' if protected == 1 else 's'} will be preserved"
-        )
+        if std_rm:
+            lines.append(
+                f"✓ Remove {std_rm} standard group membership"
+                f"{'' if std_rm == 1 else 's'}"
+            )
+        if role_rm:
+            lines.append(
+                f"✓ Remove {role_rm} role-assignable group membership"
+                f"{'' if role_rm == 1 else 's'} (privileged)"
+            )
+        if role_preserved:
+            lines.append(
+                f"— Preserve {role_preserved} role-assignable group membership"
+                f"{'' if role_preserved == 1 else 's'}"
+            )
+            lines.append(
+                "  Privileged role-management access is not available"
+            )
+        if other_preserved:
+            suffix = " other protected membership preserved"
+            if other_preserved != 1:
+                suffix = " other protected memberships preserved"
+            lines.append(f"{other_preserved}{suffix}")
     else:
         lines.append("— Direct group cleanup not selected")
-        lines.append(f"  {removable} removable · {protected} protected discovered")
+        lines.append(f"  {disc_summary} discovered")
     if options.remove_direct_licenses:
         lines.append(
             f"✓ Remove {direct} directly assigned license"
@@ -105,8 +133,10 @@ def format_offboarding_preview_summary(
 def format_offboarding_confirmation_summary(
     options: OffboardingOptions,
     inventory: OffboardingInventory,
+    *,
+    granted: frozenset[GraphCapability] | None = None,
 ) -> str:
-    removable, protected, direct, inherited = _inventory_totals(inventory)
+    _, _, direct, inherited = _license_totals(inventory)
     account_count = len(inventory.users)
     member_targets, external_targets = _revoke_target_counts(inventory)
     lines = ["This will:", ""]
@@ -115,11 +145,21 @@ def format_offboarding_confirmation_summary(
         f"{'' if account_count == 1 else 's'}"
     )
     lines.extend(_revoke_confirmation_lines(member_targets, external_targets))
+    role_rm = 0
     if options.remove_direct_groups:
-        lines.append(
-            f"✓ Remove {removable} direct group membership"
-            f"{'' if removable == 1 else 's'}"
+        std_rm, role_rm, role_preserved, other_preserved = targeted_group_totals(
+            options, inventory, granted
         )
+        if std_rm:
+            lines.append(
+                f"✓ Remove {std_rm} standard group membership"
+                f"{'' if std_rm == 1 else 's'}"
+            )
+        if role_rm:
+            lines.append(
+                f"✓ Remove {role_rm} role-assignable group membership"
+                f"{'' if role_rm == 1 else 's'}"
+            )
     if options.remove_direct_licenses:
         lines.append(
             f"✓ Remove {direct} directly assigned license"
@@ -153,14 +193,25 @@ def format_offboarding_confirmation_summary(
         )
     lines.append("")
     lines.append("Preserved:")
+    if options.remove_direct_groups:
+        _, _, role_preserved, other_preserved = targeted_group_totals(
+            options, inventory, granted
+        )
+        preserved_groups = other_preserved + role_preserved
+    else:
+        _, role_assignable, preserved_groups = inventory_group_totals(inventory)
+        preserved_groups = preserved_groups + role_assignable
     lines.append(
-        f"{protected} protected group membership"
-        f"{'' if protected == 1 else 's'}"
+        f"{preserved_groups} protected group membership"
+        f"{'' if preserved_groups == 1 else 's'}"
     )
     lines.append(
         f"{inherited} group-inherited license"
         f"{'' if inherited == 1 else 's'}"
     )
+    if role_rm:
+        lines.append("")
+        lines.append(ROLE_ASSIGNABLE_GROUP_CONFIRMATION_WARNING)
     if options.remove_direct_directory_roles or options.remove_eligible_directory_roles:
         lines.append("")
         lines.append(
@@ -180,14 +231,17 @@ def _advanced_totals(inventory: OffboardingInventory) -> tuple[int, int, int, in
     return direct_apps, inherited_apps, packages, direct_roles, eligible
 
 
-def _inventory_totals(
+def _license_totals(
     inventory: OffboardingInventory,
 ) -> tuple[int, int, int, int]:
-    removable = sum(user.removable_group_count for user in inventory.users)
-    protected = sum(user.protected_group_count for user in inventory.users)
+    standard = sum(user.standard_removable_group_count for user in inventory.users)
+    role_assignable = sum(user.role_assignable_group_count for user in inventory.users)
+    preserved = sum(
+        user.non_removable_protected_group_count for user in inventory.users
+    )
     direct = sum(user.direct_license_count for user in inventory.users)
     inherited = sum(user.inherited_license_count for user in inventory.users)
-    return removable, protected, direct, inherited
+    return standard, role_assignable, direct, inherited
 
 
 def _revoke_target_counts(
@@ -232,8 +286,9 @@ def _per_user_scope_lines(inventory: OffboardingInventory) -> list[str]:
 def _per_user_line(user) -> str:
     return (
         f"{user.display_name}: "
-        f"{user.removable_group_count} removable groups · "
-        f"{user.protected_group_count} protected · "
+        f"{user.standard_removable_group_count} standard groups · "
+        f"{user.role_assignable_group_count} role-assignable · "
+        f"{user.non_removable_protected_group_count} preserved · "
         f"{user.direct_license_count} direct licenses · "
         f"{user.inherited_license_count} inherited"
     )

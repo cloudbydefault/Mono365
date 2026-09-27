@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from mono365.actions.offboarding_config import OffboardingOptions
-from mono365.actions.offboarding_inventory import (
-    GroupMembershipAction,
-    OffboardingUserInventory,
+from mono365.actions.offboarding_group_scope import GroupExecutionScope
+from mono365.actions.offboarding_inventory import OffboardingUserInventory
+from mono365.actions.operations_offboarding_role_assignable import (
+    execute_remove_role_assignable_group_membership,
 )
 from mono365.actions.offboarding_policy import external_revoke_skip_message, is_external_user
 from mono365.actions.operations import execute_disable_user, execute_revoke_sessions
@@ -35,6 +36,7 @@ def execute_offboard_user(
     *,
     options: OffboardingOptions,
     inventory: OffboardingUserInventory | None,
+    group_scope: GroupExecutionScope | None = None,
 ) -> tuple[ActionTargetResult, ...]:
     results: list[ActionTargetResult] = []
     if target.live_user is not None and target.live_user.account_enabled is False:
@@ -80,7 +82,9 @@ def execute_offboard_user(
         )
 
     if options.remove_direct_groups:
-        results.extend(_run_group_cleanup(target, mutation, client, inventory))
+        results.extend(
+            _run_group_cleanup(target, mutation, client, inventory, group_scope)
+        )
     if options.remove_manager:
         results.extend(_run_manager_cleanup(target, mutation, client, inventory))
     if options.remove_enterprise_app_assignments:
@@ -102,6 +106,7 @@ def _run_group_cleanup(
     mutation: GraphMutationClient,
     client: GraphClient,
     inventory: OffboardingUserInventory | None,
+    group_scope: GroupExecutionScope | None,
 ) -> list[ActionTargetResult]:
     if inventory is None or not inventory.groups_discovery_complete:
         return [
@@ -111,19 +116,30 @@ def _run_group_cleanup(
                 "Group discovery was incomplete; no membership changes were made.",
             )
         ]
+    if group_scope is None or target.object_id is None:
+        return []
     results: list[ActionTargetResult] = []
-    for group in inventory.groups:
-        if group.action is not GroupMembershipAction.REMOVABLE:
-            continue
-        results.append(
-            execute_remove_group_membership(
-                target,
-                mutation,
-                client,
-                group_id=group.group_id,
-                group_display_name=group.display_name,
+    for removal in group_scope.removals_for_user(target.object_id):
+        if removal.privileged:
+            results.append(
+                execute_remove_role_assignable_group_membership(
+                    target,
+                    mutation,
+                    client,
+                    group_id=removal.group_id,
+                    group_display_name=removal.group_display_name,
+                )
             )
-        )
+        else:
+            results.append(
+                execute_remove_group_membership(
+                    target,
+                    mutation,
+                    client,
+                    group_id=removal.group_id,
+                    group_display_name=removal.group_display_name,
+                )
+            )
     return results
 
 

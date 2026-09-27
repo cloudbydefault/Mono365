@@ -46,6 +46,7 @@ def offboarding_core_capabilities(
 def offboarding_capabilities_for_options(
     options: OffboardingOptions,
     inventory: OffboardingInventory,
+    granted: frozenset[GraphCapability] | None = None,
 ) -> frozenset[GraphCapability]:
     caps = set(offboarding_core_capabilities(inventory))
     if options.remove_direct_groups:
@@ -56,6 +57,11 @@ def offboarding_capabilities_for_options(
                 GraphCapability.GROUP_MEMBERS_READWRITE,
             }
         )
+        from mono365.actions.offboarding_group_scope import resolve_group_execution_scope
+
+        scope = resolve_group_execution_scope(options, inventory, granted)
+        if any(item.privileged for item in scope.removals):
+            caps.add(GraphCapability.DIRECTORY_ROLE_ASSIGNMENT_READWRITE)
     if options.remove_direct_licenses:
         caps.add(GraphCapability.LICENSE_ASSIGNMENT_READWRITE)
     if options.remove_manager:
@@ -117,7 +123,8 @@ def validate_offboarding_execution(
 def format_offboarding_preview_summary(
     options: OffboardingOptions,
     inventory: OffboardingInventory,
+    granted: frozenset[GraphCapability] | None = None,
 ) -> str:
     from mono365.actions.offboarding_preview import format_offboarding_preview_summary as _format
 
-    return _format(options, inventory)
+    return _format(options, inventory, granted=granted)
