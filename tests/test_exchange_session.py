@@ -98,6 +98,28 @@ def test_invalidate_clears_binding() -> None:
     assert service.state.status is ExchangeSessionStatus.DISCONNECTED
 
 
+def test_teardown_remote_does_not_increment_lifecycle_epoch() -> None:
+    worker = MagicMock()
+    worker.is_running = True
+    service = ExchangeSessionService(worker=worker)
+    service.invalidate_local_state()
+    epoch = service.lifecycle_epoch
+    service.teardown_remote_best_effort()
+    assert service.lifecycle_epoch == epoch
+    worker.shutdown.assert_called_once()
+
+
+def test_disconnect_best_effort_invalidates_once_then_teardown() -> None:
+    worker = MagicMock()
+    worker.is_running = True
+    service = ExchangeSessionService(worker=worker)
+    start_epoch = service.lifecycle_epoch
+    service.disconnect_best_effort()
+    assert service.lifecycle_epoch == start_epoch + 1
+    assert service.state.status is ExchangeSessionStatus.DISCONNECTED
+    worker.shutdown.assert_called_once()
+
+
 def test_shutdown_bounded_uses_worker_bounded_path() -> None:
     worker = MagicMock()
     worker.is_running = True

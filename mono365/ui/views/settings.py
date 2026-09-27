@@ -214,10 +214,23 @@ class SettingsView(QWidget):
         self.exchange_status.setText("\n".join(lines) if lines else "—")
 
     def set_exchange_connecting(self, connecting: bool) -> None:
-        self.exchange_connect_button.setEnabled(not connecting)
-        self.exchange_connect_button.setText(
-            "Connecting…" if connecting else "Connect Exchange Online"
-        )
+        if connecting:
+            self.set_exchange_operation_started("connect")
+        else:
+            self.reset_exchange_operation_buttons(connected=False)
+
+    def set_exchange_operation_started(self, operation: str) -> None:
+        self.exchange_disconnect_button.setEnabled(False)
+        self.exchange_connect_button.setEnabled(False)
+        if operation == "connect":
+            self.exchange_connect_button.setText("Connecting…")
+        elif operation == "disconnect":
+            self.exchange_connect_button.setText("Disconnecting…")
+
+    def reset_exchange_operation_buttons(self, *, connected: bool) -> None:
+        self.exchange_connect_button.setText("Connect Exchange Online")
+        self.exchange_connect_button.setEnabled(True)
+        self.exchange_disconnect_button.setEnabled(connected)
 
     def set_graph_connecting(self, connecting: bool) -> None:
         connection = getattr(self, "_connection", None)

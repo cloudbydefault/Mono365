@@ -73,6 +73,10 @@ class ExchangeStateController(QObject):
     def service(self) -> ExchangeSessionService:
         return self._service
 
+    @property
+    def teardown_in_flight(self) -> bool:
+        return self._teardown_in_flight
+
     def bind_graph_generation(self, generation: int) -> None:
         if generation == self._graph_generation:
             return
@@ -90,6 +94,8 @@ class ExchangeStateController(QObject):
         graph_tenant_id: str,
         graph_generation: int,
     ) -> None:
+        if self._teardown_in_flight:
+            return
         self.bind_graph_generation(graph_generation)
         epoch = self._service.begin_connect()
 
@@ -127,7 +133,7 @@ class ExchangeStateController(QObject):
         self._teardown_in_flight = True
         self._start(
             "disconnect",
-            self._service.disconnect_best_effort,
+            self._service.teardown_remote_best_effort,
             graph_generation=self._graph_generation,
             operation_epoch=self._service.lifecycle_epoch,
         )

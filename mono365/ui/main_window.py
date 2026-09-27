@@ -222,7 +222,7 @@ class MainWindow(QMainWindow):
         )
         self._exchange_controller.state_changed.connect(self._refresh_exchange_settings)
         self._exchange_controller.operation_started.connect(
-            lambda _name: self._settings_view.set_exchange_connecting(True)
+            self._handle_exchange_operation_started
         )
         self._exchange_controller.operation_failed.connect(
             self._handle_exchange_operation_failed
@@ -547,6 +547,8 @@ class MainWindow(QMainWindow):
         self._refresh_exchange_settings(self._exchange_service.state)
 
     def _handle_exchange_connect(self) -> None:
+        if self._exchange_controller.teardown_in_flight:
+            return
         session = self._graph_controller.service.session
         if session is None or session.operator is None:
             inform_action_blocked(
@@ -567,8 +569,10 @@ class MainWindow(QMainWindow):
             graph_generation=self._graph_controller.service.generation,
         )
 
+    def _handle_exchange_operation_started(self, operation: str) -> None:
+        self._settings_view.set_exchange_operation_started(operation)
+
     def _handle_exchange_operation_failed(self, _name: str, message: str) -> None:
-        self._settings_view.set_exchange_connecting(False)
         self._refresh_exchange_settings(self._exchange_service.state)
         if message:
             self._settings_view.update_exchange_status(
@@ -613,12 +617,14 @@ class MainWindow(QMainWindow):
         return tuple(lines)
 
     def _refresh_exchange_settings(self, _state: object) -> None:
-        self._settings_view.set_exchange_connecting(False)
         self._settings_view.update_exchange_status(self._exchange_settings_lines())
         connected = (
             self._exchange_service.state.status is ExchangeSessionStatus.CONNECTED
         )
-        self._settings_view.exchange_disconnect_button.setEnabled(connected)
+        if self._exchange_controller.teardown_in_flight:
+            self._settings_view.set_exchange_operation_started("disconnect")
+        else:
+            self._settings_view.reset_exchange_operation_buttons(connected=connected)
 
     def closeEvent(self, event) -> None:  # noqa: N802
         self._exchange_controller.shutdown_bounded(wait_s=2.0)

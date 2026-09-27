@@ -206,14 +206,18 @@ class ExchangeSessionService:
     def disconnect(self) -> None:
         self.disconnect_best_effort()
 
-    def disconnect_best_effort(self) -> None:
+    def teardown_remote_best_effort(self) -> None:
+        """Remote Disconnect-ExchangeOnline + worker shutdown only (no epoch bump)."""
         if self._worker.is_running:
             try:
                 self._worker.request("disconnect_exchange", timeout_s=5.0)
             except Exception:
                 pass
         self._worker.shutdown(wait_s=2.0)
+
+    def disconnect_best_effort(self) -> None:
         self.invalidate_local_state()
+        self.teardown_remote_best_effort()
 
     def shutdown_bounded(self, *, wait_s: float = 2.0) -> None:
         self.invalidate_local_state()
