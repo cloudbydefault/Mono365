@@ -100,8 +100,17 @@ remove eligible/PIM directory role assignments.
 **Out of v0.8:** Exchange Online / distribution list cleanup (planned v0.9);
 user deletion; group-inherited app roles; devices; Autopilot/Intune cleanup.
 
-**Status:** live-tenant validation completed for v0.8 scope (PR #14). Distribution
-list membership removal remains planned for v0.9 Exchange/DL offboarding.
+**Status:** live-tenant validation completed for v0.8 scope (PR #14).
+
+### Offboard users — v0.9 Exchange/DL scope
+
+**Exchange-managed direct memberships** (Distribution Groups and mail-enabled
+security groups) are discovered from Graph direct inventory, verified in Exchange
+Online when connected, and removed via a persistent PowerShell 7 worker using
+`Remove-DistributionGroupMember`. Mono365 does not tenant-wide enumerate every DL
+like legacy Coco; dynamic and on-premises mail groups remain preserved.
+
+**Status:** development until live validation (v0.9).
 
 ### Reset password — intentional differences from Coco
 

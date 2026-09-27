@@ -22,6 +22,7 @@ from PyQt6.QtWidgets import (
 
 from mono365.actions.offboarding_config import OffboardingOptions
 from mono365.actions.offboarding_group_scope import (
+    format_exchange_helper_copy,
     format_group_checkbox_counts,
     format_role_assignable_helper_copy,
     group_cleanup_actionable,
@@ -39,6 +40,8 @@ class OffboardingOptionsDialog(QDialog):
         targets: tuple[ActionPlanTarget, ...],
         inventory: OffboardingInventory,
         session: GraphSession,
+        *,
+        exchange_connected: bool = False,
         parent=None,
     ) -> None:
         super().__init__(parent)
@@ -50,6 +53,7 @@ class OffboardingOptionsDialog(QDialog):
         )
         self._inventory = inventory
         self._granted = session.granted_capabilities
+        self._exchange_connected = exchange_connected
         self._accepted_options: OffboardingOptions | None = None
 
         outer = QVBoxLayout(self)
@@ -90,10 +94,16 @@ class OffboardingOptionsDialog(QDialog):
         core_layout.addWidget(_muted("Required for Member users."))
         layout.addWidget(core)
 
-        group_counts = format_group_checkbox_counts(inventory, self._granted)
+        group_counts = format_group_checkbox_counts(
+            inventory,
+            self._granted,
+            exchange_cleanup_available=self._exchange_connected,
+        )
         direct, inherited = _license_counts(inventory)
         self._group_cleanup_actionable = group_cleanup_actionable(
-            inventory, self._granted
+            inventory,
+            self._granted,
+            exchange_cleanup_available=self._exchange_connected,
         )
         self._direct_licenses = direct
         self._has_manager = _inventory_has_manager(inventory)
@@ -130,6 +140,15 @@ class OffboardingOptionsDialog(QDialog):
         else:
             self._groups_role_assignable_helper.hide()
         access_layout.addWidget(self._groups_role_assignable_helper)
+        exchange_helper = format_exchange_helper_copy(
+            inventory, exchange_connected=self._exchange_connected
+        )
+        self._groups_exchange_helper = _muted(exchange_helper or "")
+        if exchange_helper:
+            self._groups_exchange_helper.show()
+        else:
+            self._groups_exchange_helper.hide()
+        access_layout.addWidget(self._groups_exchange_helper)
         access_layout.addWidget(self._licenses)
         self._licenses_reason = _muted("")
         self._licenses_reason.hide()
@@ -226,7 +245,10 @@ class OffboardingOptionsDialog(QDialog):
 
         details = QGroupBox("Discovery details")
         tabs = QTabWidget()
-        tabs.addTab(_groups_table(inventory, self._granted), "Groups")
+        tabs.addTab(
+            _groups_table(inventory, self._granted, self._exchange_connected),
+            "Groups",
+        )
         tabs.addTab(_licenses_table(inventory), "Licenses")
         tabs.addTab(_enterprise_apps_table(inventory), "Enterprise Apps")
         tabs.addTab(_access_packages_table(inventory), "Access Packages")
@@ -258,7 +280,17 @@ class OffboardingOptionsDialog(QDialog):
             self._groups_reason.setText(groups_reason)
             self._groups_reason.show()
         elif not self._group_cleanup_actionable:
-            reason = "No direct group memberships can be removed with current permissions."
+            exchange_only = sum(
+                user.exchange_candidate_group_count for user in self._inventory.users
+            )
+            if exchange_only and not self._exchange_connected:
+                reason = (
+                    f"{exchange_only} Exchange-managed membership"
+                    f"{'' if exchange_only == 1 else 's'} remain"
+                    ". Connect Exchange Online to include it."
+                )
+            else:
+                reason = "No direct group memberships can be removed with current permissions."
             self._groups.setEnabled(False)
             self._groups.setToolTip(reason)
             self._groups_reason.setText(reason)
@@ -611,11 +643,14 @@ def _license_counts(inventory: OffboardingInventory) -> tuple[int, int]:
 def _groups_table(
     inventory: OffboardingInventory,
     granted: frozenset[GraphCapability],
+    exchange_connected: bool,
 ) -> QTableWidget:
     rows = []
     for user in inventory.users:
         for group in user.groups:
-            action = group_tab_action_label(group, granted)
+            action = group_tab_action_label(
+                group, granted, exchange_connected=exchange_connected
+            )
             rows.append(
                 (
                     user.display_name,

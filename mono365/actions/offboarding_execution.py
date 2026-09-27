@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 from mono365.actions.offboarding_config import OffboardingOptions
-from mono365.actions.offboarding_group_scope import GroupExecutionScope
-from mono365.actions.offboarding_inventory import OffboardingUserInventory
+from mono365.actions.offboarding_group_scope import GroupExecutionScope, GroupRemovalKind
+from mono365.actions.offboarding_inventory import ExchangeGroupKind, OffboardingUserInventory
 from mono365.actions.operations_offboarding_role_assignable import (
     execute_remove_role_assignable_group_membership,
 )
@@ -21,8 +21,12 @@ from mono365.actions.operations_offboarding_advanced import (
     execute_remove_enterprise_app,
     execute_remove_manager,
 )
+from mono365.actions.operations_offboarding_exchange import (
+    execute_remove_exchange_group_membership,
+)
 from mono365.actions.plan import ActionTargetResult, TargetOutcome, VerificationState
 from mono365.actions.targets import ActionTarget
+from mono365.exchange.session import ExchangeSessionService
 from mono365.graph.client import GraphClient
 from mono365.graph.mutation import GraphMutationClient
 from mono365.graph.users import GraphUsers
@@ -37,6 +41,7 @@ def execute_offboard_user(
     options: OffboardingOptions,
     inventory: OffboardingUserInventory | None,
     group_scope: GroupExecutionScope | None = None,
+    exchange: ExchangeSessionService | None = None,
 ) -> tuple[ActionTargetResult, ...]:
     results: list[ActionTargetResult] = []
     if target.live_user is not None and target.live_user.account_enabled is False:
@@ -83,7 +88,15 @@ def execute_offboard_user(
 
     if options.remove_direct_groups:
         results.extend(
-            _run_group_cleanup(target, mutation, client, inventory, group_scope)
+            _run_standard_graph_cleanup(target, mutation, client, inventory, group_scope)
+        )
+        results.extend(
+            _run_exchange_group_cleanup(
+                target,
+                inventory,
+                group_scope,
+                exchange,
+            )
         )
     if options.remove_manager:
         results.extend(_run_manager_cleanup(target, mutation, client, inventory))
@@ -93,6 +106,10 @@ def execute_offboard_user(
         results.extend(_run_access_package_cleanup(target, mutation, client, inventory))
     if options.remove_direct_licenses:
         results.extend(_run_license_cleanup(target, mutation, client, inventory))
+    if options.remove_direct_groups:
+        results.extend(
+            _run_role_assignable_cleanup(target, mutation, client, inventory, group_scope)
+        )
     if options.remove_direct_directory_roles:
         results.extend(_run_direct_role_cleanup(target, mutation, client, inventory))
     if options.remove_eligible_directory_roles:
@@ -101,7 +118,7 @@ def execute_offboard_user(
     return tuple(results)
 
 
-def _run_group_cleanup(
+def _run_standard_graph_cleanup(
     target: ActionTarget,
     mutation: GraphMutationClient,
     client: GraphClient,
@@ -119,27 +136,79 @@ def _run_group_cleanup(
     if group_scope is None or target.object_id is None:
         return []
     results: list[ActionTargetResult] = []
-    for removal in group_scope.removals_for_user(target.object_id):
-        if removal.privileged:
-            results.append(
-                execute_remove_role_assignable_group_membership(
-                    target,
-                    mutation,
-                    client,
-                    group_id=removal.group_id,
-                    group_display_name=removal.group_display_name,
-                )
+    for removal in group_scope.removals_for_user_kind(
+        target.object_id, GroupRemovalKind.STANDARD
+    ):
+        results.append(
+            execute_remove_group_membership(
+                target,
+                mutation,
+                client,
+                group_id=removal.group_id,
+                group_display_name=removal.group_display_name,
             )
-        else:
-            results.append(
-                execute_remove_group_membership(
-                    target,
-                    mutation,
-                    client,
-                    group_id=removal.group_id,
-                    group_display_name=removal.group_display_name,
-                )
+        )
+    return results
+
+
+def _run_exchange_group_cleanup(
+    target: ActionTarget,
+    inventory: OffboardingUserInventory | None,
+    group_scope: GroupExecutionScope | None,
+    exchange: ExchangeSessionService | None,
+) -> list[ActionTargetResult]:
+    if inventory is None or group_scope is None or target.object_id is None:
+        return []
+    if exchange is None:
+        return []
+    results: list[ActionTargetResult] = []
+    group_kind_by_id = {
+        group.group_id: group.exchange_group_kind for group in inventory.groups
+    }
+    for removal in group_scope.removals_for_user_kind(
+        target.object_id, GroupRemovalKind.EXCHANGE
+    ):
+        results.append(
+            execute_remove_exchange_group_membership(
+                target,
+                exchange,
+                frozen_graph_group_id=removal.group_id,
+                group_display_name=removal.group_display_name,
+                exchange_identity=removal.exchange_identity,
+                primary_smtp=removal.primary_smtp_address,
+                exchange_group_kind=group_kind_by_id.get(
+                    removal.group_id, ExchangeGroupKind.DISTRIBUTION
+                ),
+                frozen_tenant_id=group_scope.frozen_tenant_id,
+                user_object_id=target.object_id,
+                user_upn=removal.target_upn or target.user_principal_name,
             )
+        )
+    return results
+
+
+def _run_role_assignable_cleanup(
+    target: ActionTarget,
+    mutation: GraphMutationClient,
+    client: GraphClient,
+    inventory: OffboardingUserInventory | None,
+    group_scope: GroupExecutionScope | None,
+) -> list[ActionTargetResult]:
+    if inventory is None or group_scope is None or target.object_id is None:
+        return []
+    results: list[ActionTargetResult] = []
+    for removal in group_scope.removals_for_user_kind(
+        target.object_id, GroupRemovalKind.ROLE_ASSIGNABLE
+    ):
+        results.append(
+            execute_remove_role_assignable_group_membership(
+                target,
+                mutation,
+                client,
+                group_id=removal.group_id,
+                group_display_name=removal.group_display_name,
+            )
+        )
     return results
 
 

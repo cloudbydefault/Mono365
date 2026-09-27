@@ -24,6 +24,12 @@ class GroupMembershipAction(str, Enum):
     PROTECTED = "protected"
 
 
+class ExchangeGroupKind(str, Enum):
+    NONE = "none"
+    DISTRIBUTION = "distribution"
+    MAIL_ENABLED_SECURITY = "mail_enabled_security"
+
+
 @dataclass(frozen=True, slots=True)
 class GroupMembershipInventory:
     group_id: str
@@ -32,6 +38,12 @@ class GroupMembershipInventory:
     protection_reason: str | None = None
     status_label: str = ""
     is_role_assignable: bool = False
+    exchange_managed: bool = False
+    exchange_group_kind: ExchangeGroupKind = ExchangeGroupKind.NONE
+    exchange_primary_smtp: str | None = None
+    exchange_verified: bool = False
+    exchange_verification_error: str | None = None
+    exchange_canonical_identity: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,11 +100,25 @@ class OffboardingUserInventory:
         return tuple(item for item in self.groups if item.is_role_assignable)
 
     @property
+    def exchange_candidate_groups(self) -> tuple[GroupMembershipInventory, ...]:
+        return tuple(item for item in self.groups if item.exchange_managed)
+
+    @property
+    def exchange_verified_groups(self) -> tuple[GroupMembershipInventory, ...]:
+        return tuple(
+            item
+            for item in self.groups
+            if item.exchange_managed and item.exchange_verified
+        )
+
+    @property
     def non_removable_protected_groups(self) -> tuple[GroupMembershipInventory, ...]:
         return tuple(
             item
             for item in self.groups
-            if item.action is GroupMembershipAction.PROTECTED and not item.is_role_assignable
+            if item.action is GroupMembershipAction.PROTECTED
+            and not item.is_role_assignable
+            and not item.exchange_managed
         )
 
     @property
@@ -106,6 +132,14 @@ class OffboardingUserInventory:
     @property
     def non_removable_protected_group_count(self) -> int:
         return len(self.non_removable_protected_groups)
+
+    @property
+    def exchange_candidate_group_count(self) -> int:
+        return len(self.exchange_candidate_groups)
+
+    @property
+    def exchange_verified_group_count(self) -> int:
+        return len(self.exchange_verified_groups)
 
     @property
     def removable_group_count(self) -> int:

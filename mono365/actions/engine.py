@@ -29,6 +29,7 @@ from mono365.actions.offboarding_policy import (
     is_external_user,
     offboard_self_block_reason,
 )
+from mono365.exchange.session import ExchangeSessionService
 from mono365.graph.client import GraphClient
 from mono365.actions.ephemeral import EphemeralCredential
 from mono365.actions.operations import execute_disable_user, execute_revoke_sessions
@@ -211,6 +212,7 @@ class ActionEngine:
         offboarding_options: OffboardingOptions | None = None,
         offboarding_inventory: OffboardingInventory | None = None,
         graph_client: GraphClient | None = None,
+        exchange: ExchangeSessionService | None = None,
     ) -> tuple[ActionPlan, ActionExecutionResult, tuple[EphemeralCredential, ...]]:
         if plan.execution_started:
             if plan.status is not ActionStatus.EXECUTING:
@@ -313,6 +315,7 @@ class ActionEngine:
                     options=offboarding_options,
                     inventory=user_inventory,
                     group_scope=group_scope,
+                    exchange=exchange,
                 )
                 results.extend(step_results)
             else:

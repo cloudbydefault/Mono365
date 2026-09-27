@@ -31,6 +31,8 @@ class SettingsView(QWidget):
     graph_connect_requested = pyqtSignal()
     graph_sign_out_requested = pyqtSignal()
     deployment_setup_requested = pyqtSignal()
+    exchange_connect_requested = pyqtSignal()
+    exchange_disconnect_requested = pyqtSignal()
 
     def __init__(self, paths: AppPaths, settings: AppSettings) -> None:
         super().__init__()
@@ -132,11 +134,32 @@ class SettingsView(QWidget):
         graph_actions.addWidget(self.graph_sign_out_button)
         graph_layout.addLayout(graph_actions)
 
+        exchange_panel = QFrame()
+        exchange_panel.setObjectName("Panel")
+        exchange_layout = QVBoxLayout(exchange_panel)
+        exchange_layout.setContentsMargins(18, 16, 18, 18)
+        exchange_layout.setSpacing(8)
+        exchange_title = QLabel("EXCHANGE ONLINE")
+        exchange_title.setObjectName("PanelTitle")
+        exchange_layout.addWidget(exchange_title)
+        self.exchange_status = QLabel("Exchange Online is disconnected.")
+        self.exchange_status.setObjectName("Muted")
+        self.exchange_status.setWordWrap(True)
+        exchange_layout.addWidget(self.exchange_status)
+        exchange_actions = QHBoxLayout()
+        exchange_actions.addStretch()
+        self.exchange_connect_button = QPushButton("Connect Exchange Online")
+        self.exchange_disconnect_button = QPushButton("Disconnect")
+        exchange_actions.addWidget(self.exchange_connect_button)
+        exchange_actions.addWidget(self.exchange_disconnect_button)
+        exchange_layout.addLayout(exchange_actions)
+
         layout.addWidget(heading)
         layout.addWidget(description)
         layout.addSpacing(14)
         layout.addWidget(panel)
         layout.addWidget(graph_panel)
+        layout.addWidget(exchange_panel)
         layout.addStretch()
 
         self._scroll_area.setWidget(content)
@@ -153,6 +176,10 @@ class SettingsView(QWidget):
         self.graph_connect_button.clicked.connect(self.graph_connect_requested.emit)
         self.graph_sign_out_button.clicked.connect(self.graph_sign_out_requested.emit)
         self.deployment_setup_button.clicked.connect(self.deployment_setup_requested.emit)
+        self.exchange_connect_button.clicked.connect(self.exchange_connect_requested.emit)
+        self.exchange_disconnect_button.clicked.connect(
+            self.exchange_disconnect_requested.emit
+        )
         self._candidate_testing = False
         self.set_settings(settings)
         self.set_deployment(None)
@@ -182,6 +209,28 @@ class SettingsView(QWidget):
         self._candidate_testing = testing
         self.test_button.setEnabled(not testing)
         self.test_button.setText("Testing…" if testing else "Test / Refresh")
+
+    def update_exchange_status(self, lines: tuple[str, ...]) -> None:
+        self.exchange_status.setText("\n".join(lines) if lines else "—")
+
+    def set_exchange_connecting(self, connecting: bool) -> None:
+        if connecting:
+            self.set_exchange_operation_started("connect")
+        else:
+            self.reset_exchange_operation_buttons(connected=False)
+
+    def set_exchange_operation_started(self, operation: str) -> None:
+        self.exchange_disconnect_button.setEnabled(False)
+        self.exchange_connect_button.setEnabled(False)
+        if operation == "connect":
+            self.exchange_connect_button.setText("Connecting…")
+        elif operation == "disconnect":
+            self.exchange_connect_button.setText("Disconnecting…")
+
+    def reset_exchange_operation_buttons(self, *, connected: bool) -> None:
+        self.exchange_connect_button.setText("Connect Exchange Online")
+        self.exchange_connect_button.setEnabled(True)
+        self.exchange_disconnect_button.setEnabled(connected)
 
     def set_graph_connecting(self, connecting: bool) -> None:
         connection = getattr(self, "_connection", None)

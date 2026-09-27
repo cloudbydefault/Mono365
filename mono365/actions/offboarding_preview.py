@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from mono365.actions.offboarding_config import OffboardingOptions
 from mono365.actions.offboarding_group_scope import (
+    EXCHANGE_GROUP_CONFIRMATION_WARNING,
     ROLE_ASSIGNABLE_GROUP_CONFIRMATION_WARNING,
     format_group_checkbox_counts,
-    inventory_group_totals,
     targeted_group_totals,
 )
 from mono365.actions.offboarding_inventory import OffboardingInventory
@@ -23,6 +23,7 @@ def format_offboarding_preview_summary(
     inventory: OffboardingInventory,
     *,
     granted: frozenset[GraphCapability] | None = None,
+    exchange_connected: bool = False,
 ) -> str:
     _, _, direct, inherited = _license_totals(inventory)
     lines = [
@@ -32,15 +33,24 @@ def format_offboarding_preview_summary(
         "",
         "Access cleanup:",
     ]
-    disc_summary = format_group_checkbox_counts(inventory, granted or frozenset())
+    disc_summary = format_group_checkbox_counts(
+        inventory,
+        granted or frozenset(),
+        exchange_cleanup_available=exchange_connected,
+    )
     if options.remove_direct_groups:
-        std_rm, role_rm, role_preserved, other_preserved = targeted_group_totals(
-            options, inventory, granted
+        std_rm, exchange_rm, role_rm, role_preserved, other_preserved = (
+            targeted_group_totals(options, inventory, granted)
         )
         if std_rm:
             lines.append(
                 f"✓ Remove {std_rm} standard group membership"
                 f"{'' if std_rm == 1 else 's'}"
+            )
+        if exchange_rm:
+            lines.append(
+                f"✓ Remove {exchange_rm} Exchange-managed group membership"
+                f"{'' if exchange_rm == 1 else 's'}"
             )
         if role_rm:
             lines.append(
@@ -62,6 +72,15 @@ def format_offboarding_preview_summary(
             lines.append(f"{other_preserved}{suffix}")
     else:
         lines.append("— Direct group cleanup not selected")
+        exchange_disc = sum(
+            user.exchange_candidate_group_count for user in inventory.users
+        )
+        if exchange_disc and not exchange_connected:
+            lines.append(
+                f"— Preserve {exchange_disc} Exchange-managed group membership"
+                f"{'' if exchange_disc == 1 else 's'}"
+            )
+            lines.append("  Exchange Online is not connected")
         lines.append(f"  {disc_summary} discovered")
     if options.remove_direct_licenses:
         lines.append(
@@ -135,6 +154,7 @@ def format_offboarding_confirmation_summary(
     inventory: OffboardingInventory,
     *,
     granted: frozenset[GraphCapability] | None = None,
+    exchange_connected: bool = False,
 ) -> str:
     _, _, direct, inherited = _license_totals(inventory)
     account_count = len(inventory.users)
@@ -146,14 +166,20 @@ def format_offboarding_confirmation_summary(
     )
     lines.extend(_revoke_confirmation_lines(member_targets, external_targets))
     role_rm = 0
+    exchange_rm = 0
     if options.remove_direct_groups:
-        std_rm, role_rm, role_preserved, other_preserved = targeted_group_totals(
-            options, inventory, granted
+        std_rm, exchange_rm, role_rm, role_preserved, other_preserved = (
+            targeted_group_totals(options, inventory, granted)
         )
         if std_rm:
             lines.append(
                 f"✓ Remove {std_rm} standard group membership"
                 f"{'' if std_rm == 1 else 's'}"
+            )
+        if exchange_rm:
+            lines.append(
+                f"✓ Remove {exchange_rm} Exchange-managed group membership"
+                f"{'' if exchange_rm == 1 else 's'}"
             )
         if role_rm:
             lines.append(
@@ -194,12 +220,16 @@ def format_offboarding_confirmation_summary(
     lines.append("")
     lines.append("Preserved:")
     if options.remove_direct_groups:
-        _, _, role_preserved, other_preserved = targeted_group_totals(
+        _, _, _, role_preserved, other_preserved = targeted_group_totals(
             options, inventory, granted
         )
         preserved_groups = other_preserved + role_preserved
     else:
-        _, role_assignable, preserved_groups = inventory_group_totals(inventory)
+        from mono365.actions.offboarding_group_scope import inventory_group_totals
+
+        _, _, role_assignable, preserved_groups = inventory_group_totals(
+            inventory, exchange_cleanup_available=exchange_connected
+        )
         preserved_groups = preserved_groups + role_assignable
     lines.append(
         f"{preserved_groups} protected group membership"
@@ -209,6 +239,9 @@ def format_offboarding_confirmation_summary(
         f"{inherited} group-inherited license"
         f"{'' if inherited == 1 else 's'}"
     )
+    if exchange_rm:
+        lines.append("")
+        lines.append(EXCHANGE_GROUP_CONFIRMATION_WARNING)
     if role_rm:
         lines.append("")
         lines.append(ROLE_ASSIGNABLE_GROUP_CONFIRMATION_WARNING)
