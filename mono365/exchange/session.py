@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import shutil
+import threading
 from dataclasses import dataclass
 from typing import Any
 
@@ -43,10 +44,21 @@ class ExchangeSessionService:
         self._worker = worker or ExchangeWorkerClient()
         self._state = ExchangeSessionState()
         self._logger = logging.getLogger(__name__)
+        self._lifecycle_epoch = 0
+        self._lifecycle_lock = threading.Lock()
 
     @property
     def state(self) -> ExchangeSessionState:
         return self._state
+
+    @property
+    def lifecycle_epoch(self) -> int:
+        return self._lifecycle_epoch
+
+    def begin_connect(self) -> int:
+        with self._lifecycle_lock:
+            self._lifecycle_epoch += 1
+            return self._lifecycle_epoch
 
     def refresh_environment_probe(self) -> ExchangeEnvironmentProbe:
         pwsh_path = shutil.which("pwsh")
@@ -102,8 +114,16 @@ class ExchangeSessionService:
         user_principal_name: str,
         graph_tenant_id: str,
         graph_generation: int,
+        lifecycle_epoch: int | None = None,
     ) -> ExchangeSessionState:
+        captured_epoch = (
+            self._lifecycle_epoch if lifecycle_epoch is None else lifecycle_epoch
+        )
+        if not self._epoch_is_current(captured_epoch):
+            return self._state
         self.refresh_environment_probe()
+        if not self._epoch_is_current(captured_epoch):
+            return self._state
         env = self._state.environment
         if env is None or not env.powershell_available:
             self._state.status = ExchangeSessionStatus.POWERSHELL_MISSING
@@ -115,49 +135,73 @@ class ExchangeSessionService:
         if not module_version_supported(env.module_version):
             self._state.status = ExchangeSessionStatus.MODULE_UNSUPPORTED
             return self._state
-        self._state.status = ExchangeSessionStatus.AUTHENTICATING
-        self._state.expected_user_principal_name = user_principal_name
+        with self._lifecycle_lock:
+            if captured_epoch != self._lifecycle_epoch:
+                return self._state
+            self._state.status = ExchangeSessionStatus.AUTHENTICATING
+            self._state.expected_user_principal_name = user_principal_name
+        worker_instance_id = self._worker.instance_id
         try:
             self._worker.request("import_module")
+            worker_instance_id = self._worker.instance_id
+            if not self._epoch_is_current(captured_epoch):
+                self._cleanup_stale_connect(worker_instance_id)
+                return self._state
             self._worker.request(
                 "connect_exchange",
                 {"user_principal_name": user_principal_name},
                 timeout_s=connect_timeout_s(),
             )
+            if not self._epoch_is_current(captured_epoch):
+                self._cleanup_stale_connect(worker_instance_id)
+                return self._state
             info = self._read_connection_info(
                 expected_tenant_id=graph_tenant_id,
                 expected_user_principal_name=user_principal_name,
+                lifecycle_epoch=captured_epoch,
             )
         except ExchangeSessionError as error:
             if error.code == "wrong_tenant":
+                return self._state
+            if not self._epoch_is_current(captured_epoch):
+                self._cleanup_stale_connect(worker_instance_id)
                 return self._state
             self._state.status = ExchangeSessionStatus.BROKEN
             self._state.last_error = sanitize_exchange_error(error.message)
             self.disconnect_best_effort()
             return self._state
         except Exception as error:
+            if not self._epoch_is_current(captured_epoch):
+                self._cleanup_stale_connect(worker_instance_id)
+                return self._state
             self._state.status = ExchangeSessionStatus.BROKEN
             self._state.last_error = sanitize_exchange_error(str(error))
             self.disconnect_best_effort()
             return self._state
-        self._state.connection = info
-        self._state.bound_graph_tenant_id = graph_tenant_id
-        self._state.graph_generation = graph_generation
-        self._state.status = ExchangeSessionStatus.CONNECTED
-        self._state.last_error = None
+        with self._lifecycle_lock:
+            if captured_epoch == self._lifecycle_epoch:
+                self._state.connection = info
+                self._state.bound_graph_tenant_id = graph_tenant_id
+                self._state.graph_generation = graph_generation
+                self._state.status = ExchangeSessionStatus.CONNECTED
+                self._state.last_error = None
+                return self._state
+        self._cleanup_stale_connect(worker_instance_id)
         return self._state
 
     def invalidate_local_state(self) -> None:
-        self._state.connection = None
-        self._state.bound_graph_tenant_id = None
-        self._state.expected_user_principal_name = None
-        if self._state.status not in {
-            ExchangeSessionStatus.WRONG_TENANT,
-            ExchangeSessionStatus.MODULE_MISSING,
-            ExchangeSessionStatus.POWERSHELL_MISSING,
-            ExchangeSessionStatus.MODULE_UNSUPPORTED,
-        }:
-            self._state.status = ExchangeSessionStatus.DISCONNECTED
+        with self._lifecycle_lock:
+            self._lifecycle_epoch += 1
+            self._state.connection = None
+            self._state.bound_graph_tenant_id = None
+            self._state.expected_user_principal_name = None
+            if self._state.status not in {
+                ExchangeSessionStatus.WRONG_TENANT,
+                ExchangeSessionStatus.MODULE_MISSING,
+                ExchangeSessionStatus.POWERSHELL_MISSING,
+                ExchangeSessionStatus.MODULE_UNSUPPORTED,
+            }:
+                self._state.status = ExchangeSessionStatus.DISCONNECTED
 
     def disconnect(self) -> None:
         self.disconnect_best_effort()
@@ -173,12 +217,7 @@ class ExchangeSessionService:
 
     def shutdown_bounded(self, *, wait_s: float = 2.0) -> None:
         self.invalidate_local_state()
-        if self._worker.is_running:
-            try:
-                self._worker.request("disconnect_exchange", timeout_s=1.0)
-            except Exception:
-                pass
-        self._worker.shutdown(wait_s=wait_s)
+        self._worker.shutdown_bounded(wait_s=wait_s)
 
     def on_graph_session_changed(self, *, generation: int) -> None:
         if self._state.graph_generation != generation:
@@ -216,11 +255,28 @@ class ExchangeSessionService:
     def worker_client(self) -> ExchangeWorkerClient:
         return self._worker
 
+    def _epoch_is_current(self, epoch: int) -> bool:
+        return epoch == self._lifecycle_epoch
+
+    def _cleanup_stale_connect(self, worker_instance_id: int) -> None:
+        worker = self._worker
+        if getattr(worker, "instance_id", None) != worker_instance_id:
+            return
+        if not worker.is_running:
+            return
+        try:
+            worker.request("disconnect_exchange", timeout_s=5.0)
+        except Exception:
+            pass
+        if getattr(worker, "instance_id", None) == worker_instance_id:
+            worker.shutdown(wait_s=2.0)
+
     def _read_connection_info(
         self,
         *,
         expected_tenant_id: str,
         expected_user_principal_name: str | None = None,
+        lifecycle_epoch: int | None = None,
     ) -> ExchangeConnectionInfo:
         response = self._worker.request("get_connection_information")
         if not response.ok or response.result is None:
@@ -241,6 +297,14 @@ class ExchangeSessionService:
             expected_user_principal_name=expected_user_principal_name,
         )
         if selection.wrong_tenant_active:
+            if (
+                lifecycle_epoch is not None
+                and lifecycle_epoch != self._lifecycle_epoch
+            ):
+                raise ExchangeSessionError(
+                    "Exchange Online is not connected.",
+                    code="not_connected",
+                )
             self._worker.request("disconnect_exchange", timeout_s=5.0)
             self._worker.shutdown(wait_s=2.0)
             self.invalidate_local_state()

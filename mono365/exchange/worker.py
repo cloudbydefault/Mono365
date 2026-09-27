@@ -54,6 +54,7 @@ class ExchangeWorkerClient:
         self._powershell = powershell_executable
         self._worker_script = worker_script or Path(__file__).with_name("worker.ps1")
         self._sleep = sleep
+        self._monotonic = time.monotonic
         self._process: subprocess.Popen[str] | None = None
         self._lock = threading.Lock()
         self._logger = logging.getLogger(__name__)
@@ -62,10 +63,15 @@ class ExchangeWorkerClient:
         )
         self._reader_thread: threading.Thread | None = None
         self._reader_stop = threading.Event()
+        self._instance_id = 0
 
     @property
     def is_running(self) -> bool:
         return self._process is not None and self._process.poll() is None
+
+    @property
+    def instance_id(self) -> int:
+        return self._instance_id
 
     def start(self) -> None:
         if self.is_running:
@@ -91,6 +97,7 @@ class ExchangeWorkerClient:
             text=True,
             bufsize=1,
         )
+        self._instance_id += 1
         self._reader_thread = threading.Thread(
             target=self._stdout_reader_loop,
             name="exchange-worker-stdout",
@@ -101,12 +108,38 @@ class ExchangeWorkerClient:
     def shutdown(self, *, wait_s: float = _SHUTDOWN_WAIT_S) -> None:
         self._invalidate_worker(wait_s=wait_s)
 
+    def shutdown_bounded(self, *, wait_s: float) -> None:
+        """Best-effort disconnect + terminate within a single overall budget."""
+        deadline = self._monotonic() + max(0.0, wait_s)
+        remaining = max(0.0, deadline - self._monotonic())
+        acquired = self._lock.acquire(timeout=remaining)
+        try:
+            if acquired and self.is_running:
+                remaining = max(0.0, deadline - self._monotonic())
+                if remaining > 0:
+                    try:
+                        self._request_locked(
+                            "disconnect_exchange",
+                            {},
+                            timeout_s=remaining,
+                            kind=classify_worker_operation("disconnect_exchange"),
+                            deadline=deadline,
+                        )
+                    except Exception:
+                        pass
+            remaining = max(0.0, deadline - self._monotonic())
+            self._invalidate_worker(wait_s=remaining, deadline=deadline)
+        finally:
+            if acquired:
+                self._lock.release()
+
     def request(
         self,
         operation: str,
         arguments: dict[str, object] | None = None,
         *,
         timeout_s: float = _DEFAULT_READ_TIMEOUT_S,
+        deadline: float | None = None,
     ) -> ExchangeWorkerResponse:
         if not is_known_worker_operation(operation):
             raise ExchangeProtocolError(
@@ -122,6 +155,7 @@ class ExchangeWorkerClient:
                 arguments or {},
                 timeout_s=timeout_s,
                 kind=kind,
+                deadline=deadline,
             )
 
     def _request_locked(
@@ -131,6 +165,7 @@ class ExchangeWorkerClient:
         *,
         timeout_s: float,
         kind: ExchangeWorkerOperationKind,
+        deadline: float | None = None,
     ) -> ExchangeWorkerResponse:
         process = self._process
         if process is None or process.stdin is None:
@@ -149,7 +184,7 @@ class ExchangeWorkerClient:
             dispatched = True
         except OSError as error:
             ambiguity = kind is ExchangeWorkerOperationKind.MUTATION
-            self._invalidate_worker()
+            self._invalidate_worker(deadline=deadline)
             raise ExchangeSessionError(
                 "Exchange worker IPC write failed.",
                 code="ipc_write_failed",
@@ -161,12 +196,13 @@ class ExchangeWorkerClient:
                 timeout_s=timeout_s,
                 operation_kind=kind,
                 dispatched=dispatched,
+                deadline=deadline,
             )
         except ExchangeProtocolError as error:
             if operation == "connect_exchange" or kind is ExchangeWorkerOperationKind.READ:
-                self._invalidate_worker()
+                self._invalidate_worker(deadline=deadline)
             elif kind is ExchangeWorkerOperationKind.MUTATION and dispatched:
-                self._invalidate_worker()
+                self._invalidate_worker(deadline=deadline)
                 if not error.ambiguity:
                     raise ExchangeProtocolError(
                         error.message,
@@ -176,9 +212,9 @@ class ExchangeWorkerClient:
             raise
         except ExchangeSessionError as error:
             if operation == "connect_exchange" or kind is ExchangeWorkerOperationKind.READ:
-                self._invalidate_worker()
+                self._invalidate_worker(deadline=deadline)
             elif kind is ExchangeWorkerOperationKind.MUTATION and dispatched:
-                self._invalidate_worker()
+                self._invalidate_worker(deadline=deadline)
                 if not error.ambiguity:
                     raise ExchangeSessionError(
                         error.message,
@@ -194,15 +230,19 @@ class ExchangeWorkerClient:
         timeout_s: float,
         operation_kind: ExchangeWorkerOperationKind,
         dispatched: bool,
+        deadline: float | None = None,
     ) -> ExchangeWorkerResponse:
-        deadline = time.monotonic() + timeout_s
+        timeout_deadline = self._monotonic() + timeout_s
+        effective_deadline = (
+            timeout_deadline if deadline is None else min(timeout_deadline, deadline)
+        )
         while True:
-            remaining = deadline - time.monotonic()
+            remaining = effective_deadline - self._monotonic()
             if remaining <= 0:
                 ambiguity = (
                     operation_kind is ExchangeWorkerOperationKind.MUTATION and dispatched
                 )
-                self._invalidate_worker()
+                self._invalidate_worker(deadline=deadline)
                 raise ExchangeProtocolError(
                     "Exchange worker response timed out.",
                     code="timeout",
@@ -212,21 +252,21 @@ class ExchangeWorkerClient:
                 ambiguity = (
                     operation_kind is ExchangeWorkerOperationKind.MUTATION and dispatched
                 )
-                self._invalidate_worker()
+                self._invalidate_worker(deadline=deadline)
                 raise ExchangeSessionError(
                     "Exchange worker exited unexpectedly.",
                     code="worker_exited",
                     ambiguity=ambiguity,
                 )
             try:
-                item = self._line_queue.get(timeout=min(remaining, 0.25))
+                item = self._wait_for_queue(min(remaining, 0.25))
             except queue.Empty:
                 continue
             if isinstance(item, _WorkerExited):
                 ambiguity = (
                     operation_kind is ExchangeWorkerOperationKind.MUTATION and dispatched
                 )
-                self._invalidate_worker()
+                self._invalidate_worker(deadline=deadline)
                 raise ExchangeSessionError(
                     "Exchange worker exited unexpectedly.",
                     code="worker_exited",
@@ -235,6 +275,9 @@ class ExchangeWorkerClient:
             if item.request_id != request_id:
                 continue
             return _parse_response(item.payload, request_id)
+
+    def _wait_for_queue(self, timeout: float) -> _QueuedProtocolLine | _WorkerExited:
+        return self._line_queue.get(timeout=timeout)
 
     def _stdout_reader_loop(self) -> None:
         process = self._process
@@ -260,7 +303,16 @@ class ExchangeWorkerClient:
                 continue
             self._line_queue.put(_QueuedProtocolLine(response_id, raw))
 
-    def _invalidate_worker(self, *, wait_s: float = _SHUTDOWN_WAIT_S) -> None:
+    def _invalidate_worker(
+        self,
+        *,
+        wait_s: float | None = None,
+        deadline: float | None = None,
+    ) -> None:
+        if deadline is not None:
+            wait_s = max(0.0, deadline - self._monotonic())
+        elif wait_s is None:
+            wait_s = _SHUTDOWN_WAIT_S
         self._reader_stop.set()
         process = self._process
         self._process = None
@@ -270,17 +322,20 @@ class ExchangeWorkerClient:
                     process.stdin.close()
             except OSError:
                 pass
-            deadline = time.monotonic() + wait_s
-            while time.monotonic() < deadline:
+            stop_at = self._monotonic() + wait_s
+            while self._monotonic() < stop_at:
                 if process.poll() is not None:
                     break
-                self._sleep(0.05)
+                self._sleep(min(0.05, max(0.0, stop_at - self._monotonic())))
             if process.poll() is None:
                 process.kill()
         self._drain_queue()
         reader = self._reader_thread
         if reader is not None and reader.is_alive():
-            reader.join(timeout=0.5)
+            join_s = (
+                0.5 if deadline is None else max(0.0, deadline - self._monotonic())
+            )
+            reader.join(timeout=join_s)
         self._reader_thread = None
 
     def _drain_queue(self) -> None:

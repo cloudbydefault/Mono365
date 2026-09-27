@@ -6,13 +6,12 @@ from collections.abc import Callable
 
 from PyQt6.QtCore import QObject, QRunnable, Qt, QThreadPool, pyqtSignal, pyqtSlot
 
-from mono365.exchange.models import ExchangeSessionStatus
 from mono365.exchange.session import ExchangeSessionService
 
 
 class _ExchangeSignals(QObject):
-    completed = pyqtSignal(object, str, object, int)
-    failed = pyqtSignal(object, str, str, int)
+    completed = pyqtSignal(object, str, object, int, int)
+    failed = pyqtSignal(object, str, str, int, int)
 
 
 class _ExchangeWorker(QRunnable):
@@ -22,12 +21,14 @@ class _ExchangeWorker(QRunnable):
         operation: Callable[[], object],
         *,
         graph_generation: int,
+        operation_epoch: int,
     ) -> None:
         super().__init__()
         self.signals = _ExchangeSignals()
         self._name = name
         self._operation = operation
         self._graph_generation = graph_generation
+        self._operation_epoch = operation_epoch
 
     def run(self) -> None:
         try:
@@ -38,6 +39,7 @@ class _ExchangeWorker(QRunnable):
                 self._name,
                 str(error),
                 self._graph_generation,
+                self._operation_epoch,
             )
         else:
             self.signals.completed.emit(
@@ -45,6 +47,7 @@ class _ExchangeWorker(QRunnable):
                 self._name,
                 value,
                 self._graph_generation,
+                self._operation_epoch,
             )
 
 
@@ -64,22 +67,17 @@ class ExchangeStateController(QObject):
         self._thread_pool = thread_pool or QThreadPool.globalInstance()
         self._workers: set[_ExchangeWorker] = set()
         self._graph_generation = 0
+        self._teardown_in_flight = False
 
     @property
     def service(self) -> ExchangeSessionService:
         return self._service
 
     def bind_graph_generation(self, generation: int) -> None:
-        if generation != self._graph_generation:
-            self._graph_generation = generation
-            self._service.invalidate_local_state()
-            self.state_changed.emit(self._service.state)
-            if self._service.worker_client().is_running:
-                self._start(
-                    "disconnect",
-                    self._service.disconnect_best_effort,
-                    graph_generation=generation,
-                )
+        if generation == self._graph_generation:
+            return
+        self._graph_generation = generation
+        self._disconnect_local_and_maybe_teardown()
 
     def refresh_probe(self) -> None:
         self._service.refresh_environment_probe()
@@ -93,20 +91,25 @@ class ExchangeStateController(QObject):
         graph_generation: int,
     ) -> None:
         self.bind_graph_generation(graph_generation)
+        epoch = self._service.begin_connect()
 
         def operation() -> object:
             return self._service.connect(
                 user_principal_name=user_principal_name,
                 graph_tenant_id=graph_tenant_id,
                 graph_generation=graph_generation,
+                lifecycle_epoch=epoch,
             )
 
-        self._start("connect", operation, graph_generation=graph_generation)
+        self._start(
+            "connect",
+            operation,
+            graph_generation=graph_generation,
+            operation_epoch=epoch,
+        )
 
     def disconnect_exchange(self) -> None:
-        self._service.invalidate_local_state()
-        self.state_changed.emit(self._service.state)
-        self._start("disconnect", self._service.disconnect_best_effort, graph_generation=self._graph_generation)
+        self._disconnect_local_and_maybe_teardown()
 
     def shutdown(self) -> None:
         self._service.shutdown_bounded(wait_s=2.0)
@@ -114,15 +117,36 @@ class ExchangeStateController(QObject):
     def shutdown_bounded(self, *, wait_s: float = 2.0) -> None:
         self._service.shutdown_bounded(wait_s=wait_s)
 
+    def _disconnect_local_and_maybe_teardown(self) -> None:
+        self._service.invalidate_local_state()
+        self.state_changed.emit(self._service.state)
+        if not self._service.worker_client().is_running:
+            return
+        if self._teardown_in_flight:
+            return
+        self._teardown_in_flight = True
+        self._start(
+            "disconnect",
+            self._service.disconnect_best_effort,
+            graph_generation=self._graph_generation,
+            operation_epoch=self._service.lifecycle_epoch,
+        )
+
     def _start(
         self,
         name: str,
         operation: Callable[[], object],
         *,
         graph_generation: int,
+        operation_epoch: int,
     ) -> None:
         self.operation_started.emit(name)
-        worker = _ExchangeWorker(name, operation, graph_generation=graph_generation)
+        worker = _ExchangeWorker(
+            name,
+            operation,
+            graph_generation=graph_generation,
+            operation_epoch=operation_epoch,
+        )
         self._workers.add(worker)
         worker.signals.completed.connect(
             self._complete,
@@ -134,29 +158,45 @@ class ExchangeStateController(QObject):
         )
         self._thread_pool.start(worker)
 
-    @pyqtSlot(object, str, object, int)
+    @pyqtSlot(object, str, object, int, int)
     def _complete(
         self,
         worker: _ExchangeWorker,
         name: str,
         _value: object,
         graph_generation: int,
+        operation_epoch: int,
     ) -> None:
         self._workers.discard(worker)
-        if graph_generation != self._graph_generation:
+        if name == "disconnect":
+            self._teardown_in_flight = False
+        if not self._completion_is_current(graph_generation, operation_epoch):
             return
         self.state_changed.emit(self._service.state)
 
-    @pyqtSlot(object, str, str, int)
+    @pyqtSlot(object, str, str, int, int)
     def _fail(
         self,
         worker: _ExchangeWorker,
         name: str,
         message: str,
         graph_generation: int,
+        operation_epoch: int,
     ) -> None:
         self._workers.discard(worker)
-        if graph_generation != self._graph_generation:
+        if name == "disconnect":
+            self._teardown_in_flight = False
+        if not self._completion_is_current(graph_generation, operation_epoch):
             return
         self.operation_failed.emit(name, message)
         self.state_changed.emit(self._service.state)
+
+    def _completion_is_current(
+        self,
+        graph_generation: int,
+        operation_epoch: int,
+    ) -> bool:
+        return (
+            graph_generation == self._graph_generation
+            and operation_epoch == self._service.lifecycle_epoch
+        )

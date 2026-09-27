@@ -4,9 +4,6 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock
 
-import pytest
-
-from mono365.exchange.errors import ExchangeSessionError
 from mono365.exchange.models import ExchangeSessionStatus
 from mono365.exchange.module_version import module_version_supported
 from mono365.exchange.session import ExchangeSessionService
@@ -101,10 +98,120 @@ def test_invalidate_clears_binding() -> None:
     assert service.state.status is ExchangeSessionStatus.DISCONNECTED
 
 
-def test_shutdown_bounded_calls_worker_shutdown() -> None:
+def test_shutdown_bounded_uses_worker_bounded_path() -> None:
     worker = MagicMock()
     worker.is_running = True
-    worker.request.side_effect = ExchangeSessionError("timeout", code="timeout")
     service = ExchangeSessionService(worker=worker)
     service.shutdown_bounded(wait_s=0.1)
-    worker.shutdown.assert_called_once()
+    worker.shutdown_bounded.assert_called_once_with(wait_s=0.1)
+    worker.request.assert_not_called()
+
+
+def _ready_service(worker: MagicMock) -> ExchangeSessionService:
+    service = ExchangeSessionService(worker=worker)
+    probe = MagicMock(
+        powershell_available=True,
+        module_installed=True,
+        module_version="3.0.0",
+    )
+    service.refresh_environment_probe = MagicMock(return_value=probe)
+    service._state.environment = probe
+    return service
+
+
+def _connected_response() -> MagicMock:
+    return MagicMock(
+        ok=True,
+        result={
+            "connections": [
+                {
+                    "state": "Connected",
+                    "tenant_id": "t",
+                    "user_principal_name": "u@t.com",
+                    "connection_id": "1",
+                }
+            ]
+        },
+    )
+
+
+def test_stale_connect_after_disconnect_does_not_stay_connected() -> None:
+    worker = MagicMock()
+    worker.is_running = True
+    worker.instance_id = 7
+    service = _ready_service(worker)
+
+    def request(operation, *args, **kwargs):
+        if operation == "connect_exchange":
+            service.invalidate_local_state()
+            return MagicMock(ok=True, result={})
+        if operation in {"import_module", "disconnect_exchange"}:
+            return MagicMock(ok=True, result={})
+        if operation == "get_connection_information":
+            return _connected_response()
+        raise AssertionError(operation)
+
+    worker.request = request
+    epoch = service.begin_connect()
+    service.connect(
+        user_principal_name="u@t.com",
+        graph_tenant_id="t",
+        graph_generation=1,
+        lifecycle_epoch=epoch,
+    )
+    assert service.state.status is ExchangeSessionStatus.DISCONNECTED
+    worker.shutdown.assert_called()
+
+
+def test_current_connect_still_connects() -> None:
+    worker = MagicMock()
+    worker.is_running = True
+    worker.instance_id = 1
+
+    def request(operation, *args, **kwargs):
+        if operation in {"import_module", "connect_exchange"}:
+            return MagicMock(ok=True, result={})
+        if operation == "get_connection_information":
+            return _connected_response()
+        raise AssertionError(operation)
+
+    worker.request = request
+    service = _ready_service(worker)
+    epoch = service.begin_connect()
+    service.connect(
+        user_principal_name="u@t.com",
+        graph_tenant_id="t",
+        graph_generation=1,
+        lifecycle_epoch=epoch,
+    )
+    assert service.state.status is ExchangeSessionStatus.CONNECTED
+    worker.shutdown.assert_not_called()
+
+
+def test_stale_connect_does_not_shutdown_newer_worker_instance() -> None:
+    worker = MagicMock()
+    worker.is_running = True
+    worker.instance_id = 1
+    service = _ready_service(worker)
+
+    def request(operation, *args, **kwargs):
+        if operation == "connect_exchange":
+            worker.instance_id = 2
+            service.invalidate_local_state()
+            return MagicMock(ok=True, result={})
+        if operation in {"import_module", "get_connection_information"}:
+            if operation == "get_connection_information":
+                return _connected_response()
+            return MagicMock(ok=True, result={})
+        raise AssertionError(operation)
+
+    worker.request = request
+    epoch = service.begin_connect()
+    service.connect(
+        user_principal_name="u@t.com",
+        graph_tenant_id="t",
+        graph_generation=1,
+        lifecycle_epoch=epoch,
+    )
+    assert service.state.status is ExchangeSessionStatus.DISCONNECTED
+    worker.shutdown.assert_not_called()

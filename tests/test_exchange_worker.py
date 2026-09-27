@@ -4,15 +4,17 @@ from __future__ import annotations
 
 import json
 import queue
-import threading
-import time
 from unittest.mock import MagicMock, patch
 
 import pytest
 
-from mono365.exchange.errors import ExchangeProtocolError, ExchangeSessionError
+from mono365.exchange.errors import ExchangeProtocolError
 from mono365.exchange.safe_errors import sanitize_exchange_error
-from mono365.exchange.worker import ExchangeWorkerClient, _parse_response
+from mono365.exchange.worker import (
+    ExchangeWorkerClient,
+    _parse_response,
+    _SHUTDOWN_WAIT_S,
+)
 from mono365.exchange.worker_ops import classify_worker_operation
 
 
@@ -77,9 +79,14 @@ def test_late_response_not_consumed_by_next_request() -> None:
 
 
 def test_mutation_timeout_sets_ambiguity() -> None:
-    client = ExchangeWorkerClient()
+    client = ExchangeWorkerClient(sleep=lambda _s: None)
     client._process = MagicMock()
-    client._process.poll.return_value = None
+    client._process.stdin = MagicMock()
+
+    def poll() -> int | None:
+        return 0 if client._reader_stop.is_set() else None
+
+    client._process.poll.side_effect = poll
     with pytest.raises(ExchangeProtocolError) as exc:
         client._read_response(
             "missing",
@@ -91,10 +98,14 @@ def test_mutation_timeout_sets_ambiguity() -> None:
 
 
 def test_timeout_invalidates_worker() -> None:
-    client = ExchangeWorkerClient()
+    client = ExchangeWorkerClient(sleep=lambda _s: None)
     client._process = MagicMock()
-    client._process.poll.return_value = None
     client._process.stdin = MagicMock()
+
+    def poll() -> int | None:
+        return 0 if client._reader_stop.is_set() else None
+
+    client._process.poll.side_effect = poll
     with pytest.raises(ExchangeProtocolError, match="timed out"):
         client._read_response(
             "missing",
@@ -102,6 +113,122 @@ def test_timeout_invalidates_worker() -> None:
             operation_kind=classify_worker_operation("probe_environment"),
             dispatched=False,
         )
+    assert client._process is None
+
+
+class _Clock:
+    def __init__(self, start: float = 1_000.0) -> None:
+        self.now = start
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+
+
+def _client_with_clock() -> tuple[ExchangeWorkerClient, _Clock]:
+    clock = _Clock()
+    client = ExchangeWorkerClient(sleep=clock.sleep)
+    client._monotonic = clock.monotonic
+
+    def wait(timeout: float) -> object:
+        clock.now += timeout
+        raise queue.Empty
+
+    client._wait_for_queue = wait  # type: ignore[method-assign]
+    return client, clock
+
+
+def _hanging_process() -> MagicMock:
+    process = MagicMock()
+    process.poll.return_value = None
+    process.stdin = MagicMock()
+    process.kill = MagicMock()
+    return process
+
+
+def test_shutdown_bounded_healthy_disconnect() -> None:
+    clock = _Clock()
+    client = ExchangeWorkerClient(sleep=clock.sleep)
+    client._monotonic = clock.monotonic
+    process = MagicMock()
+    process.stdin = MagicMock()
+
+    def close_stdin() -> None:
+        process.poll.return_value = 0
+
+    process.poll.return_value = None
+    process.stdin.close.side_effect = close_stdin
+    client._process = process
+
+    def wait(_timeout: float) -> object:
+        from mono365.exchange.worker import _QueuedProtocolLine
+
+        raw = json.dumps({"request_id": "req-1", "ok": True, "result": {}})
+        return _QueuedProtocolLine("req-1", raw)
+
+    client._wait_for_queue = wait  # type: ignore[method-assign]
+    with patch("mono365.exchange.worker.uuid.uuid4", return_value="req-1"):
+        client.shutdown_bounded(wait_s=2.0)
+    assert client._process is None
+    process.kill.assert_not_called()
+    assert clock.now - 1_000.0 <= 2.0
+
+
+def test_shutdown_bounded_when_worker_ignores_disconnect() -> None:
+    client, clock = _client_with_clock()
+    process = _hanging_process()
+    client._process = process
+    client.shutdown_bounded(wait_s=2.0)
+    assert client._process is None
+    process.kill.assert_called()
+    assert clock.now - 1_000.0 <= 2.0 + 1e-9
+
+
+def test_shutdown_bounded_kills_process_that_does_not_exit() -> None:
+    client, clock = _client_with_clock()
+    process = _hanging_process()
+    client._process = process
+    client.shutdown_bounded(wait_s=1.5)
+    process.kill.assert_called()
+    assert client._process is None
+    assert clock.now - 1_000.0 <= 1.5 + 1e-9
+
+
+def test_shutdown_bounded_does_not_add_default_invalidate_budget() -> None:
+    client, clock = _client_with_clock()
+    process = _hanging_process()
+    client._process = process
+    client.shutdown_bounded(wait_s=2.0)
+    elapsed = clock.now - 1_000.0
+    assert elapsed <= 2.0 + 1e-9
+    assert elapsed < _SHUTDOWN_WAIT_S
+    assert client._process is None
+    process.kill.assert_called()
+
+
+def test_normal_timeout_still_uses_default_invalidate_wait() -> None:
+    clock = _Clock()
+    client = ExchangeWorkerClient(sleep=clock.sleep)
+    client._monotonic = clock.monotonic
+    process = _hanging_process()
+    client._process = process
+
+    def wait(timeout: float) -> object:
+        clock.now += timeout
+        raise queue.Empty
+
+    client._wait_for_queue = wait  # type: ignore[method-assign]
+    with pytest.raises(ExchangeProtocolError, match="timed out"):
+        client._read_response(
+            "missing",
+            timeout_s=0.2,
+            operation_kind=classify_worker_operation("probe_environment"),
+            dispatched=False,
+        )
+    assert clock.now - 1_000.0 >= _SHUTDOWN_WAIT_S
+    process.kill.assert_called()
     assert client._process is None
 
 

@@ -53,3 +53,10 @@ Exchange sessions are bound to the current Graph tenant/generation. Sign-out,
 tenant change, deployment identity change, and application shutdown disconnect
 Exchange and stop the persistent `pwsh` worker. Sessions are not persisted across
 restarts.
+
+Disconnect, Graph generation change, and shutdown increment a lifecycle epoch
+immediately and mark Exchange disconnected. An in-flight Connect that later
+finishes interactive authentication cannot keep a `CONNECTED` session; Mono365
+best-effort disconnects that stale Exchange session. Application close uses a
+single remaining-time budget for disconnect, terminate, and kill — it does not
+stack the normal worker invalidation wait on top of the close timeout.
