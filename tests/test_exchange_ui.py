@@ -4,14 +4,11 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
 
-from PyQt6.QtCore import QCoreApplication
-
 from mono365.exchange.models import ExchangeSessionStatus
 from mono365.ui.exchange_state import ExchangeStateController
 
 
-def test_disconnect_invalidates_before_async(qtbot) -> None:
-    app = QCoreApplication.instance() or QCoreApplication([])
+def test_disconnect_invalidates_before_async(qapp) -> None:
     service = MagicMock()
     service.state = MagicMock(status=ExchangeSessionStatus.DISCONNECTED)
     controller = ExchangeStateController(service)
@@ -22,7 +19,7 @@ def test_disconnect_invalidates_before_async(qtbot) -> None:
     assert start.call_args[0][0] == "disconnect"
 
 
-def test_graph_generation_invalidates_immediately(qtbot) -> None:
+def test_graph_generation_invalidates_immediately(qapp) -> None:
     service = MagicMock()
     service.state = MagicMock(status=ExchangeSessionStatus.DISCONNECTED)
     service.worker_client.return_value = MagicMock(is_running=False)
