@@ -1,0 +1,55 @@
+# Exchange Online (v0.9)
+
+Mono365 uses Microsoft Graph for most offboarding cleanup. Distribution Groups and
+mail-enabled security groups require Exchange Online for membership removal.
+
+## Dependencies
+
+- **PowerShell 7** (`pwsh`) on the operator workstation
+- **ExchangeOnlineManagement** module (detected with `Get-Module -ListAvailable`)
+
+Mono365 does not install these automatically. Settings shows remediation text when
+something is missing, for example:
+
+`Install-Module ExchangeOnlineManagement -Scope CurrentUser`
+
+## Connection
+
+1. Sign in to Microsoft Graph in Settings.
+2. Choose **Connect Exchange Online**.
+3. Complete the interactive Microsoft sign-in (MFA as required).
+
+Mono365 passes the current Graph operator UPN only as a login hint. It does not
+store passwords, reuse Graph tokens, or scrape browser authentication.
+
+After connect, Mono365 reads `Get-ConnectionInformation` and requires the Exchange
+tenant ID to match the active Graph tenant. A mismatch disconnects immediately.
+
+## Offboarding behavior
+
+- Graph direct group inventory identifies Exchange-managed candidates (`mailEnabled`
+  cloud groups that are not Unified, dynamic, on-premises, or role-assignable).
+- When Exchange is connected, Mono365 verifies each candidate with
+  `Get-DistributionGroup` and `Get-DistributionGroupMember` (no tenant-wide DL
+  enumeration).
+- **Remove direct group memberships** includes verified Exchange memberships in the
+  same frozen scope as Graph groups (v0.8 role-assignable groups still use the
+  privileged Graph path).
+
+## Supported mutations
+
+Membership only, via `Remove-DistributionGroupMember` on the allow-listed worker
+operation. Dynamic distribution groups and on-premises synchronized groups are
+preserved.
+
+## RBAC
+
+Successful connection does not prove permission to change a group. Exchange RBAC
+failures surface as safe operator messages without inferring admin roles.
+
+## Lifecycle
+
+Exchange sessions are bound to the current Graph tenant/generation. Sign-out,
+tenant change, deployment identity change, and application shutdown disconnect
+Exchange and stop the persistent `pwsh` worker. Sessions are not persisted across
+restarts.

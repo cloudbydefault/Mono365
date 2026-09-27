@@ -10,8 +10,9 @@ from mono365.actions.offboarding_config import (
     OffboardingOptions,
     offboarding_capabilities_for_options,
 )
-from mono365.actions.offboarding_execution import execute_offboard_user, _run_group_cleanup
+from mono365.actions.offboarding_execution import _run_standard_graph_cleanup
 from mono365.actions.offboarding_group_scope import (
+    GroupRemovalKind,
     attach_group_execution_scope,
     build_group_execution_scope,
     format_group_checkbox_counts,
@@ -378,7 +379,9 @@ def test_execution_uses_frozen_scope_only() -> None:
         "mono365.actions.operations_offboarding._is_member",
         side_effect=[True, False],
     ):
-        results = _run_group_cleanup(_target(), mutation, client, inv_user, scope)
+        results = _run_standard_graph_cleanup(
+            _target(), mutation, client, inv_user, scope
+        )
     assert len(results) == 1
     mutation.delete_role_assignable_group_member_reference.assert_not_called()
 
@@ -439,11 +442,17 @@ def test_group_tab_labels() -> None:
         status_label="Role-assignable",
     )
     granted = _all_group_caps()
-    assert group_tab_action_label(removable, granted) == "Remove if selected"
-    assert "privileged" in group_tab_action_label(role, granted)
+    assert (
+        group_tab_action_label(removable, granted, exchange_connected=False)
+        == "Remove if selected"
+    )
+    assert "privileged" in group_tab_action_label(
+        role, granted, exchange_connected=False
+    )
     assert "unavailable" in group_tab_action_label(
         role,
         frozenset({GraphCapability.GROUP_MEMBERS_READWRITE}),
+        exchange_connected=False,
     )
 
 
@@ -490,7 +499,7 @@ def test_targeted_totals_not_selected() -> None:
             ),
         )
     )
-    std, role_rm, role_preserved, other = targeted_group_totals(
+    std, exchange_rm, role_rm, role_preserved, other = targeted_group_totals(
         OffboardingOptions(remove_direct_groups=False), inv, _all_group_caps()
     )
-    assert std == 0 and role_rm == 0 and role_preserved == 1
+    assert std == 0 and exchange_rm == 0 and role_rm == 0 and role_preserved == 1

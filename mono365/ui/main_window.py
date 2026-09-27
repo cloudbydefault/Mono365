@@ -55,6 +55,9 @@ from mono365.ui.current_data_state import CurrentDataController
 from mono365.ui.current_search import CurrentDataSearchDialog
 from mono365.ui.deployment_setup import DeploymentSetupDialog
 from mono365.ui.graph_state import GraphStateController
+from mono365.ui.exchange_state import ExchangeStateController
+from mono365.exchange.session import ExchangeSessionService
+from mono365.exchange.models import ExchangeSessionStatus
 from mono365.ui.report_state import ReportStateController
 from mono365.ui.targets import TargetBasketDialog
 from mono365.ui.views.access import AccessView
@@ -97,8 +100,14 @@ class MainWindow(QMainWindow):
             graph_configuration_from(self._deployment)
         )
         self._graph_controller = GraphStateController(graph_service)
+        self._exchange_service = ExchangeSessionService()
+        self._exchange_controller = ExchangeStateController(self._exchange_service)
         self._audit_store = ActionAuditStore(self._paths.activity_audit_file)
-        self._action_flow = ActionFlowController(graph_service, self._audit_store)
+        self._action_flow = ActionFlowController(
+            graph_service,
+            self._audit_store,
+            exchange_service=self._exchange_service,
+        )
         self._action_center_view = ActionCenterView()
         self._activity_view = ActivityView(self._audit_store)
         self._current_data_controller = CurrentDataController(CurrentDataService())
@@ -204,6 +213,22 @@ class MainWindow(QMainWindow):
         )
         self._settings_view.graph_sign_out_requested.connect(
             self._handle_graph_sign_out
+        )
+        self._settings_view.exchange_connect_requested.connect(
+            self._handle_exchange_connect
+        )
+        self._settings_view.exchange_disconnect_requested.connect(
+            self._exchange_controller.disconnect_exchange
+        )
+        self._exchange_controller.state_changed.connect(self._refresh_exchange_settings)
+        self._exchange_controller.operation_started.connect(
+            lambda _name: self._settings_view.set_exchange_connecting(True)
+        )
+        self._exchange_controller.operation_failed.connect(
+            self._handle_exchange_operation_failed
+        )
+        self._graph_controller.connection_changed.connect(
+            self._handle_graph_connection_for_exchange
         )
         self._settings_view.set_deployment(self._deployment)
         self._graph_controller.connection_changed.connect(
@@ -488,6 +513,7 @@ class MainWindow(QMainWindow):
             )
             return
         self._apply_deployment(deployment)
+        self._exchange_controller.disconnect_exchange()
 
     def _apply_deployment(self, deployment: DeploymentConfig) -> None:
         previous_identity = deployment_identity(self._deployment)
@@ -498,6 +524,7 @@ class MainWindow(QMainWindow):
             self._action_flow.clear_password_reset_configuration()
             self._action_flow.clear_tap_configuration()
             self._action_flow.clear_offboarding_configuration()
+            self._exchange_controller.disconnect_exchange()
             self._graph_controller.configure(graph_configuration_from(deployment))
         self._update_graph_connection(self._graph_controller.service.connection)
 
@@ -506,7 +533,92 @@ class MainWindow(QMainWindow):
         self._action_flow.clear_password_reset_configuration()
         self._action_flow.clear_tap_configuration()
         self._action_flow.clear_offboarding_configuration()
+        self._exchange_controller.disconnect_exchange()
         self._graph_controller.sign_out()
+
+    def _handle_graph_connection_for_exchange(self, connection: GraphConnection) -> None:
+        session = connection.session
+        generation = self._graph_controller.service.generation
+        if session is None:
+            self._exchange_controller.bind_graph_generation(generation)
+            self._refresh_exchange_settings(self._exchange_service.state)
+            return
+        self._exchange_controller.bind_graph_generation(generation)
+        self._refresh_exchange_settings(self._exchange_service.state)
+
+    def _handle_exchange_connect(self) -> None:
+        session = self._graph_controller.service.session
+        if session is None or session.operator is None:
+            inform_action_blocked(
+                self,
+                "Sign in to Microsoft Graph before connecting Exchange Online.",
+            )
+            return
+        upn = session.operator.user_principal_name
+        if not upn:
+            inform_action_blocked(
+                self,
+                "The signed-in Graph operator UPN is unavailable.",
+            )
+            return
+        self._exchange_controller.connect_exchange(
+            user_principal_name=upn,
+            graph_tenant_id=session.tenant_id,
+            graph_generation=self._graph_controller.service.generation,
+        )
+
+    def _handle_exchange_operation_failed(self, _name: str, message: str) -> None:
+        self._settings_view.set_exchange_connecting(False)
+        self._refresh_exchange_settings(self._exchange_service.state)
+        if message:
+            self._settings_view.update_exchange_status(
+                self._exchange_settings_lines() + (message,)
+            )
+
+    def _exchange_settings_lines(self) -> tuple[str, ...]:
+        state = self._exchange_service.state
+        env = state.environment
+        lines: list[str] = []
+        if env is not None:
+            lines.append(
+                "PowerShell 7: "
+                + ("Available" if env.powershell_available else "Missing")
+            )
+            if env.module_installed:
+                lines.append(
+                    f"ExchangeOnlineManagement: {env.module_version or 'installed'}"
+                )
+            else:
+                lines.append("ExchangeOnlineManagement: Missing")
+        status = state.status
+        if status is ExchangeSessionStatus.CONNECTED and state.connection is not None:
+            lines.append(
+                f"Exchange session: Connected · {state.connection.user_principal_name}"
+            )
+            lines.append(f"Tenant: {state.connection.tenant_id}")
+        elif status is ExchangeSessionStatus.WRONG_TENANT:
+            lines.append("Exchange session: Wrong tenant")
+        elif status is ExchangeSessionStatus.MODULE_MISSING:
+            lines.append("Exchange session: Module unavailable")
+        elif status is ExchangeSessionStatus.POWERSHELL_MISSING:
+            lines.append("Exchange session: PowerShell 7 unavailable")
+        else:
+            lines.append("Exchange session: Disconnected")
+        if state.last_error:
+            lines.append(state.last_error)
+        return tuple(lines)
+
+    def _refresh_exchange_settings(self, _state: object) -> None:
+        self._settings_view.set_exchange_connecting(False)
+        self._settings_view.update_exchange_status(self._exchange_settings_lines())
+        connected = (
+            self._exchange_service.state.status is ExchangeSessionStatus.CONNECTED
+        )
+        self._settings_view.exchange_disconnect_button.setEnabled(connected)
+
+    def closeEvent(self, event) -> None:  # noqa: N802
+        self._exchange_controller.shutdown()
+        super().closeEvent(event)
 
     def _update_graph_connection(self, connection: GraphConnection) -> None:
         self._settings_view.update_graph_connection(connection, self._deployment)
@@ -737,7 +849,18 @@ class MainWindow(QMainWindow):
             return
         from mono365.ui.offboarding_options_dialog import OffboardingOptionsDialog
 
-        dialog = OffboardingOptionsDialog(plan.targets, inventory, session, self)
+        from mono365.actions.offboarding_exchange import exchange_cleanup_available
+
+        exchange_connected = exchange_cleanup_available(
+            self._exchange_service, session.tenant_id
+        )
+        dialog = OffboardingOptionsDialog(
+            plan.targets,
+            inventory,
+            session,
+            exchange_connected=exchange_connected,
+            parent=self,
+        )
         if dialog.exec() != dialog.DialogCode.Accepted or dialog.options is None:
             self._action_flow.clear_plan()
             self._action_center_view.show_plan(None, None)

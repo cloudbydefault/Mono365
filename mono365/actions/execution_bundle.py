@@ -14,6 +14,7 @@ from mono365.graph.models import GraphSession
 from mono365.graph.auth_operations import GraphAuthOperations
 from mono365.graph.mutation import GraphMutationClient
 from mono365.graph.users import GraphUsers
+from mono365.exchange.session import ExchangeSessionService
 
 
 @dataclass(frozen=True, slots=True)
@@ -29,6 +30,7 @@ class BoundActionExecution:
     offboarding_options: OffboardingOptions | None = None
     offboarding_inventory: OffboardingInventory | None = None
     graph_client: GraphClient | None = None
+    exchange: ExchangeSessionService | None = None
 
     def __repr__(self) -> str:
         return (

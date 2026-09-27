@@ -48,6 +48,11 @@ from mono365.graph.auth_operations import GraphAuthOperations
 from mono365.graph.errors import GraphNotConnectedError
 from mono365.graph.models import GraphSession
 from mono365.graph.session import GraphSessionService
+from mono365.exchange.session import ExchangeSessionService
+from mono365.actions.offboarding_exchange import (
+    enrich_inventory_exchange_verification,
+    exchange_cleanup_available,
+)
 from mono365.targets.models import TargetIdentity, TargetType
 
 logger = logging.getLogger(__name__)
@@ -128,10 +133,12 @@ class ActionFlowController(QObject):
         graph_service: GraphSessionService,
         audit_store: ActionAuditStore,
         *,
+        exchange_service: ExchangeSessionService | None = None,
         thread_pool: QThreadPool | None = None,
     ) -> None:
         super().__init__()
         self._graph = graph_service
+        self._exchange = exchange_service or ExchangeSessionService()
         self._audit = audit_store
         self._engine = ActionEngine(build_default_registry())
         self._pool = thread_pool or QThreadPool.globalInstance()
@@ -249,7 +256,16 @@ class ActionFlowController(QObject):
 
         session = self._require_session()
         granted_caps = granted or session.granted_capabilities
-        inventory = attach_group_execution_scope(inventory, options, granted_caps)
+        exchange_available = exchange_cleanup_available(
+            self._exchange, session.tenant_id
+        )
+        inventory = attach_group_execution_scope(
+            inventory,
+            options,
+            granted_caps,
+            exchange_cleanup_available=exchange_available,
+            frozen_tenant_id=session.tenant_id,
+        )
         validate_offboarding_configuration(options, inventory)
         self._offboarding_options = options
         self._offboarding_inventory = inventory
@@ -279,6 +295,8 @@ class ActionFlowController(QObject):
         ]
         targets = tuple(item.target for item in eligible)
 
+        exchange = self._exchange
+
         def operation() -> _OffboardingDiscoveryResult:
             users_api = self._graph.graph_users()
             client = self._graph.graph_client()
@@ -295,6 +313,12 @@ class ActionFlowController(QObject):
                 discovery_targets,
                 users_api,
                 client,
+            )
+            tenant_id = plan.tenant_id
+            inventory = enrich_inventory_exchange_verification(
+                inventory,
+                exchange,
+                graph_tenant_id=tenant_id,
             )
             return _OffboardingDiscoveryResult(
                 inventory=inventory,
@@ -427,6 +451,7 @@ class ActionFlowController(QObject):
             offboarding_options=offboarding_options,
             offboarding_inventory=offboarding_inventory,
             graph_client=graph_client,
+            exchange=self._exchange,
         )
         worker = _ActionWorker(
             lambda: self._run_execution(bound),
@@ -582,6 +607,7 @@ class ActionFlowController(QObject):
                 offboarding_options=bound.offboarding_options,
                 offboarding_inventory=bound.offboarding_inventory,
                 graph_client=bound.graph_client,
+                exchange=bound.exchange,
             )
             return self._finalize_execution(finished, execution, credentials)
         finally:

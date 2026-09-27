@@ -5,6 +5,7 @@ from __future__ import annotations
 from urllib.parse import quote
 
 from mono365.actions.offboarding_inventory import (
+    ExchangeGroupKind,
     GroupMembershipAction,
     GroupMembershipInventory,
 )
@@ -13,7 +14,7 @@ from mono365.graph.client import GraphClient
 
 _GROUP_METADATA_SELECT = (
     "id,displayName,groupTypes,membershipRule,membershipRuleProcessingState,"
-    "isAssignableToRole,onPremisesSyncEnabled,mailEnabled,securityEnabled"
+    "isAssignableToRole,onPremisesSyncEnabled,mailEnabled,securityEnabled,mail"
 )
 
 
@@ -64,13 +65,20 @@ def classify_group(payload: dict[str, object]) -> GroupMembershipInventory:
     security_enabled = payload.get("securityEnabled")
     is_unified = "Unified" in group_types
     if mail_enabled is True and security_enabled is False and not is_unified:
-        return _protected(group_id, display_name, "Distribution group", "Distribution")
-    if mail_enabled is True and security_enabled is True and not is_unified:
-        return _protected(
+        return _exchange_candidate(
             group_id,
             display_name,
-            "Mail-enabled security group",
+            ExchangeGroupKind.DISTRIBUTION,
+            "Distribution",
+            payload,
+        )
+    if mail_enabled is True and security_enabled is True and not is_unified:
+        return _exchange_candidate(
+            group_id,
+            display_name,
+            ExchangeGroupKind.MAIL_ENABLED_SECURITY,
             "Mail-enabled security",
+            payload,
         )
     if is_unified:
         return GroupMembershipInventory(
@@ -109,6 +117,28 @@ def _protected(
         protection_reason=reason,
         status_label=status_label,
         is_role_assignable=False,
+        exchange_managed=False,
+        exchange_group_kind=ExchangeGroupKind.NONE,
+    )
+
+
+def _exchange_candidate(
+    group_id: str,
+    display_name: str,
+    kind: ExchangeGroupKind,
+    status_label: str,
+    payload: dict[str, object],
+) -> GroupMembershipInventory:
+    return GroupMembershipInventory(
+        group_id=group_id,
+        display_name=display_name,
+        action=GroupMembershipAction.PROTECTED,
+        protection_reason="Exchange-managed group membership",
+        status_label=status_label,
+        is_role_assignable=False,
+        exchange_managed=True,
+        exchange_group_kind=kind,
+        exchange_primary_smtp=_text(payload.get("mail")),
     )
 
 
