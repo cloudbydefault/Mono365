@@ -815,7 +815,7 @@ class MainWindow(QMainWindow):
                 object_id,
                 input_token=input_token,
                 search_generation=self._assisted_search_generation,
-                search_tenant_id=session.tenant_id,
+                search_tenant_id=self._assisted_search_tenant_id,
             )
         except ValueError as error:
             inform_action_blocked(self, str(error))

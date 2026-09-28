@@ -54,6 +54,7 @@ class GroupComparisonRow:
     status_label: str
     in_user1: GroupPresence
     in_user2: GroupPresence
+    copy_eligibility: GroupCopyEligibility
     copy_to_user1_eligibility: GroupCopyEligibility | None
     copy_to_user2_eligibility: GroupCopyEligibility | None
     protection_reason: str | None
@@ -143,6 +144,7 @@ def compare_group_memberships(
                 status_label=inventory.status_label,
                 in_user1=in1,
                 in_user2=in2,
+                copy_eligibility=eligibility,
                 copy_to_user1_eligibility=copy_to_1,
                 copy_to_user2_eligibility=copy_to_2,
                 protection_reason=inventory.protection_reason,

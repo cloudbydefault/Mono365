@@ -15,7 +15,6 @@ from mono365.graph.models import LiveUser
 from mono365.tools.group_compare import (
     GroupCopyEligibility,
     GroupPresence,
-    UserGroupMembershipSet,
     compare_group_memberships,
     copy_eligibility_for_add,
     membership_set_from_live,
@@ -265,6 +264,180 @@ def test_out_of_order_compare_ignored(qapp) -> None:
         worker_a.run()
         qapp.processEvents()
     assert len(completed) == 1
+
+
+def test_per_slot_resolve_tokens_both_complete(qapp) -> None:
+    from unittest.mock import patch
+
+    from mono365.actions.targets import ActionTarget, ActionTargetOrigin
+    from mono365.ui.group_compare_state import UserResolvePayload
+    from tests.test_action_flow_controller import FakeGraphService
+
+    service = FakeGraphService()
+    pool = _HoldPool()
+    controller = GroupCompareController(service, thread_pool=pool)
+    completed: list[UserResolvePayload] = []
+    controller.user_resolve_completed.connect(completed.append)
+    live1 = _live("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "User One")
+    live2 = _live("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "User Two")
+
+    def resolve_side_effect(identifiers, users):
+        token = identifiers[0]
+        if "one" in token.casefold():
+            target = ActionTarget(
+                target_type="user",
+                object_id=live1.id,
+                display_name=live1.display_name,
+                user_principal_name=live1.user_principal_name,
+                origin=ActionTargetOrigin.MANUAL_LIVE,
+                live_user=live1,
+                input_token=token,
+            )
+        else:
+            target = ActionTarget(
+                target_type="user",
+                object_id=live2.id,
+                display_name=live2.display_name,
+                user_principal_name=live2.user_principal_name,
+                origin=ActionTargetOrigin.MANUAL_LIVE,
+                live_user=live2,
+                input_token=token,
+            )
+        return (target,)
+
+    with patch(
+        "mono365.ui.group_compare_state.resolve_manual_users",
+        side_effect=resolve_side_effect,
+    ):
+        controller.resolve_user(1, "user one")
+        worker1 = pool.workers[0]
+        controller.resolve_user(2, "user two")
+        worker2 = pool.workers[1]
+        worker2.run()
+        qapp.processEvents()
+        worker1.run()
+        qapp.processEvents()
+    assert len(completed) == 2
+    slots = {item.slot for item in completed}
+    assert slots == {1, 2}
+
+
+def test_stale_same_slot_resolve_ignored(qapp) -> None:
+    from unittest.mock import patch
+
+    from mono365.actions.targets import ActionTarget, ActionTargetOrigin
+    from tests.test_action_flow_controller import FakeGraphService
+
+    service = FakeGraphService()
+    pool = _HoldPool()
+    controller = GroupCompareController(service, thread_pool=pool)
+    completed: list = []
+    controller.user_resolve_completed.connect(completed.append)
+    live = _live("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "User One")
+
+    def resolve_ok(_identifiers, _users):
+        return (
+            ActionTarget(
+                target_type="user",
+                object_id=live.id,
+                display_name=live.display_name,
+                user_principal_name=live.user_principal_name,
+                origin=ActionTargetOrigin.MANUAL_LIVE,
+                live_user=live,
+                input_token="a",
+            ),
+        )
+
+    with patch(
+        "mono365.ui.group_compare_state.resolve_manual_users",
+        side_effect=resolve_ok,
+    ):
+        controller.resolve_user(1, "a")
+        worker_old = pool.workers[0]
+        controller.resolve_user(1, "b")
+        worker_new = pool.workers[1]
+        worker_new.run()
+        qapp.processEvents()
+        assert len(completed) == 1
+        worker_old.run()
+        qapp.processEvents()
+    assert len(completed) == 1
+
+
+def test_fetch_user_rejects_stale_search_tenant() -> None:
+    from tests.test_action_flow_controller import FakeGraphService, TENANT
+
+    service = FakeGraphService()
+    controller = GroupCompareController(service)
+    with pytest.raises(ValueError, match="session changed"):
+        controller.fetch_user_by_id(
+            1,
+            "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            input_token="adel",
+            search_generation=service.generation,
+            search_tenant_id="00000000-0000-0000-0000-000000000099",
+        )
+
+
+def test_common_dynamic_in_protected_filter() -> None:
+    from mono365.ui.views.compare_user_groups import _row_is_protected
+
+    dynamic = classify_group(
+        {"id": "g-dyn", "displayName": "Dyn", "membershipRule": "x"}
+    )
+    u1 = _live("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "User One")
+    u2 = _live("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "User Two")
+    result = compare_group_memberships(_set(u1, (dynamic,)), _set(u2, (dynamic,)))
+    assert result.common_count == 1
+    row = result.rows[0]
+    assert row.copy_eligibility is GroupCopyEligibility.PROTECTED
+    assert _row_is_protected(row)
+
+
+def test_common_exchange_in_protected_filter() -> None:
+    from mono365.ui.views.compare_user_groups import _row_is_protected
+
+    exchange = classify_group(
+        {
+            "id": "g-dl",
+            "displayName": "DL",
+            "mailEnabled": True,
+            "securityEnabled": False,
+            "groupTypes": [],
+        }
+    )
+    u1 = _live("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "User One")
+    u2 = _live("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "User Two")
+    result = compare_group_memberships(_set(u1, (exchange,)), _set(u2, (exchange,)))
+    row = result.rows[0]
+    assert row.copy_eligibility is GroupCopyEligibility.EXCHANGE_MANAGED
+    assert _row_is_protected(row)
+
+
+def test_common_privileged_in_protected_filter() -> None:
+    from mono365.ui.views.compare_user_groups import _row_is_protected
+
+    role = classify_group(
+        {"id": "g-role", "displayName": "Role", "isAssignableToRole": True}
+    )
+    u1 = _live("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "User One")
+    u2 = _live("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "User Two")
+    result = compare_group_memberships(_set(u1, (role,)), _set(u2, (role,)))
+    row = result.rows[0]
+    assert row.copy_eligibility is GroupCopyEligibility.PRIVILEGED
+    assert _row_is_protected(row)
+
+
+def test_common_static_not_protected_filter() -> None:
+    from mono365.ui.views.compare_user_groups import _row_is_protected
+
+    static = _static_security("11111111-1111-4111-8111-111111111101", "Sec")
+    u1 = _live("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "User One")
+    u2 = _live("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "User Two")
+    result = compare_group_memberships(_set(u1, (static,)), _set(u2, (static,)))
+    row = result.rows[0]
+    assert row.copy_eligibility is GroupCopyEligibility.GRAPH_COPYABLE
+    assert not _row_is_protected(row)
 
 
 def test_compare_path_does_not_call_mutations(qapp) -> None:

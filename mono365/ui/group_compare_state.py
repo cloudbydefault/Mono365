@@ -34,6 +34,7 @@ class _CompareWorker(QRunnable):
         kind: str,
         token: int,
         generation: int,
+        resolve_slot: int | None = None,
     ) -> None:
         super().__init__()
         self.signals = _WorkerSignals()
@@ -41,6 +42,7 @@ class _CompareWorker(QRunnable):
         self.kind = kind
         self.token = token
         self.generation = generation
+        self.resolve_slot = resolve_slot
 
     def run(self) -> None:
         try:
@@ -80,7 +82,7 @@ class GroupCompareController(QObject):
     compare_completed = pyqtSignal(object)
     compare_failed = pyqtSignal(str)
     user_resolve_completed = pyqtSignal(object)
-    user_resolve_failed = pyqtSignal(str)
+    user_resolve_failed = pyqtSignal(int, str)
 
     def __init__(
         self,
@@ -92,15 +94,16 @@ class GroupCompareController(QObject):
         self._graph = graph_service
         self._pool = thread_pool or QThreadPool.globalInstance()
         self._compare_token = 0
-        self._resolve_token = 0
+        self._resolve_tokens: dict[int, int] = {1: 0, 2: 0}
         self._workers: set[_CompareWorker] = set()
 
     def resolve_user(self, slot: int, identifier: str) -> None:
-        session = self._require_session()
-        self._resolve_token += 1
-        token = self._resolve_token
+        if slot not in self._resolve_tokens:
+            raise ValueError("Invalid user slot.")
+        self._require_session()
+        self._resolve_tokens[slot] += 1
+        token = self._resolve_tokens[slot]
         generation = self._graph.generation
-        tenant_id = session.tenant_id
 
         def operation() -> UserResolvePayload:
             users = self._graph.graph_users()
@@ -126,6 +129,7 @@ class GroupCompareController(QObject):
             kind="resolve_user",
             token=token,
             generation=generation,
+            resolve_slot=slot,
             done=self._resolve_done,
             error=self._resolve_error,
         )
@@ -147,8 +151,10 @@ class GroupCompareController(QObject):
             raise ValueError(
                 "Graph session changed before the user could be confirmed."
             )
-        self._resolve_token += 1
-        token = self._resolve_token
+        if slot not in self._resolve_tokens:
+            raise ValueError("Invalid user slot.")
+        self._resolve_tokens[slot] += 1
+        token = self._resolve_tokens[slot]
         generation = self._graph.generation
 
         def operation() -> UserResolvePayload:
@@ -167,6 +173,7 @@ class GroupCompareController(QObject):
             kind="resolve_user",
             token=token,
             generation=generation,
+            resolve_slot=slot,
             done=self._resolve_done,
             error=self._resolve_error,
         )
@@ -211,6 +218,7 @@ class GroupCompareController(QObject):
             kind="compare",
             token=token,
             generation=generation,
+            resolve_slot=None,
             done=self._compare_done,
             error=self._compare_error,
         )
@@ -222,6 +230,7 @@ class GroupCompareController(QObject):
         kind: str,
         token: int,
         generation: int,
+        resolve_slot: int | None,
         done: Callable,
         error: Callable,
     ) -> None:
@@ -230,6 +239,7 @@ class GroupCompareController(QObject):
             kind=kind,
             token=token,
             generation=generation,
+            resolve_slot=resolve_slot,
         )
         self._workers.add(worker)
         worker.signals.completed.connect(done, Qt.ConnectionType.QueuedConnection)
@@ -245,6 +255,11 @@ class GroupCompareController(QObject):
             return
         if value.graph_generation != self._graph.generation:
             return
+        session = self._graph.session
+        if session is None:
+            return
+        if session.tenant_id.casefold() != value.tenant_id.casefold():
+            return
         self.compare_completed.emit(value)
 
     @pyqtSlot(object, str)
@@ -259,7 +274,10 @@ class GroupCompareController(QObject):
     @pyqtSlot(object, object)
     def _resolve_done(self, worker: _CompareWorker, value: object) -> None:
         self._workers.discard(worker)
-        if worker.token != self._resolve_token:
+        slot = worker.resolve_slot
+        if slot is None:
+            return
+        if worker.token != self._resolve_tokens.get(slot, 0):
             return
         if not isinstance(value, UserResolvePayload):
             return
@@ -270,11 +288,14 @@ class GroupCompareController(QObject):
     @pyqtSlot(object, str)
     def _resolve_error(self, worker: _CompareWorker, message: str) -> None:
         self._workers.discard(worker)
-        if worker.token != self._resolve_token:
+        slot = worker.resolve_slot
+        if slot is None:
+            return
+        if worker.token != self._resolve_tokens.get(slot, 0):
             return
         if worker.generation != self._graph.generation:
             return
-        self.user_resolve_failed.emit(message)
+        self.user_resolve_failed.emit(slot, message)
 
     def _require_session(self):
         session = self._graph.session

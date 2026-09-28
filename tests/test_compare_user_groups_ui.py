@@ -132,6 +132,33 @@ def test_result_summary_and_table(qapp) -> None:
     from mono365.tools.group_compare import compare_group_memberships
 
     result = compare_group_memberships(u1, u2)
+    graph = MagicMock()
+    session = MagicMock()
+    session.tenant_id = "tenant"
+    graph.session = session
+    view.bind_services(graph, GroupCompareController(MagicMock(session=session)))
+    view._user1.set_resolved(
+        LiveUser(
+            id="a",
+            display_name="A",
+            user_principal_name="a@c.com",
+            mail=None,
+            account_enabled=True,
+            user_type="Member",
+        ),
+        input_token="a",
+    )
+    view._user2.set_resolved(
+        LiveUser(
+            id="b",
+            display_name="B",
+            user_principal_name="b@c.com",
+            mail=None,
+            account_enabled=True,
+            user_type="Member",
+        ),
+        input_token="b",
+    )
     payload = CompareCompletedPayload(
         result=result,
         graph_generation=1,
@@ -145,10 +172,160 @@ def test_result_summary_and_table(qapp) -> None:
     assert view._table.rowCount() == 1
 
 
+def test_picker_edit_clears_live_user(qapp) -> None:
+    from mono365.ui.live_user_picker import LiveUserPicker
+
+    picker = LiveUserPicker("User 1")
+    live = LiveUser(
+        id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        display_name="Adele Vance",
+        user_principal_name="adele@contoso.com",
+        mail=None,
+        account_enabled=True,
+        user_type="Member",
+    )
+    picker.set_resolved(live, input_token="adel van")
+    assert picker.live_user() is not None
+    picker._input.setText("Alex Wilber")
+    picker._on_text_edited("Alex Wilber")
+    assert picker.live_user() is None
+
+
+def test_compare_disabled_after_picker_edit(qapp) -> None:
+    view = CompareUserGroupsView()
+    graph = MagicMock()
+    graph.session = object()
+    view.bind_services(graph, GroupCompareController(MagicMock(session=object())))
+    view.set_graph_connected(True)
+    live = LiveUser(
+        id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        display_name="Adele Vance",
+        user_principal_name="adele@contoso.com",
+        mail=None,
+        account_enabled=True,
+        user_type="Member",
+    )
+    view._user1.set_resolved(live, input_token="adel van")
+    view._user2.set_resolved(
+        LiveUser(
+            id="bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+            display_name="Alex",
+            user_principal_name="alex@contoso.com",
+            mail=None,
+            account_enabled=True,
+            user_type="Member",
+        ),
+        input_token="alex",
+    )
+    view._update_compare_enabled()
+    assert view._compare_button.isEnabled()
+    view._user1._input.setText("other")
+    view._user1._on_text_edited("other")
+    view._update_compare_enabled()
+    assert not view._compare_button.isEnabled()
+
+
+def test_stale_compare_result_ignored_when_users_change(qapp) -> None:
+    view = CompareUserGroupsView()
+    graph = MagicMock()
+    session = MagicMock()
+    session.tenant_id = "11111111-1111-4111-8111-111111111111"
+    graph.session = session
+    view.bind_services(graph, GroupCompareController(MagicMock(session=session)))
+    adele = LiveUser(
+        id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        display_name="Adele",
+        user_principal_name="adele@contoso.com",
+        mail=None,
+        account_enabled=True,
+        user_type="Member",
+    )
+    alex = LiveUser(
+        id="bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        display_name="Alex",
+        user_principal_name="alex@contoso.com",
+        mail=None,
+        account_enabled=True,
+        user_type="Member",
+    )
+    megan = LiveUser(
+        id="cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+        display_name="Megan",
+        user_principal_name="megan@contoso.com",
+        mail=None,
+        account_enabled=True,
+        user_type="Member",
+    )
+    view._user1.set_resolved(adele, input_token="adele")
+    view._user2.set_resolved(alex, input_token="alex")
+    from mono365.tools.group_compare import compare_group_memberships, membership_set_from_live
+
+    result = compare_group_memberships(
+        membership_set_from_live(adele, (), membership_complete=True, metadata_complete=True),
+        membership_set_from_live(alex, (), membership_complete=True, metadata_complete=True),
+    )
+    view._user2.set_resolved(megan, input_token="megan")
+    payload = CompareCompletedPayload(
+        result=result,
+        graph_generation=1,
+        tenant_id=session.tenant_id,
+        user1_object_id=adele.id,
+        user2_object_id=alex.id,
+        compare_token=1,
+    )
+    view._compare_done(payload)
+    assert view._result is None
+    assert view._table.rowCount() == 0
+
+
+def test_disconnect_clears_compare_state(qapp) -> None:
+    view = CompareUserGroupsView()
+    graph = MagicMock()
+    graph.session = object()
+    view.bind_services(graph, GroupCompareController(MagicMock(session=object())))
+    live = LiveUser(
+        id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        display_name="A",
+        user_principal_name="a@c.com",
+        mail=None,
+        account_enabled=True,
+        user_type="Member",
+    )
+    view._user1.set_resolved(live, input_token="a")
+    view.set_graph_connected(False)
+    assert view._user1.live_user() is None
+    assert view._result is None
+
+
 def test_stale_compare_completion_ignored(qapp) -> None:
     view = CompareUserGroupsView()
-    controller = GroupCompareController(MagicMock(session=MagicMock()))
-    view.bind_services(MagicMock(session=MagicMock()), controller)
+    session = MagicMock()
+    session.tenant_id = "t"
+    graph = MagicMock(session=session)
+    controller = GroupCompareController(MagicMock(session=session))
+    view.bind_services(graph, controller)
+    view._user1.set_resolved(
+        LiveUser(
+            id="a",
+            display_name="A",
+            user_principal_name="a@c.com",
+            mail=None,
+            account_enabled=True,
+            user_type="Member",
+        ),
+        input_token="a",
+    )
+    view._user2.set_resolved(
+        LiveUser(
+            id="b",
+            display_name="B",
+            user_principal_name="b@c.com",
+            mail=None,
+            account_enabled=True,
+            user_type="Member",
+        ),
+        input_token="b",
+    )
     result = GroupComparisonResult(
         user1=UserGroupMembershipSet("a", "A", "a@c.com", True, (), True, True),
         user2=UserGroupMembershipSet("b", "B", "b@c.com", True, (), True, True),
@@ -160,17 +337,6 @@ def test_stale_compare_completion_ignored(qapp) -> None:
         complete=True,
         incomplete_message=None,
     )
-    controller.compare_completed.emit(
-        CompareCompletedPayload(
-            result=result,
-            graph_generation=0,
-            tenant_id="t",
-            user1_object_id="a",
-            user2_object_id="b",
-            compare_token=0,
-        )
-    )
-    # Direct emit bypasses controller guards; table should still populate via _compare_done
     view._compare_done(
         CompareCompletedPayload(
             result=result,

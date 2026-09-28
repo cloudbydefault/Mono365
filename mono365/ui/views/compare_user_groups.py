@@ -98,8 +98,8 @@ class CompareUserGroupsView(QWidget):
         self._user2.resolve_requested.connect(lambda t: self._resolve(2, t))
         self._user1.assisted_requested.connect(lambda t: self._request_assisted(1, t))
         self._user2.assisted_requested.connect(lambda t: self._request_assisted(2, t))
-        self._user1._input.textChanged.connect(self._update_compare_enabled)
-        self._user2._input.textChanged.connect(self._update_compare_enabled)
+        self._user1.selection_changed.connect(self._on_user_selection_changed)
+        self._user2.selection_changed.connect(self._on_user_selection_changed)
 
     def bind_services(
         self,
@@ -114,16 +114,28 @@ class CompareUserGroupsView(QWidget):
         controller.user_resolve_failed.connect(self._resolve_failed)
 
     def set_graph_connected(self, connected: bool) -> None:
-        self._compare_button.setEnabled(
-            connected and self._both_resolved() and not self._same_user()
-        )
+        if not connected:
+            self.clear_live_state()
+        self._update_compare_enabled()
+
+    def clear_live_state(self) -> None:
+        self._user1.reset_for_session_change()
+        self._user2.reset_for_session_change()
+        self._user1.set_busy(False)
+        self._user2.set_busy(False)
+        self._invalidate_result(clear_status=True)
 
     def set_assisted_resolver(self, handler) -> None:
         self._assisted_handler = handler
 
     def apply_assisted_user(self, slot: int, live: LiveUser, input_token: str) -> None:
+        self._invalidate_result()
         picker = self._user1 if slot == 1 else self._user2
         picker.set_resolved(live, input_token=input_token)
+        self._update_compare_enabled()
+
+    def _on_user_selection_changed(self) -> None:
+        self._invalidate_result()
         self._update_compare_enabled()
 
     def _request_assisted(self, slot: int, token: str) -> None:
@@ -134,6 +146,7 @@ class CompareUserGroupsView(QWidget):
     def _resolve(self, slot: int, token: str) -> None:
         if self._controller is None:
             return
+        self._invalidate_result()
         picker = self._user1 if slot == 1 else self._user2
         picker.set_busy(True)
         self._status.setText("Resolving live user…")
@@ -146,6 +159,7 @@ class CompareUserGroupsView(QWidget):
     def _resolve_done(self, payload: UserResolvePayload) -> None:
         picker = self._user1 if payload.slot == 1 else self._user2
         picker.set_busy(False)
+        self._invalidate_result()
         if payload.live is None:
             picker.set_unresolved(payload.message or "Unresolved user.")
             self._status.setText(payload.message or "User could not be resolved.")
@@ -154,9 +168,9 @@ class CompareUserGroupsView(QWidget):
             self._status.clear()
         self._update_compare_enabled()
 
-    def _resolve_failed(self, message: str) -> None:
-        self._user1.set_busy(False)
-        self._user2.set_busy(False)
+    def _resolve_failed(self, slot: int, message: str) -> None:
+        picker = self._user1 if slot == 1 else self._user2
+        picker.set_busy(False)
         self._status.setText(message)
 
     def _start_compare(self) -> None:
@@ -179,6 +193,8 @@ class CompareUserGroupsView(QWidget):
     def _compare_done(self, payload: CompareCompletedPayload) -> None:
         self._user1.set_busy(False)
         self._user2.set_busy(False)
+        if not self._payload_matches_current_users(payload):
+            return
         self._result = payload.result
         if payload.result.incomplete_message:
             self._status.setText(f"Comparison incomplete. {payload.result.incomplete_message}")
@@ -208,6 +224,28 @@ class CompareUserGroupsView(QWidget):
         if u1 is None or u2 is None:
             return False
         return u1.id.casefold() == u2.id.casefold()
+
+    def _payload_matches_current_users(self, payload: CompareCompletedPayload) -> bool:
+        session = self._graph.session if self._graph is not None else None
+        if session is None:
+            return False
+        if session.tenant_id.casefold() != payload.tenant_id.casefold():
+            return False
+        u1 = self._user1.live_user()
+        u2 = self._user2.live_user()
+        if u1 is None or u2 is None:
+            return False
+        return (
+            u1.id.casefold() == payload.user1_object_id.casefold()
+            and u2.id.casefold() == payload.user2_object_id.casefold()
+        )
+
+    def _invalidate_result(self, *, clear_status: bool = False) -> None:
+        self._result = None
+        self._table.setRowCount(0)
+        self._summary.setText("Select two resolved users, then compare.")
+        if clear_status:
+            self._status.clear()
 
     def _update_compare_enabled(self) -> None:
         connected = self._graph is not None and self._graph.session is not None
@@ -250,16 +288,7 @@ class CompareUserGroupsView(QWidget):
 
 
 def _row_is_protected(row: GroupComparisonRow) -> bool:
-    for eligibility in (row.copy_to_user1_eligibility, row.copy_to_user2_eligibility):
-        if eligibility in (
-            GroupCopyEligibility.PROTECTED,
-            GroupCopyEligibility.EXCHANGE_MANAGED,
-            GroupCopyEligibility.PRIVILEGED,
-        ):
-            return True
-    if row.is_common:
-        return row.copy_to_user1_eligibility is GroupCopyEligibility.PROTECTED
-    return False
+    return row.copy_eligibility is not GroupCopyEligibility.GRAPH_COPYABLE
 
 
 def _copy_column_text(row: GroupComparisonRow) -> str:

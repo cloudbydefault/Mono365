@@ -18,6 +18,7 @@ from mono365.graph.models import LiveUser
 class LiveUserPicker(QWidget):
     resolve_requested = pyqtSignal(str)
     assisted_requested = pyqtSignal(str)
+    selection_changed = pyqtSignal()
 
     def __init__(self, label: str, *, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -30,6 +31,7 @@ class LiveUserPicker(QWidget):
         self._summary.setWordWrap(True)
         self._input = QLineEdit()
         self._input.setPlaceholderText("UPN, email, display name, or object ID")
+        self._input.textEdited.connect(self._on_text_edited)
         self._resolve = QPushButton("Resolve")
         self._resolve.clicked.connect(self._emit_resolve)
         self._assisted = QPushButton("Search live users…")
@@ -55,6 +57,9 @@ class LiveUserPicker(QWidget):
     def set_resolved(self, live: LiveUser, *, input_token: str) -> None:
         self._live = live
         self._input_token = input_token
+        self._input.blockSignals(True)
+        self._input.setText(input_token)
+        self._input.blockSignals(False)
         enabled = "Enabled" if live.account_enabled else "Disabled"
         if live.account_enabled is None:
             enabled = "Unknown"
@@ -64,18 +69,38 @@ class LiveUserPicker(QWidget):
 
     def set_unresolved(self, message: str) -> None:
         self._live = None
+        self._input_token = ""
         self._summary.setText(message)
+        self.selection_changed.emit()
 
     def clear_selection(self) -> None:
         self._live = None
         self._input_token = ""
         self._summary.setText("No user selected")
+        self.selection_changed.emit()
+
+    def reset_for_session_change(self) -> None:
+        self._live = None
+        self._input_token = ""
+        self._input.blockSignals(True)
+        self._input.clear()
+        self._input.blockSignals(False)
+        self._summary.setText("No user selected")
+        self.selection_changed.emit()
 
     def live_user(self) -> LiveUser | None:
         return self._live
 
     def input_token(self) -> str:
         return self._input_token or self.input_text()
+
+    def _on_text_edited(self, _text: str) -> None:
+        if self._live is None:
+            return
+        self._live = None
+        self._input_token = ""
+        self._summary.setText("Resolve to confirm this user.")
+        self.selection_changed.emit()
 
     def _emit_resolve(self) -> None:
         text = self.input_text()
