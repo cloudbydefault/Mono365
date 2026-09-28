@@ -34,6 +34,11 @@ def qapp():
     return app
 
 
+def test_compare_filter_has_sensible_minimum_width(qapp) -> None:
+    view = CompareUserGroupsView()
+    assert view._filter.minimumWidth() >= 140
+
+
 def test_tools_hub_exposes_compare_user_groups(qapp) -> None:
     hub = ToolsHubPage()
     labels = [label.text() for label in hub.findChildren(QLabel)]

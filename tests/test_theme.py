@@ -22,3 +22,17 @@ def test_stylesheet_includes_dark_tab_selectors(qapp) -> None:
     assert "QTabWidget::pane" in sheet
     assert "QTabBar::tab" in sheet
     assert "QTabBar::tab:selected" in sheet
+
+
+def test_stylesheet_includes_dark_combobox_selectors(qapp) -> None:
+    apply_theme(qapp)
+    sheet = qapp.styleSheet()
+    assert "QComboBox {" in sheet
+    assert "QComboBox:hover" in sheet
+    assert "QComboBox:focus" in sheet
+    assert "QComboBox:disabled" in sheet
+    assert "QComboBox::drop-down" in sheet
+    assert "QComboBox QAbstractItemView" in sheet
+    assert "QComboBox QAbstractItemView::item" in sheet
+    assert "QComboBox QAbstractItemView::item:selected" in sheet
+    assert "QComboBox QAbstractItemView::item:hover" in sheet

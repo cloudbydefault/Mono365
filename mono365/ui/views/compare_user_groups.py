@@ -6,6 +6,7 @@ from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import (
     QComboBox,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QPushButton,
     QTableWidget,
@@ -67,6 +68,7 @@ class CompareUserGroupsView(QWidget):
 
         self._filter = QComboBox()
         self._filter.addItems(["All", "Differences", "Common", "Protected"])
+        self._filter.setMinimumWidth(150)
         self._filter.currentTextChanged.connect(self._apply_filter)
 
         self._table = QTableWidget(0, 5)
@@ -75,6 +77,13 @@ class CompareUserGroupsView(QWidget):
         )
         self._table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self._table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        header = self._table.horizontalHeader()
+        header.setStretchLastSection(False)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(32, 24, 32, 24)
@@ -284,7 +293,6 @@ class CompareUserGroupsView(QWidget):
                 index, 3, QTableWidgetItem(membership_presence_label(row.in_user2))
             )
             self._table.setItem(index, 4, QTableWidgetItem(_copy_column_text(row)))
-        self._table.resizeColumnsToContents()
 
 
 def _row_is_protected(row: GroupComparisonRow) -> bool:

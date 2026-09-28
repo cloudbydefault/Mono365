@@ -112,6 +112,55 @@ def apply_theme(application: QApplication) -> None:
         QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus {{
             border-color: {COLORS["accent"]};
         }}
+        QComboBox {{
+            background: {COLORS["surface"]};
+            color: {COLORS["text"]};
+            border: 1px solid {COLORS["border"]};
+            border-radius: 5px;
+            padding: 7px 10px;
+            padding-right: 28px;
+            min-height: 1em;
+        }}
+        QComboBox:hover {{
+            border-color: {COLORS["accent"]};
+        }}
+        QComboBox:focus {{
+            border-color: {COLORS["accent"]};
+        }}
+        QComboBox:disabled {{
+            color: {COLORS["muted"]};
+            background: {COLORS["surface_raised"]};
+            border-color: {COLORS["border"]};
+        }}
+        QComboBox::drop-down {{
+            subcontrol-origin: padding;
+            subcontrol-position: top right;
+            width: 24px;
+            border-left: 1px solid {COLORS["border"]};
+            border-top-right-radius: 5px;
+            border-bottom-right-radius: 5px;
+            background: {COLORS["surface_raised"]};
+        }}
+        QComboBox QAbstractItemView {{
+            background: {COLORS["surface"]};
+            color: {COLORS["text"]};
+            border: 1px solid {COLORS["border"]};
+            selection-background-color: {COLORS["accent_muted"]};
+            selection-color: {COLORS["text"]};
+            outline: 0;
+        }}
+        QComboBox QAbstractItemView::item {{
+            min-height: 28px;
+            padding: 6px 10px;
+        }}
+        QComboBox QAbstractItemView::item:selected {{
+            background: {COLORS["accent_muted"]};
+            color: {COLORS["text"]};
+        }}
+        QComboBox QAbstractItemView::item:hover {{
+            background: {COLORS["surface_raised"]};
+            color: {COLORS["accent"]};
+        }}
         QPlainTextEdit QAbstractScrollArea::viewport,
         QTextEdit QAbstractScrollArea::viewport {{
             background: {COLORS["surface"]};
