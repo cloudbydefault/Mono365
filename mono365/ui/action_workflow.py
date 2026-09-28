@@ -15,6 +15,7 @@ from PyQt6.QtWidgets import (
 )
 
 from mono365.actions.definitions import (
+    ACTION_COPY_GROUP_MEMBERSHIPS,
     ACTION_CREATE_TAP,
     ACTION_DISABLE_USERS,
     ACTION_OFFBOARD_USERS,
@@ -99,6 +100,7 @@ class ActionConfirmDialog(QDialog):
         parent=None,
         *,
         offboarding_confirmation: str | None = None,
+        group_copy_confirmation: str | None = None,
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Confirm action")
@@ -110,6 +112,17 @@ class ActionConfirmDialog(QDialog):
             scope = QLabel(offboarding_confirmation)
             scope.setWordWrap(True)
             layout.addWidget(scope)
+        elif group_copy_confirmation:
+            scope = QLabel(group_copy_confirmation)
+            scope.setWordWrap(True)
+            layout.addWidget(scope)
+        elif plan.action_id == ACTION_COPY_GROUP_MEMBERSHIPS:
+            layout.addWidget(
+                QLabel(
+                    "This action grants direct group memberships to the target user "
+                    "in Microsoft Entra ID."
+                )
+            )
         else:
             layout.addWidget(
                 QLabel(
@@ -127,6 +140,7 @@ class ActionConfirmDialog(QDialog):
             ACTION_RESET_PASSWORD: "RESET",
             ACTION_CREATE_TAP: "TAP",
             ACTION_OFFBOARD_USERS: "OFFBOARD",
+            ACTION_COPY_GROUP_MEMBERSHIPS: "COPY",
         }
         confirm_token = typed_actions.get(plan.action_id)
         if confirm_token is not None:

@@ -13,6 +13,7 @@ class ActionTargetOrigin(str, Enum):
     SNAPSHOT = "snapshot"
     MANUAL_LIVE = "manual_live"
     ASSISTED_LIVE = "assisted_live"
+    TOOL_LIVE = "tool_live"
 
 
 @dataclass(frozen=True, slots=True)

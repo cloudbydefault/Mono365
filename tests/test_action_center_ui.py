@@ -8,11 +8,18 @@ from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QApplication
 
 from mono365.actions.definitions import (
+    ACTION_COPY_GROUP_MEMBERSHIPS,
     ACTION_CREATE_TAP,
     ACTION_OFFBOARD_USERS,
     ACTION_RESET_PASSWORD,
     ACTION_REVOKE_SESSIONS,
     capabilities_for_action,
+)
+from mono365.actions.group_copy_preview import format_group_copy_preview_summary
+from mono365.actions.group_membership_copy import (
+    GroupMembershipCopyDirection,
+    GroupMembershipCopyItem,
+    GroupMembershipCopyScope,
 )
 from mono365.actions.models import RiskLevel
 from mono365.actions.offboarding_config import OffboardingOptions, format_offboarding_preview_summary
@@ -267,3 +274,60 @@ def test_scope_preview_allows_copy_selection(qapp) -> None:
     )
     flags = view._scope_preview.textInteractionFlags()
     assert bool(flags & Qt.TextInteractionFlag.TextSelectableByMouse)
+
+
+def test_group_copy_scope_preview_visible(qapp) -> None:
+    view = ActionCenterView()
+    scope = GroupMembershipCopyScope(
+        tenant_id=TENANT,
+        direction=GroupMembershipCopyDirection.USER1_TO_USER2,
+        source_object_id=OPERATOR,
+        source_display_name="Allan",
+        source_user_principal_name="allan@c.com",
+        target_object_id=TARGET,
+        target_display_name="Alex",
+        target_user_principal_name="alex@c.com",
+        groups=(
+            GroupMembershipCopyItem(
+                group_id="11111111-1111-4111-8111-111111111101",
+                display_name="Communications",
+                status_label="Microsoft 365",
+                copy_eligibility=__import__(
+                    "mono365.tools.group_compare", fromlist=["GroupCopyEligibility"]
+                ).GroupCopyEligibility.GRAPH_COPYABLE,
+            ),
+        ),
+    )
+    summary = format_group_copy_preview_summary(scope)
+    plan = _simple_plan(ACTION_COPY_GROUP_MEMBERSHIPS, "Copy group memberships")
+    view.show_plan(
+        plan,
+        ActionPreflight(True, None, frozenset()),
+        group_copy_summary=summary,
+    )
+    assert "Copy direct group memberships" in view._scope_preview.toPlainText()
+    assert "Allan" in view._scope_preview.toPlainText()
+    assert "Communications" in view._scope_preview.toPlainText()
+
+
+def test_group_copy_results_show_step_column(qapp) -> None:
+    view = ActionCenterView()
+    plan = _simple_plan(ACTION_COPY_GROUP_MEMBERSHIPS, "Copy group memberships")
+    target = plan.targets[0].target
+    execution = ActionExecutionResult(
+        operation_id="op-1",
+        action_id=ACTION_COPY_GROUP_MEMBERSHIPS,
+        status=ActionStatus.SUCCEEDED,
+        target_results=(
+            ActionTargetResult(
+                target=target,
+                outcome=TargetOutcome.SUCCEEDED,
+                verification=VerificationState.VERIFIED_SUCCESS,
+                requested_change="Add group: Communications [gid]",
+            ),
+        ),
+        completed_at=NOW,
+    )
+    view.show_plan(plan, ActionPreflight(True, None, frozenset()), execution=execution)
+    assert view._results.columnCount() == 7
+    assert view._results.horizontalHeaderItem(2).text() == "Step"

@@ -71,6 +71,16 @@ def read_direct_group_memberships(
     )
 
 
+def read_classified_group_metadata(
+    client: GraphClient,
+    group_id: str,
+) -> GroupMembershipInventory | None:
+    metadata = _fetch_group_metadata(client, group_id)
+    if metadata is None:
+        return None
+    return classify_group(metadata)
+
+
 def _fetch_group_metadata(
     client: GraphClient,
     group_id: str,

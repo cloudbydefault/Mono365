@@ -12,6 +12,7 @@ from mono365.actions.credential_policy import (
     tap_block_reason,
 )
 from mono365.actions.definitions import (
+    ACTION_COPY_GROUP_MEMBERSHIPS,
     ACTION_CREATE_TAP,
     ACTION_DISABLE_USERS,
     ACTION_OFFBOARD_USERS,
@@ -19,6 +20,8 @@ from mono365.actions.definitions import (
     ACTION_REVOKE_SESSIONS,
     capabilities_for_action,
 )
+from mono365.actions.group_membership_copy import GroupMembershipCopyScope
+from mono365.actions.group_membership_copy_execution import execute_copy_group_memberships
 from mono365.actions.offboarding_config import (
     OffboardingOptions,
     validate_offboarding_execution,
@@ -56,7 +59,7 @@ from mono365.actions.resolution import resolve_manual_users
 from mono365.actions.user_policy import revoke_sessions_block_reason
 from mono365.actions.targets import ActionTarget, ActionTargetOrigin
 from mono365.graph.capabilities import GraphCapability
-from mono365.graph.models import GraphSession, LiveTargetResolution, ResolutionStatus
+from mono365.graph.models import GraphSession, LiveTargetResolution, LiveUser, ResolutionStatus
 from mono365.graph.mutation import GraphMutationClient
 from mono365.graph.resolver import LiveTargetResolver
 from mono365.graph.users import GraphUsers
@@ -95,6 +98,31 @@ class ActionEngine:
             status=ActionStatus.DRAFT,
             required_capabilities=capabilities_for_action(action_id),
         )
+
+    def create_group_copy_plan(
+        self,
+        session: GraphSession,
+        scope: GroupMembershipCopyScope,
+        target_live: LiveUser,
+    ) -> ActionPlan:
+        plan = self.create_plan(ACTION_COPY_GROUP_MEMBERSHIPS, session)
+        count = len(scope.groups)
+        target = ActionTarget(
+            target_type="user",
+            object_id=scope.target_object_id,
+            display_name=scope.target_display_name,
+            user_principal_name=scope.target_user_principal_name,
+            origin=ActionTargetOrigin.TOOL_LIVE,
+            live_user=target_live,
+        )
+        plan_target = ActionPlanTarget(
+            target=target,
+            eligibility=TargetEligibility.ELIGIBLE,
+            live_state="Resolved",
+            current_state=f"Missing {count} selected direct memberships",
+            planned_change=f"Add {count} group memberships from {scope.source_display_name}",
+        )
+        return plan.with_targets((plan_target,)).with_status(ActionStatus.DRAFT)
 
     def add_manual_targets(
         self,
@@ -249,6 +277,7 @@ class ActionEngine:
         offboarding_inventory: OffboardingInventory | None = None,
         graph_client: GraphClient | None = None,
         exchange: ExchangeSessionService | None = None,
+        group_copy_scope: GroupMembershipCopyScope | None = None,
     ) -> tuple[ActionPlan, ActionExecutionResult, tuple[EphemeralCredential, ...]]:
         if plan.execution_started:
             if plan.status is not ActionStatus.EXECUTING:
@@ -352,6 +381,20 @@ class ActionEngine:
                     inventory=user_inventory,
                     group_scope=group_scope,
                     exchange=exchange,
+                )
+                results.extend(step_results)
+            elif running.action_id == ACTION_COPY_GROUP_MEMBERSHIPS:
+                if group_copy_scope is None:
+                    raise ValueError("Group copy scope is missing for execution.")
+                if graph_client is None:
+                    raise ValueError("Graph client is required for group membership copy.")
+                step_results = execute_copy_group_memberships(
+                    item.target,
+                    group_copy_scope,
+                    mutation,
+                    users,
+                    graph_client,
+                    session_tenant_id=session.tenant_id,
                 )
                 results.extend(step_results)
             else:
@@ -684,6 +727,17 @@ def _preview_targets(
                 "Creating a new Temporary Access Pass can replace an existing "
                 "usable TAP for this user.",
             )
+        if plan.action_id == ACTION_COPY_GROUP_MEMBERSHIPS:
+            preview.append(
+                ActionPlanTarget(
+                    target=target,
+                    eligibility=TargetEligibility.ELIGIBLE,
+                    live_state=_live_state(target),
+                    current_state=item.current_state,
+                    planned_change=item.planned_change,
+                )
+            )
+            continue
         if plan.action_id == ACTION_OFFBOARD_USERS and is_external_user(target.live_user):
             warnings = (
                 "Session revocation is not supported for external users and will be skipped.",
@@ -863,4 +917,6 @@ def _planned_change(action_id: str) -> str:
         return "Create Temporary Access Pass"
     if action_id == ACTION_OFFBOARD_USERS:
         return "Offboard user"
+    if action_id == ACTION_COPY_GROUP_MEMBERSHIPS:
+        return "Copy group memberships"
     return "—"

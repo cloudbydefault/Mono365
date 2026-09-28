@@ -12,6 +12,7 @@ ACTION_DISABLE_USERS = "identity.disable_users"
 ACTION_RESET_PASSWORD = "identity.reset_password"
 ACTION_CREATE_TAP = "identity.create_tap"
 ACTION_OFFBOARD_USERS = "identity.offboard_users"
+ACTION_COPY_GROUP_MEMBERSHIPS = "access.copy_group_memberships"
 
 
 def required_scopes(*capabilities: GraphCapability) -> tuple[str, ...]:
@@ -34,6 +35,15 @@ def capabilities_for_action(action_id: str) -> frozenset[GraphCapability]:
         return frozenset({GraphCapability.USER_TAP_READWRITE})
     if action_id == ACTION_OFFBOARD_USERS:
         return base_offboarding_capabilities()
+    if action_id == ACTION_COPY_GROUP_MEMBERSHIPS:
+        return frozenset(
+            {
+                GraphCapability.USERS_READ,
+                GraphCapability.GROUP_MEMBERS_READ,
+                GraphCapability.GROUPS_READ,
+                GraphCapability.GROUP_MEMBERS_READWRITE,
+            }
+        )
     raise KeyError(f"Unknown action: {action_id}")
 
 
@@ -86,6 +96,23 @@ def build_default_registry() -> ActionRegistry:
             required_graph_scopes=required_scopes(GraphCapability.USER_TAP_READWRITE),
             risk_level=RiskLevel.SENSITIVE,
             supports_bulk=True,
+            preview_required=True,
+            supports_verification=True,
+        )
+    )
+    registry.register(
+        ActionDefinition(
+            action_id=ACTION_COPY_GROUP_MEMBERSHIPS,
+            label="Copy group memberships",
+            target_type="user",
+            required_graph_scopes=required_scopes(
+                GraphCapability.USERS_READ,
+                GraphCapability.GROUP_MEMBERS_READ,
+                GraphCapability.GROUPS_READ,
+                GraphCapability.GROUP_MEMBERS_READWRITE,
+            ),
+            risk_level=RiskLevel.SENSITIVE,
+            supports_bulk=False,
             preview_required=True,
             supports_verification=True,
         )
