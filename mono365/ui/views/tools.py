@@ -1,10 +1,81 @@
-from mono365.ui.widgets import EmptyStateView
+"""Tools utilities hub."""
+
+from __future__ import annotations
+
+from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtWidgets import (
+    QFrame,
+    QLabel,
+    QPushButton,
+    QStackedWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+from mono365.ui.views.compare_user_groups import CompareUserGroupsView
 
 
-class ToolsView(EmptyStateView):
+class ToolsHubPage(QWidget):
+    compare_groups_requested = pyqtSignal()
+
     def __init__(self) -> None:
-        super().__init__(
-            "Tools",
-            "Resolve UPNs, resolve devices and serials, compare groups and roles, "
-            "and asset handover utilities will appear here in a later release.",
+        super().__init__()
+        title = QLabel("Tools")
+        title.setObjectName("PageTitle")
+        description = QLabel(
+            "Operational utilities for live Microsoft Graph data. "
+            "Comparisons use immutable object IDs and direct memberships only."
         )
+        description.setObjectName("Muted")
+        description.setWordWrap(True)
+        compare_card = self._utility_card(
+            "Compare User Groups",
+            "Compare direct group memberships between two live users.",
+            self.compare_groups_requested.emit,
+        )
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(32, 30, 32, 30)
+        layout.setSpacing(12)
+        layout.addWidget(title)
+        layout.addWidget(description)
+        layout.addWidget(compare_card)
+        layout.addStretch()
+
+    def _utility_card(self, title: str, detail: str, handler) -> QFrame:
+        frame = QFrame()
+        frame.setObjectName("Panel")
+        heading = QLabel(title)
+        heading.setObjectName("PanelValue")
+        body = QLabel(detail)
+        body.setObjectName("Muted")
+        body.setWordWrap(True)
+        button = QPushButton("Open")
+        button.clicked.connect(handler)
+        inner = QVBoxLayout(frame)
+        inner.setContentsMargins(16, 14, 16, 14)
+        inner.setSpacing(8)
+        inner.addWidget(heading)
+        inner.addWidget(body)
+        inner.addWidget(button, alignment=Qt.AlignmentFlag.AlignLeft)
+        return frame
+
+
+class ToolsView(QWidget):
+    """Stacked Tools hub and utility pages."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._stack = QStackedWidget()
+        self._hub = ToolsHubPage()
+        self.compare_groups_view = CompareUserGroupsView()
+        self._stack.addWidget(self._hub)
+        self._stack.addWidget(self.compare_groups_view)
+        self._hub.compare_groups_requested.connect(
+            lambda: self._stack.setCurrentWidget(self.compare_groups_view)
+        )
+        self.compare_groups_view.back_requested.connect(
+            lambda: self._stack.setCurrentWidget(self._hub)
+        )
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self._stack)
