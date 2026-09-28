@@ -4,11 +4,7 @@ from __future__ import annotations
 
 from urllib.parse import quote
 
-from mono365.actions.offboarding_groups import (
-    classify_group,
-    group_membership_id_select,
-    group_metadata_select,
-)
+from mono365.graph.group_membership_read import read_direct_group_memberships
 from mono365.actions.offboarding_inventory import (
     LicenseAssignmentInventory,
     OffboardingInventory,
@@ -127,57 +123,8 @@ def _discover_groups(
     client: GraphClient,
     object_id: str,
 ) -> tuple[tuple, bool, bool]:
-    path = (
-        f"/users/{quote(object_id, safe='')}/memberOf/microsoft.graph.group"
-        f"?$select={group_membership_id_select()}"
-    )
-    try:
-        rows, membership_complete = fetch_collection_pages(
-            client,
-            path,
-            capability=GraphCapability.GROUP_MEMBERS_READ,
-        )
-    except Exception:
-        return (), False, False
-    classified: list = []
-    metadata_complete = True
-    for row in rows:
-        group_id = row.get("id")
-        if not isinstance(group_id, str) or not group_id:
-            metadata_complete = False
-            classified.append(
-                classify_group({"_metadata_verified": False, "displayName": "—"})
-            )
-            continue
-        metadata = _fetch_group_metadata(client, group_id)
-        if metadata is None:
-            metadata_complete = False
-            classified.append(
-                classify_group(
-                    {
-                        "id": group_id,
-                        "displayName": group_id,
-                        "_metadata_verified": False,
-                    }
-                )
-            )
-            continue
-        classified.append(classify_group(metadata))
-    return tuple(classified), membership_complete, metadata_complete
-
-
-def _fetch_group_metadata(
-    client: GraphClient,
-    group_id: str,
-) -> dict[str, object] | None:
-    path = f"/groups/{quote(group_id, safe='')}?$select={group_metadata_select()}"
-    try:
-        payload = client.get(path, capability=GraphCapability.GROUPS_READ)
-    except Exception:
-        return None
-    if not isinstance(payload, dict):
-        return None
-    return payload
+    result = read_direct_group_memberships(client, object_id)
+    return result.groups, result.membership_complete, result.metadata_complete
 
 
 def _discover_licenses(

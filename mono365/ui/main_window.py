@@ -63,6 +63,7 @@ from mono365.ui.targets import TargetBasketDialog
 from mono365.ui.views.access import AccessView
 from mono365.ui.views.action_center import ActionCenterView
 from mono365.ui.views.activity import ActivityView
+from mono365.ui.group_compare_state import GroupCompareController
 from mono365.ui.views.tools import ToolsView
 from mono365.ui.views.devices import DevicesView
 from mono365.ui.views.exchange import ExchangeView
@@ -118,7 +119,16 @@ class MainWindow(QMainWindow):
             self._graph_controller.service.resolutions,
             graph=self._graph_controller,
         )
+        self._group_compare = GroupCompareController(graph_service)
         self._tools_view = ToolsView()
+        self._tools_view.compare_groups_view.bind_services(
+            graph_service,
+            self._group_compare,
+        )
+        self._tools_view.compare_groups_view.set_assisted_resolver(
+            self._compare_assisted_user
+        )
+        self._compare_assisted_slot = 1
         self._devices_view = DevicesView(
             self._current_data_controller,
             self._targets,
@@ -671,6 +681,11 @@ class MainWindow(QMainWindow):
             if username:
                 graph_text = f"{graph_text} · {username}"
         self._graph_status.setText(f"Graph: {graph_text}")
+        connected = connection.state in {
+            GraphConnectionState.CONNECTED,
+            GraphConnectionState.PERMISSION_LIMITED,
+        }
+        self._tools_view.compare_groups_view.set_graph_connected(connected)
 
     def _graph_operation_started(self, operation: str) -> None:
         if operation == "connect":
@@ -775,6 +790,35 @@ class MainWindow(QMainWindow):
 
     def _assisted_resolution_available(self) -> bool:
         return bool(self._action_flow.manual_unresolved_targets())
+
+    def _compare_assisted_user(self, slot: int, token: str) -> None:
+        from mono365.ui.assisted_user_resolution import AssistedUserResolutionDialog
+
+        dialog = AssistedUserResolutionDialog((token,), parent=self)
+        self._assisted_dialog = dialog
+        self._compare_assisted_slot = slot
+        self._pending_assisted_token = None
+        self._assisted_apply_pending = False
+        dialog.search_requested.connect(self._assisted_search_requested)
+        dialog.apply_requested.connect(self._compare_assisted_apply_requested)
+        dialog.exec()
+        self._assisted_dialog = None
+
+    def _compare_assisted_apply_requested(self, input_token: str, object_id: str) -> None:
+        session = self._graph_controller.service.session
+        if session is None:
+            inform_action_blocked(self, "Connect to Microsoft Graph before continuing.")
+            return
+        try:
+            self._group_compare.fetch_user_by_id(
+                self._compare_assisted_slot,
+                object_id,
+                input_token=input_token,
+                search_generation=self._assisted_search_generation,
+                search_tenant_id=self._assisted_search_tenant_id,
+            )
+        except ValueError as error:
+            inform_action_blocked(self, str(error))
 
     def _open_assisted_resolution(self) -> None:
         tokens = tuple(
