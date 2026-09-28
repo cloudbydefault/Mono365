@@ -15,6 +15,8 @@ from mono365.actions.definitions import (
 from mono365.actions.engine import ActionEngine
 from mono365.actions.group_membership_copy import (
     GroupMembershipCopyDirection,
+    GroupMembershipCopyItem,
+    GroupMembershipCopyScope,
     build_group_membership_copy_scope,
 )
 from mono365.actions.offboarding_groups import classify_group
@@ -23,7 +25,17 @@ from mono365.actions.plan import ActionStatus, TargetOutcome, VerificationState
 from mono365.actions.targets import ActionTarget, ActionTargetOrigin
 from mono365.graph.auth_mode import AuthProvider
 from mono365.graph.capabilities import GraphCapability
-from mono365.graph.errors import GraphErrorDetails, GraphNetworkError, GraphNotFoundError
+from mono365.graph.errors import (
+    GraphErrorDetails,
+    GraphNetworkError,
+    GraphNotFoundError,
+    GraphPermissionError,
+    GraphRequestError,
+)
+from mono365.graph.group_membership_read import (
+    DirectGroupMembershipIdsResult,
+    DirectGroupMembershipReadResult,
+)
 from mono365.graph.models import GraphSession, LiveUser, OperatorIdentity
 from mono365.graph.mutation import GraphMutationClient, GraphMutationResult
 from mono365.tools.group_compare import (
@@ -80,6 +92,35 @@ def _session(*, capabilities: frozenset[GraphCapability], provider=AuthProvider.
             mail=None,
         ),
         auth_provider=provider,
+    )
+
+
+def _target(object_id: str = USER2) -> ActionTarget:
+    return ActionTarget(
+        target_type="user",
+        object_id=object_id,
+        display_name="Alex",
+        user_principal_name="Alex@contoso.com",
+        origin=ActionTargetOrigin.TOOL_LIVE,
+    )
+
+
+def _membership_ids(
+    *group_ids: str,
+    complete: bool = True,
+) -> DirectGroupMembershipIdsResult:
+    return DirectGroupMembershipIdsResult(frozenset(group_ids), complete)
+
+
+def _classified_read(
+    *groups: GroupMembershipInventory,
+    membership_complete: bool = True,
+    metadata_complete: bool = True,
+) -> DirectGroupMembershipReadResult:
+    return DirectGroupMembershipReadResult(
+        tuple(groups),
+        membership_complete,
+        metadata_complete,
     )
 
 
@@ -295,7 +336,6 @@ def test_source_user_missing_zero_mutations() -> None:
 
 def test_verified_success_after_post() -> None:
     from mono365.actions.group_membership_copy_execution import execute_copy_group_memberships
-    from mono365.graph.group_membership_read import DirectGroupMembershipReadResult
 
     comparison = _comparison_user1_has_group()
     scope = build_group_membership_copy_scope(
@@ -304,13 +344,7 @@ def test_verified_success_after_post() -> None:
         direction=GroupMembershipCopyDirection.USER1_TO_USER2,
         selected_group_ids=frozenset({GROUP_A}),
     )
-    target = ActionTarget(
-        target_type="user",
-        object_id=USER2,
-        display_name="Alex",
-        user_principal_name="Alex@contoso.com",
-        origin=ActionTargetOrigin.TOOL_LIVE,
-    )
+    target = _target()
     mutation = MagicMock(spec=GraphMutationClient)
     mutation.add_group_member_reference.return_value = GraphMutationResult(
         success=True,
@@ -321,28 +355,22 @@ def test_verified_success_after_post() -> None:
     users = MagicMock()
     users.get.side_effect = lambda oid: _live(USER1 if oid == USER1 else USER2, "U")
     group = _static_group(GROUP_A, "Communications")
-    read_complete = DirectGroupMembershipReadResult(
-        groups=(group,),
-        membership_complete=True,
-        metadata_complete=True,
-    )
-    read_with_member = DirectGroupMembershipReadResult(
-        groups=(group,),
-        membership_complete=True,
-        metadata_complete=True,
-    )
-    read_empty = DirectGroupMembershipReadResult(
-        groups=(),
-        membership_complete=True,
-        metadata_complete=True,
-    )
+    discovery_source = _classified_read(group)
+    discovery_target = _classified_read()
 
     with patch(
         "mono365.actions.group_membership_copy_execution.read_direct_group_memberships",
-        side_effect=[read_complete, read_empty, read_with_member],
+        side_effect=[discovery_source, discovery_target],
     ), patch(
         "mono365.actions.group_membership_copy_execution.read_classified_group_metadata",
         return_value=group,
+    ), patch(
+        "mono365.actions.group_membership_copy_execution.read_direct_group_membership_ids",
+        side_effect=[
+            _membership_ids(GROUP_A),
+            _membership_ids(),
+            _membership_ids(GROUP_A),
+        ],
     ):
         results = execute_copy_group_memberships(
             target,
@@ -359,7 +387,6 @@ def test_verified_success_after_post() -> None:
 
 def test_target_already_member_no_post() -> None:
     from mono365.actions.group_membership_copy_execution import execute_copy_group_memberships
-    from mono365.graph.group_membership_read import DirectGroupMembershipReadResult
 
     comparison = _comparison_user1_has_group()
     scope = build_group_membership_copy_scope(
@@ -368,28 +395,21 @@ def test_target_already_member_no_post() -> None:
         direction=GroupMembershipCopyDirection.USER1_TO_USER2,
         selected_group_ids=frozenset({GROUP_A}),
     )
-    target = ActionTarget(
-        target_type="user",
-        object_id=USER2,
-        display_name="Alex",
-        user_principal_name="Alex@contoso.com",
-        origin=ActionTargetOrigin.TOOL_LIVE,
-    )
+    target = _target()
     mutation = MagicMock(spec=GraphMutationClient)
     users = MagicMock()
     users.get.side_effect = lambda oid: _live(USER1 if oid == USER1 else USER2, "U")
     group = _static_group(GROUP_A, "Communications")
-    both_have = DirectGroupMembershipReadResult(
-        groups=(group,),
-        membership_complete=True,
-        metadata_complete=True,
-    )
+    discovery = _classified_read(group)
     with patch(
         "mono365.actions.group_membership_copy_execution.read_direct_group_memberships",
-        side_effect=[both_have, both_have],
+        side_effect=[discovery, discovery],
     ), patch(
         "mono365.actions.group_membership_copy_execution.read_classified_group_metadata",
         return_value=group,
+    ), patch(
+        "mono365.actions.group_membership_copy_execution.read_direct_group_membership_ids",
+        side_effect=[_membership_ids(GROUP_A), _membership_ids(GROUP_A)],
     ):
         results = execute_copy_group_memberships(
             target,
@@ -405,7 +425,6 @@ def test_target_already_member_no_post() -> None:
 
 def test_network_ambiguity_verified_when_present() -> None:
     from mono365.actions.group_membership_copy_execution import execute_copy_group_memberships
-    from mono365.graph.group_membership_read import DirectGroupMembershipReadResult
 
     comparison = _comparison_user1_has_group()
     scope = build_group_membership_copy_scope(
@@ -414,13 +433,7 @@ def test_network_ambiguity_verified_when_present() -> None:
         direction=GroupMembershipCopyDirection.USER1_TO_USER2,
         selected_group_ids=frozenset({GROUP_A}),
     )
-    target = ActionTarget(
-        target_type="user",
-        object_id=USER2,
-        display_name="Alex",
-        user_principal_name="Alex@contoso.com",
-        origin=ActionTargetOrigin.TOOL_LIVE,
-    )
+    target = _target()
     mutation = MagicMock(spec=GraphMutationClient)
     mutation.add_group_member_reference.side_effect = GraphNetworkError(
         GraphErrorDetails(status=None, code="NetworkError", message="timeout")
@@ -428,15 +441,19 @@ def test_network_ambiguity_verified_when_present() -> None:
     users = MagicMock()
     users.get.side_effect = lambda oid: _live(USER1 if oid == USER1 else USER2, "U")
     group = _static_group(GROUP_A, "Communications")
-    read_source = DirectGroupMembershipReadResult((group,), True, True)
-    read_target_before = DirectGroupMembershipReadResult((), True, True)
-    read_target_after = DirectGroupMembershipReadResult((group,), True, True)
     with patch(
         "mono365.actions.group_membership_copy_execution.read_direct_group_memberships",
-        side_effect=[read_source, read_target_before, read_target_after],
+        side_effect=[_classified_read(group), _classified_read()],
     ), patch(
         "mono365.actions.group_membership_copy_execution.read_classified_group_metadata",
         return_value=group,
+    ), patch(
+        "mono365.actions.group_membership_copy_execution.read_direct_group_membership_ids",
+        side_effect=[
+            _membership_ids(GROUP_A),
+            _membership_ids(),
+            _membership_ids(GROUP_A),
+        ],
     ):
         results = execute_copy_group_memberships(
             target,
@@ -526,3 +543,446 @@ def test_action_cannot_execute_twice() -> None:
             graph_client=MagicMock(),
             group_copy_scope=scope,
         )
+
+
+def test_target_scope_mismatch_zero_posts() -> None:
+    from mono365.actions.group_membership_copy_execution import execute_copy_group_memberships
+
+    comparison = _comparison_user1_has_group()
+    scope = build_group_membership_copy_scope(
+        comparison,
+        tenant_id=TENANT,
+        direction=GroupMembershipCopyDirection.USER1_TO_USER2,
+        selected_group_ids=frozenset({GROUP_A}),
+    )
+    mutation = MagicMock(spec=GraphMutationClient)
+    users = MagicMock()
+    users.get.side_effect = lambda oid: _live(oid, "U")
+    results = execute_copy_group_memberships(
+        _target(object_id="wrong-target-id"),
+        scope,
+        mutation,
+        users,
+        MagicMock(),
+        session_tenant_id=TENANT,
+    )
+    assert all(r.outcome is TargetOutcome.BLOCKED for r in results)
+    mutation.add_group_member_reference.assert_not_called()
+
+
+def test_scope_source_equals_target_zero_posts() -> None:
+    from mono365.actions.group_membership_copy_execution import execute_copy_group_memberships
+
+    scope = GroupMembershipCopyScope(
+        tenant_id=TENANT,
+        direction=GroupMembershipCopyDirection.USER1_TO_USER2,
+        source_object_id=USER2,
+        source_display_name="Alex",
+        source_user_principal_name="alex@c.com",
+        target_object_id=USER2,
+        target_display_name="Alex",
+        target_user_principal_name="alex@c.com",
+        groups=(
+            GroupMembershipCopyItem(
+                group_id=GROUP_A,
+                display_name="G",
+                status_label="Security",
+                copy_eligibility=GroupCopyEligibility.GRAPH_COPYABLE,
+            ),
+        ),
+    )
+    mutation = MagicMock(spec=GraphMutationClient)
+    results = execute_copy_group_memberships(
+        _target(),
+        scope,
+        mutation,
+        MagicMock(),
+        MagicMock(),
+        session_tenant_id=TENANT,
+    )
+    assert all(r.outcome is TargetOutcome.BLOCKED for r in results)
+    mutation.add_group_member_reference.assert_not_called()
+
+
+def test_incomplete_fresh_source_read_blocks_post() -> None:
+    from mono365.actions.group_membership_copy_execution import execute_copy_group_memberships
+
+    comparison = _comparison_user1_has_group()
+    scope = build_group_membership_copy_scope(
+        comparison,
+        tenant_id=TENANT,
+        direction=GroupMembershipCopyDirection.USER1_TO_USER2,
+        selected_group_ids=frozenset({GROUP_A}),
+    )
+    mutation = MagicMock(spec=GraphMutationClient)
+    users = MagicMock()
+    users.get.side_effect = lambda oid: _live(USER1 if oid == USER1 else USER2, "U")
+    group = _static_group(GROUP_A, "Communications")
+    with patch(
+        "mono365.actions.group_membership_copy_execution.read_direct_group_memberships",
+        side_effect=[_classified_read(group), _classified_read()],
+    ), patch(
+        "mono365.actions.group_membership_copy_execution.read_classified_group_metadata",
+        return_value=group,
+    ), patch(
+        "mono365.actions.group_membership_copy_execution.read_direct_group_membership_ids",
+        side_effect=[_membership_ids(GROUP_A, complete=False), _membership_ids()],
+    ):
+        results = execute_copy_group_memberships(
+            _target(),
+            scope,
+            mutation,
+            users,
+            MagicMock(),
+            session_tenant_id=TENANT,
+        )
+    assert results[0].outcome is TargetOutcome.BLOCKED
+    mutation.add_group_member_reference.assert_not_called()
+
+
+def test_incomplete_fresh_target_read_blocks_post() -> None:
+    from mono365.actions.group_membership_copy_execution import execute_copy_group_memberships
+
+    comparison = _comparison_user1_has_group()
+    scope = build_group_membership_copy_scope(
+        comparison,
+        tenant_id=TENANT,
+        direction=GroupMembershipCopyDirection.USER1_TO_USER2,
+        selected_group_ids=frozenset({GROUP_A}),
+    )
+    mutation = MagicMock(spec=GraphMutationClient)
+    users = MagicMock()
+    users.get.side_effect = lambda oid: _live(USER1 if oid == USER1 else USER2, "U")
+    group = _static_group(GROUP_A, "Communications")
+    with patch(
+        "mono365.actions.group_membership_copy_execution.read_direct_group_memberships",
+        side_effect=[_classified_read(group), _classified_read()],
+    ), patch(
+        "mono365.actions.group_membership_copy_execution.read_classified_group_metadata",
+        return_value=group,
+    ), patch(
+        "mono365.actions.group_membership_copy_execution.read_direct_group_membership_ids",
+        side_effect=[_membership_ids(GROUP_A), _membership_ids(complete=False)],
+    ):
+        results = execute_copy_group_memberships(
+            _target(),
+            scope,
+            mutation,
+            users,
+            MagicMock(),
+            session_tenant_id=TENANT,
+        )
+    assert results[0].outcome is TargetOutcome.BLOCKED
+    mutation.add_group_member_reference.assert_not_called()
+
+
+def test_verification_uses_ids_only_despite_metadata_incomplete() -> None:
+    from mono365.actions.group_membership_copy_execution import _verify_membership
+
+    bad_metadata = _classified_read(
+        _static_group(GROUP_A, "A"),
+        metadata_complete=False,
+    )
+    with patch(
+        "mono365.actions.group_membership_copy_execution.read_direct_group_membership_ids",
+        return_value=_membership_ids(GROUP_A),
+    ), patch(
+        "mono365.actions.group_membership_copy_execution.read_direct_group_memberships",
+        return_value=bad_metadata,
+    ):
+        result = _verify_membership(
+            _target(),
+            "step",
+            MagicMock(),
+            USER2,
+            GROUP_A,
+            request_id="req-9",
+        )
+    assert result.outcome is TargetOutcome.SUCCEEDED
+    assert result.verification is VerificationState.VERIFIED_SUCCESS
+
+
+def test_multi_group_second_blocked_when_source_loses_membership() -> None:
+    from mono365.actions.group_membership_copy_execution import execute_copy_group_memberships
+
+    g1 = _static_group(GROUP_A, "A")
+    g2 = _static_group(GROUP_B, "B")
+    u1 = membership_set_from_live(
+        _live(USER1, "Allan"),
+        (g1, g2),
+        membership_complete=True,
+        metadata_complete=True,
+    )
+    u2 = membership_set_from_live(
+        _live(USER2, "Alex"),
+        (),
+        membership_complete=True,
+        metadata_complete=True,
+    )
+    comparison = compare_group_memberships(u1, u2)
+    scope = build_group_membership_copy_scope(
+        comparison,
+        tenant_id=TENANT,
+        direction=GroupMembershipCopyDirection.USER1_TO_USER2,
+        selected_group_ids=frozenset({GROUP_A, GROUP_B}),
+    )
+    mutation = MagicMock(spec=GraphMutationClient)
+    mutation.add_group_member_reference.return_value = GraphMutationResult(
+        success=True,
+        status=204,
+        request_id="req-a",
+        payload=None,
+    )
+    users = MagicMock()
+    users.get.side_effect = lambda oid: _live(USER1 if oid == USER1 else USER2, "U")
+    with patch(
+        "mono365.actions.group_membership_copy_execution.read_direct_group_memberships",
+        side_effect=[_classified_read(g1, g2), _classified_read()],
+    ), patch(
+        "mono365.actions.group_membership_copy_execution.read_classified_group_metadata",
+        side_effect=[g1, g2],
+    ), patch(
+        "mono365.actions.group_membership_copy_execution.read_direct_group_membership_ids",
+        side_effect=[
+            _membership_ids(GROUP_A, GROUP_B),
+            _membership_ids(),
+            _membership_ids(GROUP_A),
+            _membership_ids(GROUP_A),
+            _membership_ids(),
+        ],
+    ):
+        results = execute_copy_group_memberships(
+            _target(),
+            scope,
+            mutation,
+            users,
+            MagicMock(),
+            session_tenant_id=TENANT,
+        )
+    assert results[0].outcome is TargetOutcome.SUCCEEDED
+    assert results[1].outcome is TargetOutcome.BLOCKED
+    mutation.add_group_member_reference.assert_called_once_with(GROUP_A, USER2)
+
+
+def test_multi_group_second_no_change_when_target_already_has_group() -> None:
+    from mono365.actions.group_membership_copy_execution import execute_copy_group_memberships
+
+    g1 = _static_group(GROUP_A, "A")
+    g2 = _static_group(GROUP_B, "B")
+    u1 = membership_set_from_live(
+        _live(USER1, "Allan"),
+        (g1, g2),
+        membership_complete=True,
+        metadata_complete=True,
+    )
+    u2 = membership_set_from_live(
+        _live(USER2, "Alex"),
+        (),
+        membership_complete=True,
+        metadata_complete=True,
+    )
+    comparison = compare_group_memberships(u1, u2)
+    scope = build_group_membership_copy_scope(
+        comparison,
+        tenant_id=TENANT,
+        direction=GroupMembershipCopyDirection.USER1_TO_USER2,
+        selected_group_ids=frozenset({GROUP_A, GROUP_B}),
+    )
+    mutation = MagicMock(spec=GraphMutationClient)
+    mutation.add_group_member_reference.return_value = GraphMutationResult(
+        success=True,
+        status=204,
+        request_id="req-a",
+        payload=None,
+    )
+    users = MagicMock()
+    users.get.side_effect = lambda oid: _live(USER1 if oid == USER1 else USER2, "U")
+    with patch(
+        "mono365.actions.group_membership_copy_execution.read_direct_group_memberships",
+        side_effect=[_classified_read(g1, g2), _classified_read()],
+    ), patch(
+        "mono365.actions.group_membership_copy_execution.read_classified_group_metadata",
+        side_effect=[g1, g2],
+    ), patch(
+        "mono365.actions.group_membership_copy_execution.read_direct_group_membership_ids",
+        side_effect=[
+            _membership_ids(GROUP_A, GROUP_B),
+            _membership_ids(),
+            _membership_ids(GROUP_A),
+            _membership_ids(GROUP_A, GROUP_B),
+            _membership_ids(GROUP_B),
+        ],
+    ):
+        results = execute_copy_group_memberships(
+            _target(),
+            scope,
+            mutation,
+            users,
+            MagicMock(),
+            session_tenant_id=TENANT,
+        )
+    assert results[0].outcome is TargetOutcome.SUCCEEDED
+    assert results[1].outcome is TargetOutcome.NO_CHANGE
+    mutation.add_group_member_reference.assert_called_once_with(GROUP_A, USER2)
+
+
+def test_pre_mutation_user_network_error_blocked_scope() -> None:
+    from mono365.actions.group_membership_copy_execution import execute_copy_group_memberships
+
+    comparison = _comparison_user1_has_group()
+    scope = build_group_membership_copy_scope(
+        comparison,
+        tenant_id=TENANT,
+        direction=GroupMembershipCopyDirection.USER1_TO_USER2,
+        selected_group_ids=frozenset({GROUP_A}),
+    )
+    users = MagicMock()
+    users.get.side_effect = GraphNetworkError(
+        GraphErrorDetails(status=None, code="network_error", message="offline")
+    )
+    mutation = MagicMock(spec=GraphMutationClient)
+    results = execute_copy_group_memberships(
+        _target(),
+        scope,
+        mutation,
+        users,
+        MagicMock(),
+        session_tenant_id=TENANT,
+    )
+    assert all(r.outcome is TargetOutcome.BLOCKED for r in results)
+    mutation.add_group_member_reference.assert_not_called()
+
+
+def test_post_permission_failure_retains_request_id() -> None:
+    from mono365.actions.group_membership_copy_execution import execute_copy_group_memberships
+
+    comparison = _comparison_user1_has_group()
+    scope = build_group_membership_copy_scope(
+        comparison,
+        tenant_id=TENANT,
+        direction=GroupMembershipCopyDirection.USER1_TO_USER2,
+        selected_group_ids=frozenset({GROUP_A}),
+    )
+    mutation = MagicMock(spec=GraphMutationClient)
+    mutation.add_group_member_reference.side_effect = GraphPermissionError(
+        GraphErrorDetails(
+            status=403,
+            code="Authorization_RequestDenied",
+            message="denied",
+            request_id="req-denied",
+        )
+    )
+    users = MagicMock()
+    users.get.side_effect = lambda oid: _live(USER1 if oid == USER1 else USER2, "U")
+    group = _static_group(GROUP_A, "Communications")
+    with patch(
+        "mono365.actions.group_membership_copy_execution.read_direct_group_memberships",
+        side_effect=[_classified_read(group), _classified_read()],
+    ), patch(
+        "mono365.actions.group_membership_copy_execution.read_classified_group_metadata",
+        return_value=group,
+    ), patch(
+        "mono365.actions.group_membership_copy_execution.read_direct_group_membership_ids",
+        side_effect=[_membership_ids(GROUP_A), _membership_ids()],
+    ):
+        results = execute_copy_group_memberships(
+            _target(),
+            scope,
+            mutation,
+            users,
+            MagicMock(),
+            session_tenant_id=TENANT,
+        )
+    assert results[0].outcome is TargetOutcome.FAILED
+    assert results[0].request_id == "req-denied"
+
+
+def test_pre_mutation_user_request_error_failed_with_request_id() -> None:
+    from mono365.actions.group_membership_copy_execution import execute_copy_group_memberships
+
+    comparison = _comparison_user1_has_group()
+    scope = build_group_membership_copy_scope(
+        comparison,
+        tenant_id=TENANT,
+        direction=GroupMembershipCopyDirection.USER1_TO_USER2,
+        selected_group_ids=frozenset({GROUP_A}),
+    )
+    users = MagicMock()
+    users.get.side_effect = GraphRequestError(
+        GraphErrorDetails(
+            status=503,
+            code="ServiceUnavailable",
+            message="busy",
+            request_id="req-user",
+        )
+    )
+    mutation = MagicMock(spec=GraphMutationClient)
+    results = execute_copy_group_memberships(
+        _target(),
+        scope,
+        mutation,
+        users,
+        MagicMock(),
+        session_tenant_id=TENANT,
+    )
+    assert all(r.outcome is TargetOutcome.FAILED for r in results)
+    assert results[0].request_id == "req-user"
+    mutation.add_group_member_reference.assert_not_called()
+
+
+def test_execute_without_copy_scope_raises_before_executing(qapp) -> None:
+    from mono365.actions.audit import ActionAuditStore
+    from mono365.actions.plan import ActionStatus
+    from mono365.ui.action_state import ActionFlowController
+
+    graph = MagicMock()
+    graph.session = _session(
+        capabilities=capabilities_for_action(ACTION_COPY_GROUP_MEMBERSHIPS)
+    )
+    graph.generation = 1
+    flow = ActionFlowController(graph, ActionAuditStore(MagicMock()))
+    comparison = _comparison_user1_has_group()
+    scope = build_group_membership_copy_scope(
+        comparison,
+        tenant_id=TENANT,
+        direction=GroupMembershipCopyDirection.USER1_TO_USER2,
+        selected_group_ids=frozenset({GROUP_A}),
+    )
+    engine = flow._engine
+    plan = engine.create_group_copy_plan(
+        graph.session,
+        scope,
+        _live(USER2, "Alex"),
+    )
+    plan, _ = engine.run_preflight(plan, graph.session, users=MagicMock())
+    plan = engine.mark_confirmed(plan)
+    flow._plan = plan
+    flow._group_copy_scope = None
+    with pytest.raises(ValueError, match="scope is missing"):
+        flow.execute()
+    assert flow._plan.status is not ActionStatus.EXECUTING
+
+
+def test_action_center_execute_disabled_without_copy_scope(qapp) -> None:
+    from mono365.ui.views.action_center import ActionCenterView
+
+    view = ActionCenterView()
+    plan = ActionEngine(build_default_registry(), clock=lambda: NOW).create_group_copy_plan(
+        _session(capabilities=capabilities_for_action(ACTION_COPY_GROUP_MEMBERSHIPS)),
+        build_group_membership_copy_scope(
+            _comparison_user1_has_group(),
+            tenant_id=TENANT,
+            direction=GroupMembershipCopyDirection.USER1_TO_USER2,
+            selected_group_ids=frozenset({GROUP_A}),
+        ),
+        _live(USER2, "Alex"),
+    )
+    from mono365.actions.plan import ActionPreflight
+
+    view.show_plan(
+        plan.with_status(ActionStatus.PREVIEW_READY).with_confirmed(),
+        ActionPreflight(True, None, frozenset()),
+        group_copy_summary="preview",
+        group_copy_ready=False,
+    )
+    assert not view._execute.isEnabled()

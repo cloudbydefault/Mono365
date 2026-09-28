@@ -17,6 +17,7 @@ from mono365.graph.errors import (
 )
 from mono365.graph.group_membership_read import (
     read_classified_group_metadata,
+    read_direct_group_membership_ids,
     read_direct_group_memberships,
 )
 from mono365.graph.mutation import GraphMutationClient
@@ -34,7 +35,26 @@ def execute_copy_group_memberships(
     session_tenant_id: str,
 ) -> tuple[ActionTargetResult, ...]:
     if session_tenant_id.casefold() != scope.tenant_id.casefold():
-        return _blocked_scope(target, scope, "Authenticated tenant does not match the frozen copy scope.")
+        return _blocked_scope(
+            target,
+            scope,
+            "Authenticated tenant does not match the frozen copy scope.",
+        )
+
+    target_id = target.object_id
+    if target_id is None or target_id.casefold() != scope.target_object_id.casefold():
+        return _blocked_scope(
+            target,
+            scope,
+            "Action target does not match the frozen copy scope.",
+        )
+
+    if scope.source_object_id.casefold() == scope.target_object_id.casefold():
+        return _blocked_scope(
+            target,
+            scope,
+            "Source and target users must differ.",
+        )
 
     try:
         users.get(scope.source_object_id)
@@ -44,6 +64,29 @@ def execute_copy_group_memberships(
             target,
             scope,
             "Source or target user is no longer available in the connected tenant.",
+        )
+    except GraphPermissionError as error:
+        return _scope_results(
+            target,
+            scope,
+            TargetOutcome.FAILED,
+            error.details.message,
+            request_id=error.details.request_id,
+        )
+    except GraphNetworkError as error:
+        return _blocked_scope(
+            target,
+            scope,
+            error.details.message
+            or "Could not verify source or target user before copying memberships.",
+        )
+    except GraphRequestError as error:
+        return _scope_results(
+            target,
+            scope,
+            TargetOutcome.FAILED,
+            error.details.message,
+            request_id=error.details.request_id,
         )
 
     source_read = read_direct_group_memberships(client, scope.source_object_id)
@@ -59,17 +102,6 @@ def execute_copy_group_memberships(
             scope,
             "Direct membership discovery is incomplete; no memberships were modified.",
         )
-
-    source_member_ids = {
-        group.group_id.casefold()
-        for group in source_read.groups
-        if group.group_id
-    }
-    target_member_ids = {
-        group.group_id.casefold()
-        for group in target_read.groups
-        if group.group_id
-    }
 
     results: list[ActionTargetResult] = []
     for item in scope.groups:
@@ -98,7 +130,27 @@ def execute_copy_group_memberships(
                 )
             )
             continue
-        if key not in source_member_ids:
+
+        source_fresh = read_direct_group_membership_ids(client, scope.source_object_id)
+        target_fresh = read_direct_group_membership_ids(client, scope.target_object_id)
+        if not source_fresh.complete or not target_fresh.complete:
+            results.append(
+                _result(
+                    target,
+                    label,
+                    TargetOutcome.BLOCKED,
+                    VerificationState.NOT_APPLICABLE,
+                    safe_error=(
+                        "Direct membership state could not be verified immediately "
+                        "before this change."
+                    ),
+                )
+            )
+            continue
+
+        source_keys = {value.casefold() for value in source_fresh.group_ids}
+        target_keys = {value.casefold() for value in target_fresh.group_ids}
+        if key not in source_keys:
             results.append(
                 _result(
                     target,
@@ -109,7 +161,7 @@ def execute_copy_group_memberships(
                 )
             )
             continue
-        if key in target_member_ids:
+        if key in target_keys:
             results.append(
                 _result(
                     target,
@@ -149,6 +201,7 @@ def _execute_single_add(
             TargetOutcome.FAILED,
             VerificationState.NOT_APPLICABLE,
             safe_error=error.details.message,
+            request_id=error.details.request_id,
         )
     except GraphNetworkError:
         return _verify_after_ambiguous_post(
@@ -165,6 +218,7 @@ def _execute_single_add(
             TargetOutcome.FAILED,
             VerificationState.NOT_APPLICABLE,
             safe_error=error.details.message,
+            request_id=error.details.request_id,
         )
 
     if not result.success:
@@ -221,8 +275,8 @@ def _verify_membership(
     *,
     request_id: str | None,
 ) -> ActionTargetResult:
-    read = read_direct_group_memberships(client, target_object_id)
-    if not read.membership_complete or not read.metadata_complete:
+    read = read_direct_group_membership_ids(client, target_object_id)
+    if not read.complete:
         return _result(
             target,
             label,
@@ -231,7 +285,7 @@ def _verify_membership(
             safe_error="Could not verify membership after the change.",
             request_id=request_id,
         )
-    present = any(item.group_id.casefold() == group_id.casefold() for item in read.groups)
+    present = any(value.casefold() == group_id.casefold() for value in read.group_ids)
     if present:
         return _result(
             target,
@@ -257,13 +311,25 @@ def _blocked_scope(
     scope: GroupMembershipCopyScope,
     message: str,
 ) -> tuple[ActionTargetResult, ...]:
+    return _scope_results(target, scope, TargetOutcome.BLOCKED, message)
+
+
+def _scope_results(
+    target: ActionTarget,
+    scope: GroupMembershipCopyScope,
+    outcome: TargetOutcome,
+    message: str,
+    *,
+    request_id: str | None = None,
+) -> tuple[ActionTargetResult, ...]:
     return tuple(
         _result(
             target,
             requested_change_label(item),
-            TargetOutcome.BLOCKED,
+            outcome,
             VerificationState.NOT_APPLICABLE,
             safe_error=message,
+            request_id=request_id,
         )
         for item in scope.groups
     )

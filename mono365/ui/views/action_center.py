@@ -170,6 +170,7 @@ class ActionCenterView(QWidget):
         offboarding_summary: str | None = None,
         offboarding_ready: bool = True,
         group_copy_summary: str | None = None,
+        group_copy_ready: bool = True,
         assisted_resolution_available: bool = False,
     ) -> None:
         self._busy = busy
@@ -265,6 +266,7 @@ class ActionCenterView(QWidget):
             and password_reset_ready
             and tap_ready
             and offboarding_ready
+            and group_copy_ready
             and not executing
             and not finished
         )

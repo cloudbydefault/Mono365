@@ -984,8 +984,10 @@ class MainWindow(QMainWindow):
             offboarding_ready = self._action_flow.offboarding_configured
             offboarding_summary = self._action_flow.offboarding_preview_summary
         group_copy_summary = None
+        group_copy_ready = True
         if plan is not None and plan.action_id == ACTION_COPY_GROUP_MEMBERSHIPS:
             group_copy_summary = self._action_flow.group_copy_preview_summary
+            group_copy_ready = self._action_flow.group_copy_ready
         self._action_center_view.show_plan(
             self._action_flow.plan,
             self._action_flow.preflight,
@@ -998,6 +1000,7 @@ class MainWindow(QMainWindow):
             offboarding_summary=offboarding_summary,
             offboarding_ready=offboarding_ready,
             group_copy_summary=group_copy_summary,
+            group_copy_ready=group_copy_ready,
             assisted_resolution_available=self._assisted_resolution_available(),
         )
 

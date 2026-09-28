@@ -328,6 +328,13 @@ class ActionFlowController(QObject):
         return self._group_copy_scope
 
     @property
+    def group_copy_ready(self) -> bool:
+        plan = self._plan
+        if plan is None or plan.action_id != ACTION_COPY_GROUP_MEMBERSHIPS:
+            return True
+        return self._group_copy_scope is not None
+
+    @property
     def group_copy_preview_summary(self) -> str | None:
         if self._group_copy_scope is None:
             return None
@@ -612,6 +619,11 @@ class ActionFlowController(QObject):
             validate_offboarding_execution(
                 self._offboarding_options,
                 self._offboarding_inventory,
+            )
+        if plan.action_id == ACTION_COPY_GROUP_MEMBERSHIPS and self._group_copy_scope is None:
+            raise ValueError(
+                "Group membership copy scope is missing. "
+                "Return to Compare User Groups and prepare the copy again."
             )
         session = self._require_session()
         if session.tenant_id.casefold() != plan.tenant_id.casefold():
