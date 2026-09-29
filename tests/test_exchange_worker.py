@@ -244,6 +244,82 @@ def test_worker_ps1_has_no_invoke_expression() -> None:
     assert "iex" not in text.casefold()
 
 
+def test_add_distribution_group_member_uses_exact_worker_operation() -> None:
+    from mono365.exchange.models import ExchangeWorkerResponse
+    from mono365.exchange.mutation import add_distribution_group_member
+
+    worker = MagicMock()
+    worker.request.return_value = ExchangeWorkerResponse(
+        request_id="1",
+        ok=True,
+        result={"added": True},
+    )
+    add_distribution_group_member(
+        worker,
+        group_identity="g@contoso.com",
+        member_identity="user@contoso.com",
+    )
+    worker.request.assert_called_once()
+    assert worker.request.call_args[0][0] == "add_distribution_group_member"
+    assert worker.request.call_args[0][1] == {
+        "group_identity": "g@contoso.com",
+        "member_identity": "user@contoso.com",
+    }
+
+
+def test_add_distribution_group_member_ambiguity_raises() -> None:
+    from mono365.exchange.errors import ExchangeError
+    from mono365.exchange.models import ExchangeWorkerResponse
+    from mono365.exchange.mutation import add_distribution_group_member
+
+    worker = MagicMock()
+    worker.request.return_value = ExchangeWorkerResponse(
+        request_id="1",
+        ok=False,
+        error_message="timeout",
+        ambiguity=True,
+    )
+    with pytest.raises(ExchangeError) as exc:
+        add_distribution_group_member(worker, group_identity="g", member_identity="u")
+    assert exc.value.ambiguity is True
+    assert worker.request.call_count == 1
+
+
+def test_add_distribution_group_member_rbac_raises_permission_error() -> None:
+    from mono365.exchange.errors import ExchangePermissionError
+    from mono365.exchange.models import ExchangeWorkerResponse
+    from mono365.exchange.mutation import add_distribution_group_member
+
+    worker = MagicMock()
+    worker.request.return_value = ExchangeWorkerResponse(
+        request_id="1",
+        ok=False,
+        error_message="AccessDenied",
+        ambiguity=False,
+    )
+    with pytest.raises(ExchangePermissionError):
+        add_distribution_group_member(worker, group_identity="g", member_identity="u")
+    assert worker.request.call_count == 1
+
+
+def test_add_distribution_group_member_deterministic_failure() -> None:
+    from mono365.exchange.errors import ExchangeError
+    from mono365.exchange.models import ExchangeWorkerResponse
+    from mono365.exchange.mutation import add_distribution_group_member
+
+    worker = MagicMock()
+    worker.request.return_value = ExchangeWorkerResponse(
+        request_id="1",
+        ok=False,
+        error_message="Cmdlet failed",
+        ambiguity=False,
+    )
+    with pytest.raises(ExchangeError) as exc:
+        add_distribution_group_member(worker, group_identity="g", member_identity="u")
+    assert exc.value.ambiguity is False
+    assert worker.request.call_count == 1
+
+
 def test_worker_ps1_invoke_allowed_operation_uses_arguments_not_args() -> None:
     from pathlib import Path
     import re
