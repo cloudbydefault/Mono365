@@ -71,6 +71,7 @@ class UpnResolveCompletedPayload:
 
 @dataclass(frozen=True, slots=True)
 class UpnAssistedSearchPayload:
+    batch_id: str
     row_id: str
     original_input: str
     search_text: str
@@ -83,6 +84,8 @@ class UpnAssistedSearchPayload:
 @dataclass(frozen=True, slots=True)
 class UpnAssistedApplyPayload:
     batch: UpnResolutionBatch
+    batch_id: str
+    tenant_id: str
     row_id: str
     apply_token: int
 
@@ -108,7 +111,9 @@ class UpnResolverController(QObject):
         self._assisted_search_token = 0
         self._assisted_apply_token = 0
         self._assisted_search_row: dict[int, str] = {}
+        self._assisted_search_tenant: dict[int, str] = {}
         self._assisted_apply_row: dict[int, str] = {}
+        self._assisted_apply_tenant: dict[int, str] = {}
         self._workers: set[_UpnWorker] = set()
 
     def start_resolve(self, pasted_text: str) -> None:
@@ -138,13 +143,20 @@ class UpnResolverController(QObject):
             error=self._resolve_error,
         )
 
-    def start_assisted_search(self, row_id: str, original_input: str, search_text: str) -> None:
+    def start_assisted_search(
+        self,
+        batch_id: str,
+        row_id: str,
+        original_input: str,
+        search_text: str,
+    ) -> None:
         session = self._require_session()
         self._assisted_search_token += 1
         token = self._assisted_search_token
         self._assisted_search_row[token] = row_id
         generation = self._graph.generation
         tenant_id = session.tenant_id
+        self._assisted_search_tenant[token] = tenant_id
 
         def operation() -> UpnAssistedSearchPayload:
             users_api = self._graph.graph_users()
@@ -155,6 +167,7 @@ class UpnResolverController(QObject):
                 original_input_token=original_input,
             )
             return UpnAssistedSearchPayload(
+                batch_id=batch_id,
                 row_id=row_id,
                 original_input=original_input,
                 search_text=search_text,
@@ -201,6 +214,7 @@ class UpnResolverController(QObject):
         self._assisted_apply_token += 1
         token = self._assisted_apply_token
         self._assisted_apply_row[token] = row_id
+        self._assisted_apply_tenant[token] = batch.tenant_id
         generation = self._graph.generation
 
         def operation() -> UpnAssistedApplyPayload:
@@ -214,6 +228,8 @@ class UpnResolverController(QObject):
             updated = apply_assisted_live_user(batch, row_id, live)
             return UpnAssistedApplyPayload(
                 batch=updated,
+                batch_id=batch.batch_id,
+                tenant_id=batch.tenant_id,
                 row_id=row_id,
                 apply_token=token,
             )
@@ -283,7 +299,12 @@ class UpnResolverController(QObject):
             return
         if not isinstance(value, UpnAssistedSearchPayload):
             return
+        session = self._graph.session
+        if session is None:
+            return
         if value.graph_generation != self._graph.generation:
+            return
+        if session.tenant_id.casefold() != value.tenant_id.casefold():
             return
         self.assisted_search_completed.emit(value)
 
@@ -295,6 +316,14 @@ class UpnResolverController(QObject):
             return
         if worker.generation != self._graph.generation:
             return
+        session = self._graph.session
+        if session is None:
+            return
+        expected_tenant = self._assisted_search_tenant.get(worker.token)
+        if expected_tenant is None:
+            return
+        if session.tenant_id.casefold() != expected_tenant.casefold():
+            return
         self.assisted_search_failed.emit(row_id, message)
 
     @pyqtSlot(object, object)
@@ -304,7 +333,12 @@ class UpnResolverController(QObject):
             return
         if not isinstance(value, UpnAssistedApplyPayload):
             return
+        session = self._graph.session
+        if session is None:
+            return
         if value.batch.graph_generation != self._graph.generation:
+            return
+        if session.tenant_id.casefold() != value.tenant_id.casefold():
             return
         self.assisted_apply_completed.emit(value)
 
@@ -315,6 +349,14 @@ class UpnResolverController(QObject):
         if worker.token != self._assisted_apply_token:
             return
         if worker.generation != self._graph.generation:
+            return
+        session = self._graph.session
+        if session is None:
+            return
+        expected_tenant = self._assisted_apply_tenant.get(worker.token)
+        if expected_tenant is None:
+            return
+        if session.tenant_id.casefold() != expected_tenant.casefold():
             return
         self.assisted_apply_failed.emit(row_id, message)
 

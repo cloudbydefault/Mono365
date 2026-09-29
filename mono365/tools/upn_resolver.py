@@ -38,6 +38,7 @@ class UpnResolutionRow:
 
 @dataclass(frozen=True, slots=True)
 class UpnResolutionBatch:
+    batch_id: str
     tenant_id: str
     graph_generation: int
     rows: tuple[UpnResolutionRow, ...]
@@ -76,6 +77,7 @@ def resolve_upn_batch(
             cache[cache_key] = resolve_manual_users((original,), users)[0]
         rows.append(_row_from_target(str(uuid.uuid4()), original, cache[cache_key]))
     return UpnResolutionBatch(
+        batch_id=str(uuid.uuid4()),
         tenant_id=tenant_id,
         graph_generation=graph_generation,
         rows=tuple(rows),
@@ -110,10 +112,12 @@ def apply_assisted_live_user(
     live: LiveUser,
 ) -> UpnResolutionBatch:
     updated: list[UpnResolutionRow] = []
+    matched = False
     for row in batch.rows:
         if row.row_id != row_id:
             updated.append(row)
             continue
+        matched = True
         updated.append(
             row_from_live_user(
                 row.row_id,
@@ -122,6 +126,8 @@ def apply_assisted_live_user(
                 status=UpnResolutionStatus.ASSISTED,
             )
         )
+    if not matched:
+        raise ValueError("Resolve UPNs row is no longer available.")
     return replace(batch, rows=tuple(updated))
 
 
@@ -262,12 +268,19 @@ def _row_from_target(row_id: str, original: str, target: ActionTarget) -> UpnRes
     )
 
 
+_UNRESOLVED_FAILURE_MESSAGES = frozenset(
+    {
+        NOT_FOUND_MESSAGE,
+        "Multiple users matched this UPN.",
+        "Multiple users matched this email address.",
+        "Enter a UPN, email address, display name, or object ID.",
+    }
+)
+
+
 def _classify_failure(message: str) -> UpnResolutionStatus:
-    lowered = message.casefold()
-    if "multiple live users matched" in lowered:
+    if message in _UNRESOLVED_FAILURE_MESSAGES:
         return UpnResolutionStatus.UNRESOLVED
-    if "permission" in lowered or "unreachable" in lowered or "insufficient" in lowered:
-        return UpnResolutionStatus.ERROR
-    if "could not resolve user against live" in lowered:
-        return UpnResolutionStatus.ERROR
-    return UpnResolutionStatus.UNRESOLVED
+    if message.startswith("Multiple live users matched this display name"):
+        return UpnResolutionStatus.UNRESOLVED
+    return UpnResolutionStatus.ERROR

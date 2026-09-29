@@ -341,9 +341,11 @@ class ResolveUpnsView(QWidget):
         if self._batch is None:
             return
         counts = batch_summary_counts(self._batch.rows)
+        selected = self._selected_copyable_count()
         self._summary.setText(
             f"Exact: {counts['exact']} · Assisted: {counts['assisted']} · "
-            f"Needs review: {counts['unresolved']} · Errors: {counts['error']}"
+            f"Needs review: {counts['unresolved']} · Errors: {counts['error']} · "
+            f"Selected: {selected}"
         )
 
     def _apply_filter(self, label: str) -> None:
@@ -357,10 +359,6 @@ class ResolveUpnsView(QWidget):
         self._populating_table = True
         self._table.blockSignals(True)
         self._table.setRowCount(len(rows))
-        visible_ids = {row.row_id for row in rows}
-        self._selected_row_ids = {
-            rid for rid in self._selected_row_ids if rid in visible_ids
-        }
         for index, row in enumerate(rows):
             copyable = row_is_copyable(row) and not self._batch_stale
             select_item = QTableWidgetItem()
@@ -420,6 +418,7 @@ class ResolveUpnsView(QWidget):
             self._selected_row_ids.add(row_id)
         else:
             self._selected_row_ids.discard(row_id)
+        self._update_summary()
         self._update_action_states()
 
     def _select_exact_only(self) -> None:
@@ -469,7 +468,7 @@ class ResolveUpnsView(QWidget):
         self._copy_status.setText(f"Copied {count} mappings.")
 
     def _copy_unresolved_clipboard(self) -> None:
-        if self._batch is None:
+        if self._batch is None or self._batch_stale:
             return
         text = format_unresolved_inputs(self._batch.rows)
         if not text:
@@ -500,10 +499,17 @@ class ResolveUpnsView(QWidget):
         self._assisted_search_tenant_id = self._batch.tenant_id
         if self._assisted_dialog:
             self._assisted_dialog.set_search_busy(True)
-        self._controller.start_assisted_search(row_id, original, search_text)
+        self._controller.start_assisted_search(
+            self._batch.batch_id,
+            row_id,
+            original,
+            search_text,
+        )
 
     def _assisted_search_done(self, payload: object) -> None:
         if not isinstance(payload, UpnAssistedSearchPayload):
+            return
+        if self._batch is None or payload.batch_id != self._batch.batch_id:
             return
         if self._assisted_dialog is None:
             return
@@ -516,6 +522,8 @@ class ResolveUpnsView(QWidget):
         )
 
     def _assisted_search_failed(self, _row_id: str, message: str) -> None:
+        if self._batch is None:
+            return
         if self._assisted_dialog:
             self._assisted_dialog.set_search_busy(False)
             self._assisted_dialog.set_status(message)
@@ -540,6 +548,11 @@ class ResolveUpnsView(QWidget):
 
     def _assisted_apply_done(self, payload: object) -> None:
         if not isinstance(payload, UpnAssistedApplyPayload):
+            return
+        if self._batch is None or payload.batch_id != self._batch.batch_id:
+            return
+        row_ids = {row.row_id for row in self._batch.rows}
+        if payload.row_id not in row_ids:
             return
         if self._assisted_dialog:
             self._assisted_dialog.set_search_busy(False)

@@ -9,6 +9,7 @@ from mono365.graph.errors import (
     GraphNetworkError,
     GraphNotFoundError,
     GraphPermissionError,
+    GraphRequestError,
 )
 from mono365.graph.models import LiveUser
 from mono365.tools.upn_resolver import (
@@ -207,5 +208,39 @@ def test_assisted_apply_updates_single_row() -> None:
     batch = resolve_upn_batch(("x", "x"), users, tenant_id="t", graph_generation=1)
     live = _user(upn="assisted@x.com", display_name="Assisted")
     updated = apply_assisted_live_user(batch, batch.rows[0].row_id, live)
+    assert updated.batch_id == batch.batch_id
     assert updated.rows[0].status is UpnResolutionStatus.ASSISTED
     assert updated.rows[1].status is UpnResolutionStatus.UNRESOLVED
+
+
+def test_assisted_apply_unknown_row_raises() -> None:
+    users = FakeUsers()
+    batch = resolve_upn_batch(("x",), users, tenant_id="t", graph_generation=1)
+    with pytest.raises(ValueError, match="no longer available"):
+        apply_assisted_live_user(batch, "missing-row", _user())
+
+
+def test_graph_request_error_classified_as_error() -> None:
+    users = FakeUsers()
+    users.upn_error = GraphRequestError(
+        GraphErrorDetails(429, "TooManyRequests", "Too many requests")
+    )
+    batch = resolve_upn_batch(("user@example.test",), users, tenant_id="t", graph_generation=1)
+    assert batch.rows[0].status is UpnResolutionStatus.ERROR
+
+
+def test_graph_request_service_unavailable_is_error() -> None:
+    users = FakeUsers()
+    users.upn_error = GraphRequestError(
+        GraphErrorDetails(503, "ServiceUnavailable", "Service unavailable")
+    )
+    batch = resolve_upn_batch(("user@example.test",), users, tenant_id="t", graph_generation=1)
+    assert batch.rows[0].status is UpnResolutionStatus.ERROR
+
+
+def test_resolve_batch_has_unique_batch_id() -> None:
+    users = FakeUsers()
+    users.display_matches = (_user(display_name="A"),)
+    a = resolve_upn_batch(("A",), users, tenant_id="t", graph_generation=1)
+    b = resolve_upn_batch(("A",), users, tenant_id="t", graph_generation=1)
+    assert a.batch_id != b.batch_id

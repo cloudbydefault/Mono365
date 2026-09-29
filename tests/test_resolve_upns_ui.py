@@ -68,6 +68,7 @@ def test_resolve_enabled_with_users_read(qapp) -> None:
 def test_exact_row_selected_by_default(qapp) -> None:
     view = ResolveUpnsView()
     batch = UpnResolutionBatch(
+        batch_id="b1",
         tenant_id="t",
         graph_generation=1,
         rows=(
@@ -96,6 +97,7 @@ def test_exact_row_selected_by_default(qapp) -> None:
 def test_unresolved_row_not_selectable(qapp) -> None:
     view = ResolveUpnsView()
     batch = UpnResolutionBatch(
+        batch_id="b1",
         tenant_id="t",
         graph_generation=1,
         rows=(
@@ -125,6 +127,7 @@ def test_stale_session_disables_copy(qapp) -> None:
     view = ResolveUpnsView()
     view.bind_services(UpnResolverController(MagicMock(session=object())))
     batch = UpnResolutionBatch(
+        batch_id="b1",
         tenant_id="t",
         graph_generation=1,
         rows=(
