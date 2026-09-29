@@ -26,6 +26,10 @@ _MEMBER_REF_PATTERN = re.compile(
     r"^/groups/[^/]+/members/[^/]+/\$ref$",
     re.IGNORECASE,
 )
+_GROUP_MEMBER_ADD_REF_PATTERN = re.compile(
+    r"^/groups/[^/]+/members/\$ref$",
+    re.IGNORECASE,
+)
 _ROLE_ASSIGNABLE_MEMBER_REF_CAPABILITIES = frozenset(
     {
         GraphCapability.GROUP_MEMBERS_READWRITE,
@@ -95,6 +99,32 @@ class GraphMutationClient:
             path,
             capability=capability,
             json_body=json_body,
+        )
+
+    def add_group_member_reference(
+        self,
+        group_id: str,
+        member_object_id: str,
+    ) -> GraphMutationResult:
+        group = group_id.strip()
+        member = member_object_id.strip()
+        if not group or not member:
+            raise ValueError("Group and member object IDs are required.")
+        if "/" in group or "/" in member:
+            raise ValueError("Only group membership add references are permitted.")
+        from urllib.parse import quote
+
+        path = f"/groups/{quote(group, safe='')}/members/$ref"
+        if _GROUP_MEMBER_ADD_REF_PATTERN.fullmatch(path) is None:
+            raise ValueError("Only group membership add references are permitted.")
+        body = {
+            "@odata.id": f"{GRAPH_BASE_URL}/directoryObjects/{quote(member, safe='')}",
+        }
+        return self._request(
+            "POST",
+            path,
+            capability=GraphCapability.GROUP_MEMBERS_READWRITE,
+            json_body=body,
         )
 
     def delete_reference(

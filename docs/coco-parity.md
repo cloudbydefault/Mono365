@@ -39,8 +39,10 @@ Status definitions:
 - Asset Handover — **PLANNED** and explicitly in Mono365 scope
 - Resolve UPNs — **IMPLEMENTED** (assisted live-user suggestions; operator must confirm; no automatic fuzzy binding)
 - Resolve Devices / Serials — **FOUNDATION** through current device search
-- Compare User Groups — **DEVELOPMENT** (v0.11A read-only: live Graph direct
-  memberships, object-ID comparison; membership copy deferred to v0.11B)
+- Compare User Groups — **IMPLEMENTED** (v0.11A read + v0.11B Graph-copy:
+  compare live direct memberships by object ID; copy selected Graph-copyable
+  static cloud memberships via Action Center; Exchange-managed and privileged
+  copy remain future work)
 - Compare User Roles — **PLANNED** as an operational current-state utility,
   not historical comparison
 - Logs / Activity — **FOUNDATION**

@@ -13,12 +13,14 @@ from PyQt6.QtWidgets import QApplication, QLabel
 
 from mono365.actions.offboarding_groups import classify_group
 from mono365.graph.models import LiveUser
+from mono365.actions.group_membership_copy import GroupMembershipCopyDirection
 from mono365.tools.group_compare import (
     GroupComparisonResult,
     GroupComparisonRow,
     GroupCopyEligibility,
     GroupPresence,
     UserGroupMembershipSet,
+    compare_group_memberships,
     membership_set_from_live,
 )
 from mono365.ui.group_compare_state import CompareCompletedPayload, GroupCompareController
@@ -353,3 +355,140 @@ def test_stale_compare_completion_ignored(qapp) -> None:
         )
     )
     assert view._result is not None
+
+
+def _copyable_compare_view(qapp):
+    view = CompareUserGroupsView()
+    group = classify_group(
+        {
+            "id": "11111111-1111-4111-8111-111111111101",
+            "displayName": "Communications",
+            "securityEnabled": False,
+            "mailEnabled": True,
+            "groupTypes": ["Unified"],
+            "onPremisesSyncEnabled": False,
+        }
+    )
+    u1 = membership_set_from_live(
+        LiveUser(
+            id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            display_name="Allan",
+            user_principal_name="allan@c.com",
+            mail=None,
+            account_enabled=True,
+            user_type="Member",
+        ),
+        (group,),
+        membership_complete=True,
+        metadata_complete=True,
+    )
+    u2 = membership_set_from_live(
+        LiveUser(
+            id="bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+            display_name="Alex",
+            user_principal_name="alex@c.com",
+            mail=None,
+            account_enabled=True,
+            user_type="Member",
+        ),
+        (),
+        membership_complete=True,
+        metadata_complete=True,
+    )
+    result = compare_group_memberships(u1, u2)
+    session = MagicMock()
+    session.tenant_id = "tenant"
+    graph = MagicMock(session=session)
+    view.bind_services(graph, GroupCompareController(MagicMock(session=session)))
+    view.set_session_copy_policy(
+        allows_production=True,
+        has_group_members_write=True,
+        graph_generation=1,
+    )
+    view.set_graph_connected(True)
+    view._user1.set_resolved(_live_from_set(u1), input_token="allan")
+    view._user2.set_resolved(_live_from_set(u2), input_token="alex")
+    payload = CompareCompletedPayload(
+        result=result,
+        graph_generation=1,
+        tenant_id="tenant",
+        user1_object_id=u1.object_id,
+        user2_object_id=u2.object_id,
+        compare_token=1,
+    )
+    view._compare_done(payload)
+    return view
+
+
+def _live_from_set(membership_set):
+    return LiveUser(
+        id=membership_set.object_id,
+        display_name=membership_set.display_name,
+        user_principal_name=membership_set.user_principal_name,
+        mail=None,
+        account_enabled=membership_set.account_enabled,
+        user_type="Member",
+    )
+
+
+def test_copy_buttons_disabled_without_selection(qapp) -> None:
+    view = _copyable_compare_view(qapp)
+    assert not view._copy_to_user2.isEnabled()
+    assert not view._copy_to_user1.isEnabled()
+
+
+def test_copy_to_user2_enabled_with_valid_selection(qapp) -> None:
+    from PyQt6.QtCore import Qt
+
+    view = _copyable_compare_view(qapp)
+    item = view._table.item(0, 0)
+    item.setCheckState(Qt.CheckState.Checked)
+    view._on_table_item_changed(item)
+    assert view._copy_to_user2.isEnabled()
+    assert not view._copy_to_user1.isEnabled()
+
+
+def test_copy_prepare_emits_without_mutation(qapp) -> None:
+    from PyQt6.QtCore import Qt
+
+    view = _copyable_compare_view(qapp)
+    item = view._table.item(0, 0)
+    item.setCheckState(Qt.CheckState.Checked)
+    view._on_table_item_changed(item)
+    captured = []
+    view.copy_prepare_requested.connect(
+        lambda direction, ids: captured.append((direction, ids))
+    )
+    view._copy_to_user2.click()
+    assert captured
+    assert captured[0][0] is GroupMembershipCopyDirection.USER1_TO_USER2
+
+
+def test_permission_limited_disables_copy_keeps_compare(qapp) -> None:
+    view = _copyable_compare_view(qapp)
+    view.set_session_copy_policy(
+        allows_production=True,
+        has_group_members_write=False,
+        graph_generation=1,
+    )
+    from PyQt6.QtCore import Qt
+
+    item = view._table.item(0, 0)
+    item.setCheckState(Qt.CheckState.Checked)
+    view._on_table_item_changed(item)
+    assert not view._copy_to_user2.isEnabled()
+    assert view._compare_button.isEnabled()
+
+
+def test_user_change_clears_copy_selection(qapp) -> None:
+    from PyQt6.QtCore import Qt
+
+    view = _copyable_compare_view(qapp)
+    item = view._table.item(0, 0)
+    item.setCheckState(Qt.CheckState.Checked)
+    view._on_table_item_changed(item)
+    assert view._selected_group_ids
+    view._user1._input.setText("changed")
+    view._user1._on_text_edited("changed")
+    view._on_user_selection_changed()
+    assert not view._selected_group_ids

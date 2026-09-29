@@ -40,12 +40,14 @@ from mono365.reports.presentation import format_settings_scan_summary
 from mono365.reports.service import CurrentSnapshotService
 from mono365.actions.audit import ActionAuditStore
 from mono365.actions.definitions import (
+    ACTION_COPY_GROUP_MEMBERSHIPS,
     ACTION_CREATE_TAP,
     ACTION_DISABLE_USERS,
     ACTION_OFFBOARD_USERS,
     ACTION_RESET_PASSWORD,
     ACTION_REVOKE_SESSIONS,
 )
+from mono365.graph.capabilities import GraphCapability
 from mono365.actions.plan import ActionStatus
 from mono365.ui.action_state import ActionFlowController
 from mono365.ui.action_workflow import ActionConfirmDialog, ActionTargetChooserDialog, inform_action_blocked
@@ -127,6 +129,9 @@ class MainWindow(QMainWindow):
         )
         self._tools_view.compare_groups_view.set_assisted_resolver(
             self._compare_assisted_user
+        )
+        self._tools_view.compare_groups_view.copy_prepare_requested.connect(
+            self._handle_compare_copy_prepare
         )
         self._compare_assisted_slot = 1
         self._devices_view = DevicesView(
@@ -686,6 +691,33 @@ class MainWindow(QMainWindow):
             GraphConnectionState.PERMISSION_LIMITED,
         }
         self._tools_view.compare_groups_view.set_graph_connected(connected)
+        if session is not None:
+            self._tools_view.compare_groups_view.set_session_copy_policy(
+                allows_production=session.allows_production_actions,
+                has_group_members_write=GraphCapability.GROUP_MEMBERS_READWRITE
+                in session.granted_capabilities,
+                graph_generation=self._graph_controller.service.generation,
+            )
+        else:
+            self._tools_view.compare_groups_view.set_session_copy_policy(
+                allows_production=False,
+                has_group_members_write=False,
+                graph_generation=self._graph_controller.service.generation,
+            )
+
+    def _handle_compare_copy_prepare(self, direction, selected_group_ids) -> None:
+        result = self._tools_view.compare_groups_view.comparison_result()
+        if result is None:
+            inform_action_blocked(self, "Run a complete comparison before copying.")
+            return
+        try:
+            self._action_flow.prepare_group_membership_copy(
+                result,
+                direction,
+                selected_group_ids,
+            )
+        except ValueError as error:
+            inform_action_blocked(self, str(error))
 
     def _graph_operation_started(self, operation: str) -> None:
         if operation == "connect":
@@ -902,6 +934,14 @@ class MainWindow(QMainWindow):
 
     def _action_preflight_changed(self, preflight) -> None:
         self._refresh_action_center()
+        plan = self._action_flow.plan
+        if (
+            plan is not None
+            and plan.action_id == ACTION_COPY_GROUP_MEMBERSHIPS
+            and preflight is not None
+            and preflight.ready_for_preview
+        ):
+            self.navigate_to("action_center")
         self._maybe_prompt_password_reset_options(preflight)
         self._maybe_prompt_tap_options(preflight)
         self._maybe_prompt_offboarding_options(preflight)
@@ -943,6 +983,11 @@ class MainWindow(QMainWindow):
         if plan is not None and plan.action_id == ACTION_OFFBOARD_USERS:
             offboarding_ready = self._action_flow.offboarding_configured
             offboarding_summary = self._action_flow.offboarding_preview_summary
+        group_copy_summary = None
+        group_copy_ready = True
+        if plan is not None and plan.action_id == ACTION_COPY_GROUP_MEMBERSHIPS:
+            group_copy_summary = self._action_flow.group_copy_preview_summary
+            group_copy_ready = self._action_flow.group_copy_ready
         self._action_center_view.show_plan(
             self._action_flow.plan,
             self._action_flow.preflight,
@@ -954,6 +999,8 @@ class MainWindow(QMainWindow):
             tap_ready=tap_ready,
             offboarding_summary=offboarding_summary,
             offboarding_ready=offboarding_ready,
+            group_copy_summary=group_copy_summary,
+            group_copy_ready=group_copy_ready,
             assisted_resolution_available=self._assisted_resolution_available(),
         )
 
@@ -1071,6 +1118,7 @@ class MainWindow(QMainWindow):
             inform_action_blocked(self, "Resolve blocked targets before executing.")
             return
         offboarding_confirmation = None
+        group_copy_confirmation = None
         if plan.action_id == ACTION_OFFBOARD_USERS:
             from mono365.actions.offboarding_preview import (
                 format_offboarding_confirmation_summary,
@@ -1090,10 +1138,13 @@ class MainWindow(QMainWindow):
                     inventory,
                     granted=granted,
                 )
+        if plan.action_id == ACTION_COPY_GROUP_MEMBERSHIPS:
+            group_copy_confirmation = self._action_flow.group_copy_preview_summary
         dialog = ActionConfirmDialog(
             plan,
             self,
             offboarding_confirmation=offboarding_confirmation,
+            group_copy_confirmation=group_copy_confirmation,
         )
         if dialog.exec() != dialog.DialogCode.Accepted:
             return
@@ -1105,6 +1156,8 @@ class MainWindow(QMainWindow):
             self._refresh_action_center()
 
     def _action_execution_done(self, outcome) -> None:
+        if outcome.plan.action_id == ACTION_COPY_GROUP_MEMBERSHIPS:
+            self._tools_view.compare_groups_view.invalidate_after_copy_execution()
         self._refresh_action_center()
         self._activity_view.refresh()
         if outcome.ephemeral_credentials:

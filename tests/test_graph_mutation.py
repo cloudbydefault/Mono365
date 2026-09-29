@@ -190,6 +190,34 @@ def test_delete_role_assignable_rejects_user_path() -> None:
         )
 
 
+def test_add_group_member_reference_posts_ref_body() -> None:
+    auth = FakeAuth()
+    http = FakeHttp([FakeResponse(204, content=b"")])
+    client = GraphMutationClient(auth, http=http)
+    gid = "gggggggg-gggg-4ggg-8ggg-gggggggggggg"
+    uid = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+    result = client.add_group_member_reference(gid, uid)
+    assert result.success
+    assert auth.calls == [frozenset({GraphCapability.GROUP_MEMBERS_READWRITE})]
+    url, kwargs = http.post_calls[0]
+    assert f"/groups/{gid}/members/$ref" in url
+    assert kwargs["json"]["@odata.id"].endswith(f"/directoryObjects/{uid}")
+
+
+def test_add_group_member_reference_rejects_empty_ids() -> None:
+    client = GraphMutationClient(FakeAuth())
+    with pytest.raises(ValueError, match="required"):
+        client.add_group_member_reference("", "user-id")
+    with pytest.raises(ValueError, match="required"):
+        client.add_group_member_reference("group-id", "")
+
+
+def test_add_group_member_reference_rejects_path_injection() -> None:
+    client = GraphMutationClient(FakeAuth())
+    with pytest.raises(ValueError, match="permitted"):
+        client.add_group_member_reference("g1/extra", "user-id")
+
+
 def test_network_error_does_not_retry_mutation() -> None:
     auth = FakeAuth()
 

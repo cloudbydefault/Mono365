@@ -15,6 +15,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from mono365.actions.group_membership_copy import GroupMembershipCopyDirection
 from mono365.graph.models import LiveUser
 from mono365.graph.session import GraphSessionService
 from mono365.tools.group_compare import (
@@ -32,9 +33,12 @@ from mono365.ui.group_compare_state import (
 )
 from mono365.ui.live_user_picker import LiveUserPicker
 
+_GROUP_ID_ROLE = Qt.ItemDataRole.UserRole + 1
+
 
 class CompareUserGroupsView(QWidget):
     back_requested = pyqtSignal()
+    copy_prepare_requested = pyqtSignal(object, object)
 
     def __init__(self, *, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -42,6 +46,11 @@ class CompareUserGroupsView(QWidget):
         self._graph: GraphSessionService | None = None
         self._pending_assisted_slot = 0
         self._result: GroupComparisonResult | None = None
+        self._selected_group_ids: set[str] = set()
+        self._populating_table = False
+        self._allows_production = False
+        self._has_members_write = False
+        self._graph_generation: int | None = None
 
         back = QPushButton("← Tools")
         back.clicked.connect(self.back_requested.emit)
@@ -63,6 +72,10 @@ class CompareUserGroupsView(QWidget):
 
         self._status = QLabel()
         self._status.setWordWrap(True)
+        self._copy_permission_note = QLabel()
+        self._copy_permission_note.setObjectName("Muted")
+        self._copy_permission_note.setWordWrap(True)
+        self._copy_permission_note.hide()
         self._summary = QLabel("Select two resolved users, then compare.")
         self._summary.setObjectName("Muted")
 
@@ -71,19 +84,36 @@ class CompareUserGroupsView(QWidget):
         self._filter.setMinimumWidth(150)
         self._filter.currentTextChanged.connect(self._apply_filter)
 
-        self._table = QTableWidget(0, 5)
+        self._table = QTableWidget(0, 6)
         self._table.setHorizontalHeaderLabels(
-            ["Group", "Type", "User 1", "User 2", "Copy status"]
+            ["Select", "Group", "Type", "User 1", "User 2", "Copy status"]
         )
         self._table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self._table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self._table.itemChanged.connect(self._on_table_item_changed)
         header = self._table.horizontalHeader()
         header.setStretchLastSection(False)
-        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(5, QHeaderView.ResizeMode.Stretch)
+
+        self._copy_to_user1 = QPushButton("Copy selected → User 1")
+        self._copy_to_user1.setEnabled(False)
+        self._copy_to_user1.clicked.connect(
+            lambda: self._request_copy(GroupMembershipCopyDirection.USER2_TO_USER1)
+        )
+        self._copy_to_user2 = QPushButton("Copy selected → User 2")
+        self._copy_to_user2.setEnabled(False)
+        self._copy_to_user2.clicked.connect(
+            lambda: self._request_copy(GroupMembershipCopyDirection.USER1_TO_USER2)
+        )
+        copy_row = QHBoxLayout()
+        copy_row.addWidget(self._copy_to_user1)
+        copy_row.addWidget(self._copy_to_user2)
+        copy_row.addStretch()
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(32, 24, 32, 24)
@@ -95,6 +125,7 @@ class CompareUserGroupsView(QWidget):
         layout.addWidget(self._user2)
         layout.addWidget(self._compare_button)
         layout.addWidget(self._status)
+        layout.addWidget(self._copy_permission_note)
         layout.addWidget(self._summary)
         filter_row = QHBoxLayout()
         filter_row.addWidget(QLabel("Show"))
@@ -102,6 +133,7 @@ class CompareUserGroupsView(QWidget):
         filter_row.addStretch()
         layout.addLayout(filter_row)
         layout.addWidget(self._table, 1)
+        layout.addLayout(copy_row)
 
         self._user1.resolve_requested.connect(lambda t: self._resolve(1, t))
         self._user2.resolve_requested.connect(lambda t: self._resolve(2, t))
@@ -122,6 +154,31 @@ class CompareUserGroupsView(QWidget):
         controller.user_resolve_completed.connect(self._resolve_done)
         controller.user_resolve_failed.connect(self._resolve_failed)
 
+    def comparison_result(self) -> GroupComparisonResult | None:
+        return self._result
+
+    def set_session_copy_policy(
+        self,
+        *,
+        allows_production: bool,
+        has_group_members_write: bool,
+        graph_generation: int,
+    ) -> None:
+        if self._graph_generation is not None and self._graph_generation != graph_generation:
+            self.invalidate_comparison_state()
+        self._graph_generation = graph_generation
+        self._allows_production = allows_production
+        self._has_members_write = has_group_members_write
+        if not has_group_members_write:
+            self._copy_permission_note.setText(
+                "Group membership copy requires GroupMember.ReadWrite.All. "
+                "Comparison remains available; copy actions are disabled."
+            )
+            self._copy_permission_note.show()
+        else:
+            self._copy_permission_note.hide()
+        self._update_copy_buttons()
+
     def set_graph_connected(self, connected: bool) -> None:
         if not connected:
             self.clear_live_state()
@@ -133,6 +190,15 @@ class CompareUserGroupsView(QWidget):
         self._user1.set_busy(False)
         self._user2.set_busy(False)
         self._invalidate_result(clear_status=True)
+
+    def invalidate_comparison_state(self) -> None:
+        self._invalidate_result()
+
+    def invalidate_after_copy_execution(self) -> None:
+        self._invalidate_result()
+        self._status.setText(
+            "Group memberships changed. Run Compare direct memberships again to refresh."
+        )
 
     def set_assisted_resolver(self, handler) -> None:
         self._assisted_handler = handler
@@ -189,6 +255,7 @@ class CompareUserGroupsView(QWidget):
         u2 = self._user2.live_user()
         if u1 is None or u2 is None:
             return
+        self._invalidate_result()
         self._compare_button.setEnabled(False)
         self._user1.set_busy(True)
         self._user2.set_busy(True)
@@ -204,6 +271,7 @@ class CompareUserGroupsView(QWidget):
         self._user2.set_busy(False)
         if not self._payload_matches_current_users(payload):
             return
+        self._selected_group_ids.clear()
         self._result = payload.result
         if payload.result.incomplete_message:
             self._status.setText(f"Comparison incomplete. {payload.result.incomplete_message}")
@@ -251,8 +319,10 @@ class CompareUserGroupsView(QWidget):
 
     def _invalidate_result(self, *, clear_status: bool = False) -> None:
         self._result = None
+        self._selected_group_ids.clear()
         self._table.setRowCount(0)
         self._summary.setText("Select two resolved users, then compare.")
+        self._update_copy_buttons()
         if clear_status:
             self._status.clear()
 
@@ -263,6 +333,62 @@ class CompareUserGroupsView(QWidget):
         )
         if self._same_user():
             self._status.setText("Select two different users to compare.")
+        self._update_copy_buttons()
+
+    def _copy_base_enabled(self) -> bool:
+        if self._graph is None or self._graph.session is None:
+            return False
+        if self._result is None or not self._result.complete:
+            return False
+        if not self._allows_production:
+            return False
+        if not self._has_members_write:
+            return False
+        return True
+
+    def _selected_valid_for(self, direction: GroupMembershipCopyDirection) -> bool:
+        if not self._selected_group_ids or self._result is None:
+            return False
+        rows_by_id = {row.group_id.casefold(): row for row in self._result.rows}
+        for group_id in self._selected_group_ids:
+            row = rows_by_id.get(group_id.casefold())
+            if row is None:
+                return False
+            if direction is GroupMembershipCopyDirection.USER1_TO_USER2:
+                if not _eligible_copy_to_user2(row):
+                    return False
+            else:
+                if not _eligible_copy_to_user1(row):
+                    return False
+        return True
+
+    def _update_copy_buttons(self) -> None:
+        base = self._copy_base_enabled()
+        self._copy_to_user2.setEnabled(
+            base and self._selected_valid_for(GroupMembershipCopyDirection.USER1_TO_USER2)
+        )
+        self._copy_to_user1.setEnabled(
+            base and self._selected_valid_for(GroupMembershipCopyDirection.USER2_TO_USER1)
+        )
+
+    def _request_copy(self, direction: GroupMembershipCopyDirection) -> None:
+        if not self._copy_base_enabled():
+            return
+        if not self._selected_valid_for(direction):
+            return
+        self.copy_prepare_requested.emit(direction, frozenset(self._selected_group_ids))
+
+    def _on_table_item_changed(self, item: QTableWidgetItem) -> None:
+        if self._populating_table or item.column() != 0:
+            return
+        group_id = item.data(_GROUP_ID_ROLE)
+        if not isinstance(group_id, str):
+            return
+        if item.checkState() is Qt.CheckState.Checked:
+            self._selected_group_ids.add(group_id)
+        else:
+            self._selected_group_ids.discard(group_id)
+        self._update_copy_buttons()
 
     def _apply_filter(self, label: str) -> None:
         if self._result is None:
@@ -274,29 +400,73 @@ class CompareUserGroupsView(QWidget):
         elif label == "Common":
             rows = tuple(r for r in rows if r.is_common)
         elif label == "Protected":
-            rows = tuple(
-                r
-                for r in rows
-                if _row_is_protected(r)
-            )
+            rows = tuple(r for r in rows if _row_is_protected(r))
         self._populate_table(rows)
 
     def _populate_table(self, rows: tuple[GroupComparisonRow, ...]) -> None:
+        self._populating_table = True
+        self._table.blockSignals(True)
         self._table.setRowCount(len(rows))
+        visible_ids = {row.group_id.casefold() for row in rows}
+        self._selected_group_ids = {
+            gid for gid in self._selected_group_ids if gid.casefold() in visible_ids
+        }
         for index, row in enumerate(rows):
-            self._table.setItem(index, 0, QTableWidgetItem(row.display_name))
-            self._table.setItem(index, 1, QTableWidgetItem(row.status_label))
+            selectable = _row_selectable(row)
+            select_item = QTableWidgetItem()
+            select_item.setData(_GROUP_ID_ROLE, row.group_id)
+            if selectable:
+                select_item.setFlags(
+                    Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsUserCheckable
+                )
+                state = (
+                    Qt.CheckState.Checked
+                    if row.group_id in self._selected_group_ids
+                    else Qt.CheckState.Unchecked
+                )
+                select_item.setCheckState(state)
+            else:
+                select_item.setFlags(Qt.ItemFlag.ItemIsEnabled)
+                select_item.setText("—")
+            self._table.setItem(index, 0, select_item)
+            self._table.setItem(index, 1, QTableWidgetItem(row.display_name))
+            self._table.setItem(index, 2, QTableWidgetItem(row.status_label))
             self._table.setItem(
-                index, 2, QTableWidgetItem(membership_presence_label(row.in_user1))
+                index, 3, QTableWidgetItem(membership_presence_label(row.in_user1))
             )
             self._table.setItem(
-                index, 3, QTableWidgetItem(membership_presence_label(row.in_user2))
+                index, 4, QTableWidgetItem(membership_presence_label(row.in_user2))
             )
-            self._table.setItem(index, 4, QTableWidgetItem(_copy_column_text(row)))
+            self._table.setItem(index, 5, QTableWidgetItem(_copy_column_text(row)))
+        self._table.blockSignals(False)
+        self._populating_table = False
+        self._update_copy_buttons()
 
 
 def _row_is_protected(row: GroupComparisonRow) -> bool:
     return row.copy_eligibility is not GroupCopyEligibility.GRAPH_COPYABLE
+
+
+def _eligible_copy_to_user2(row: GroupComparisonRow) -> bool:
+    return (
+        row.is_difference
+        and row.in_user1 is GroupPresence.MEMBER
+        and row.in_user2 is GroupPresence.MISSING
+        and row.copy_eligibility is GroupCopyEligibility.GRAPH_COPYABLE
+    )
+
+
+def _eligible_copy_to_user1(row: GroupComparisonRow) -> bool:
+    return (
+        row.is_difference
+        and row.in_user2 is GroupPresence.MEMBER
+        and row.in_user1 is GroupPresence.MISSING
+        and row.copy_eligibility is GroupCopyEligibility.GRAPH_COPYABLE
+    )
+
+
+def _row_selectable(row: GroupComparisonRow) -> bool:
+    return _eligible_copy_to_user1(row) or _eligible_copy_to_user2(row)
 
 
 def _copy_column_text(row: GroupComparisonRow) -> str:

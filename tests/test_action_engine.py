@@ -82,7 +82,10 @@ class FakeMutation:
 def test_registry_has_unique_v05_actions() -> None:
     registry = build_default_registry()
     ids = {item.action_id for item in registry.all()}
-    from mono365.actions.definitions import ACTION_OFFBOARD_USERS
+    from mono365.actions.definitions import (
+        ACTION_COPY_GROUP_MEMBERSHIPS,
+        ACTION_OFFBOARD_USERS,
+    )
 
     assert ids == {
         ACTION_REVOKE_SESSIONS,
@@ -90,6 +93,7 @@ def test_registry_has_unique_v05_actions() -> None:
         ACTION_RESET_PASSWORD,
         ACTION_CREATE_TAP,
         ACTION_OFFBOARD_USERS,
+        ACTION_COPY_GROUP_MEMBERSHIPS,
     }
 
 

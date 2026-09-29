@@ -23,6 +23,37 @@ class DirectGroupMembershipReadResult:
     metadata_complete: bool
 
 
+@dataclass(frozen=True, slots=True)
+class DirectGroupMembershipIdsResult:
+    group_ids: frozenset[str]
+    complete: bool
+
+
+def read_direct_group_membership_ids(
+    client: GraphClient,
+    object_id: str,
+) -> DirectGroupMembershipIdsResult:
+    """Enumerate direct group membership object IDs only (no metadata fetches)."""
+    path = (
+        f"/users/{quote(object_id, safe='')}/memberOf/microsoft.graph.group"
+        f"?$select={group_membership_id_select()}"
+    )
+    try:
+        rows, membership_complete = fetch_collection_pages(
+            client,
+            path,
+            capability=GraphCapability.GROUP_MEMBERS_READ,
+        )
+    except Exception:
+        return DirectGroupMembershipIdsResult(frozenset(), False)
+    ids: set[str] = set()
+    for row in rows:
+        group_id = row.get("id")
+        if isinstance(group_id, str) and group_id:
+            ids.add(group_id)
+    return DirectGroupMembershipIdsResult(frozenset(ids), membership_complete)
+
+
 def read_direct_group_memberships(
     client: GraphClient,
     object_id: str,
@@ -69,6 +100,16 @@ def read_direct_group_memberships(
         membership_complete,
         metadata_complete,
     )
+
+
+def read_classified_group_metadata(
+    client: GraphClient,
+    group_id: str,
+) -> GroupMembershipInventory | None:
+    metadata = _fetch_group_metadata(client, group_id)
+    if metadata is None:
+        return None
+    return classify_group(metadata)
 
 
 def _fetch_group_metadata(

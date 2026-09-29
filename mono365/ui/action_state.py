@@ -10,11 +10,19 @@ from PyQt6.QtCore import QObject, QRunnable, Qt, QThreadPool, pyqtSignal, pyqtSl
 
 from mono365.actions.audit import ActionAuditStore
 from mono365.actions.definitions import (
+    ACTION_COPY_GROUP_MEMBERSHIPS,
     ACTION_CREATE_TAP,
     ACTION_OFFBOARD_USERS,
     ACTION_RESET_PASSWORD,
     build_default_registry,
 )
+from mono365.actions.group_copy_preview import format_group_copy_preview_summary
+from mono365.actions.group_membership_copy import (
+    GroupMembershipCopyDirection,
+    GroupMembershipCopyScope,
+    build_group_membership_copy_scope,
+)
+from mono365.tools.group_compare import GroupComparisonResult
 from mono365.actions.offboarding_config import (
     OffboardingOptions,
     format_offboarding_preview_summary,
@@ -127,6 +135,7 @@ class _ActionWorker(QRunnable):
 class PreparationResult:
     plan: ActionPlan
     preflight: ActionPreflight
+    group_copy_scope: GroupMembershipCopyScope | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -186,6 +195,7 @@ class ActionFlowController(QObject):
         self._offboarding_inventory: OffboardingInventory | None = None
         self._offboarding_discovery_token = 0
         self._assisted_search_token = 0
+        self._group_copy_scope: GroupMembershipCopyScope | None = None
 
     @property
     def plan(self) -> ActionPlan | None:
@@ -313,6 +323,66 @@ class ActionFlowController(QObject):
         self._offboarding_options = None
         self._offboarding_inventory = None
 
+    @property
+    def group_copy_scope(self) -> GroupMembershipCopyScope | None:
+        return self._group_copy_scope
+
+    @property
+    def group_copy_ready(self) -> bool:
+        plan = self._plan
+        if plan is None or plan.action_id != ACTION_COPY_GROUP_MEMBERSHIPS:
+            return True
+        return self._group_copy_scope is not None
+
+    @property
+    def group_copy_preview_summary(self) -> str | None:
+        if self._group_copy_scope is None:
+            return None
+        return format_group_copy_preview_summary(self._group_copy_scope)
+
+    def clear_group_copy_configuration(self) -> None:
+        self._group_copy_scope = None
+
+    def prepare_group_membership_copy(
+        self,
+        comparison: GroupComparisonResult,
+        direction: GroupMembershipCopyDirection,
+        selected_group_ids: frozenset[str],
+    ) -> None:
+        if self._busy:
+            raise ValueError(_BUSY_ACTION_MESSAGE)
+        session = self._require_session()
+
+        def operation() -> PreparationResult:
+            scope = build_group_membership_copy_scope(
+                comparison,
+                tenant_id=session.tenant_id,
+                direction=direction,
+                selected_group_ids=selected_group_ids,
+            )
+            users = self._graph.graph_users()
+            target_live = users.get(scope.target_object_id)
+            plan = self._engine.create_group_copy_plan(session, scope, target_live)
+            plan, preflight = self._engine.run_preflight(plan, session, users=users)
+            return PreparationResult(
+                plan=plan,
+                preflight=preflight,
+                group_copy_scope=scope,
+            )
+
+        self._preparation_token += 1
+        self._last_execution = None
+        self._ephemeral.clear()
+        self.clear_password_reset_configuration()
+        self.clear_tap_configuration()
+        self.clear_offboarding_configuration()
+        self.clear_group_copy_configuration()
+        self._start_preparation(
+            operation,
+            generation=self._graph.generation,
+            worker_kind="prepare",
+        )
+
     def start_offboarding_discovery(self) -> None:
         if self._plan is None or self._plan.action_id != ACTION_OFFBOARD_USERS:
             return
@@ -386,6 +456,7 @@ class ActionFlowController(QObject):
         self.clear_password_reset_configuration()
         self.clear_tap_configuration()
         self.clear_offboarding_configuration()
+        self.clear_group_copy_configuration()
         self._plan = self._engine.create_plan(action_id, session)
         self._preflight = None
         self.plan_changed.emit(self._plan)
@@ -549,6 +620,11 @@ class ActionFlowController(QObject):
                 self._offboarding_options,
                 self._offboarding_inventory,
             )
+        if plan.action_id == ACTION_COPY_GROUP_MEMBERSHIPS and self._group_copy_scope is None:
+            raise ValueError(
+                "Group membership copy scope is missing. "
+                "Return to Compare User Groups and prepare the copy again."
+            )
         session = self._require_session()
         if session.tenant_id.casefold() != plan.tenant_id.casefold():
             raise ValueError("Authenticated tenant does not match the action plan.")
@@ -575,7 +651,14 @@ class ActionFlowController(QObject):
             self._offboarding_inventory if plan.action_id == ACTION_OFFBOARD_USERS else None
         )
         graph_client = (
-            self._graph.graph_client() if plan.action_id == ACTION_OFFBOARD_USERS else None
+            self._graph.graph_client()
+            if plan.action_id in {ACTION_OFFBOARD_USERS, ACTION_COPY_GROUP_MEMBERSHIPS}
+            else None
+        )
+        group_copy_scope = (
+            self._group_copy_scope
+            if plan.action_id == ACTION_COPY_GROUP_MEMBERSHIPS
+            else None
         )
 
         bound = BoundActionExecution(
@@ -591,6 +674,7 @@ class ActionFlowController(QObject):
             offboarding_inventory=offboarding_inventory,
             graph_client=graph_client,
             exchange=self._exchange,
+            group_copy_scope=group_copy_scope,
         )
         worker = _ActionWorker(
             lambda: self._run_execution(bound),
@@ -623,6 +707,7 @@ class ActionFlowController(QObject):
         self.clear_password_reset_configuration()
         self.clear_tap_configuration()
         self.clear_offboarding_configuration()
+        self.clear_group_copy_configuration()
         if self._busy:
             self._set_busy(False)
         self.plan_changed.emit(None)
@@ -748,6 +833,7 @@ class ActionFlowController(QObject):
                 offboarding_inventory=bound.offboarding_inventory,
                 graph_client=bound.graph_client,
                 exchange=bound.exchange,
+                group_copy_scope=bound.group_copy_scope,
             )
             return self._finalize_execution(finished, execution, credentials)
         finally:
@@ -836,6 +922,8 @@ class ActionFlowController(QObject):
         assert isinstance(value, PreparationResult)
         self._plan = value.plan
         self._preflight = value.preflight
+        if value.group_copy_scope is not None:
+            self._group_copy_scope = value.group_copy_scope
         self._set_busy(False)
         self.plan_changed.emit(value.plan)
         self.preflight_changed.emit(value.preflight)
@@ -880,6 +968,7 @@ class ActionFlowController(QObject):
         self.clear_password_reset_configuration()
         self.clear_tap_configuration()
         self.clear_offboarding_configuration()
+        self.clear_group_copy_configuration()
         outcome = value
         if isinstance(value, ActionExecutionOutcome) and tap_copy:
             outcome = ActionExecutionOutcome(
