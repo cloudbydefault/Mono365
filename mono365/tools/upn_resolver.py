@@ -106,6 +106,24 @@ def row_from_live_user(
     )
 
 
+def set_row_message(
+    batch: UpnResolutionBatch,
+    row_id: str,
+    message: str,
+) -> UpnResolutionBatch:
+    updated: list[UpnResolutionRow] = []
+    matched = False
+    for row in batch.rows:
+        if row.row_id != row_id:
+            updated.append(row)
+            continue
+        matched = True
+        updated.append(replace(row, message=message))
+    if not matched:
+        raise ValueError("Resolve UPNs row is no longer available.")
+    return replace(batch, rows=tuple(updated))
+
+
 def apply_assisted_live_user(
     batch: UpnResolutionBatch,
     row_id: str,

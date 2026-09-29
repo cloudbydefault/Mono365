@@ -126,7 +126,7 @@ class MainWindow(QMainWindow):
         self._upn_resolver = UpnResolverController(graph_service)
         self._tools_view = ToolsView()
         self._tools_view.resolve_upns_view.bind_services(self._upn_resolver)
-        self._tools_view.set_leave_resolve_upns_hook(self._upn_resolver.invalidate_pending)
+        self._tools_view.set_leave_resolve_upns_hook(self._leave_resolve_upns_tool)
         self._tools_view.compare_groups_view.bind_services(
             graph_service,
             self._group_compare,
@@ -871,6 +871,10 @@ class MainWindow(QMainWindow):
 
     def _assisted_resolution_available(self) -> bool:
         return bool(self._action_flow.manual_unresolved_targets())
+
+    def _leave_resolve_upns_tool(self) -> None:
+        self._upn_resolver.invalidate_pending()
+        self._tools_view.resolve_upns_view.invalidate_bulk_state()
 
     def _compare_assisted_user(self, slot: int, token: str) -> None:
         from mono365.ui.assisted_user_resolution import AssistedUserResolutionDialog

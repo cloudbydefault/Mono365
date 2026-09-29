@@ -18,20 +18,27 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from mono365.graph.capabilities import GraphCapability
+from mono365.tools.upn_bulk_suggestions import (
+    UpnBulkSuggestionBatch,
+    default_selected_suggestion_ids,
+    filter_rows_with_suggestions,
+    match_strength_label,
+    row_display_status,
+    row_is_suggestion_selectable,
+    suggestion_notes,
+    suggestions_by_row_id,
+    summary_counts,
+)
 from mono365.tools.upn_resolver import (
     UpnResolutionBatch,
     UpnResolutionRow,
     UpnResolutionStatus,
     account_label,
-    batch_summary_counts,
     default_selected_row_ids,
-    filter_rows,
     format_input_upn_mapping,
     format_selected_upns,
     format_unresolved_inputs,
     row_is_copyable,
-    status_label,
 )
 from mono365.ui.compare_group_select_delegate import (
     SELECT_COLUMN_TOOLTIP,
@@ -43,11 +50,16 @@ from mono365.ui.upn_assisted_review import UpnAssistedReviewDialog
 from mono365.ui.upn_resolver_state import (
     UpnAssistedApplyPayload,
     UpnAssistedSearchPayload,
+    UpnBulkApplyCompletedPayload,
+    UpnBulkSuggestionCompletedPayload,
     UpnResolverController,
     UpnResolveCompletedPayload,
 )
 
 _ROW_ID_ROLE = Qt.ItemDataRole.UserRole + 1
+_USE_MODE_ROLE = Qt.ItemDataRole.UserRole + 2
+_USE_MODE_COPY = "copy"
+_USE_MODE_SUGGESTION = "suggestion"
 RESOLVE_UPNS_TABLE_MIN_HEIGHT_PX = 300
 
 
@@ -58,12 +70,16 @@ class ResolveUpnsView(QWidget):
         super().__init__(parent)
         self._controller: UpnResolverController | None = None
         self._batch: UpnResolutionBatch | None = None
+        self._suggestion_batch: UpnBulkSuggestionBatch | None = None
         self._selected_row_ids: set[str] = set()
+        self._selected_suggestion_row_ids: set[str] = set()
         self._populating_table = False
         self._graph_connected = False
         self._users_read = False
         self._graph_generation: int | None = None
         self._batch_stale = False
+        self._bulk_suggestion_busy = False
+        self._bulk_apply_busy = False
         self._assisted_dialog: UpnAssistedReviewDialog | None = None
         self._assisted_search_generation = 0
         self._assisted_search_tenant_id = ""
@@ -109,12 +125,20 @@ class ResolveUpnsView(QWidget):
         self._summary.setObjectName("Muted")
         self._filter = QComboBox()
         self._filter.addItems(
-            ["All", "Resolved", "Exact", "Assisted", "Needs review", "Errors"]
+            [
+                "All",
+                "Resolved",
+                "Exact",
+                "Assisted",
+                "Suggested",
+                "Needs review",
+                "Errors",
+            ]
         )
         self._filter.setMinimumWidth(150)
         self._filter.currentTextChanged.connect(self._apply_filter)
 
-        self._table = QTableWidget(0, 8)
+        self._table = QTableWidget(0, 9)
         self._table.setObjectName("ResolveUpnsTable")
         self._table.setHorizontalHeaderLabels(
             [
@@ -123,6 +147,7 @@ class ResolveUpnsView(QWidget):
                 "Status",
                 "Display name",
                 "UPN",
+                "Match",
                 "User type",
                 "Account",
                 "Notes",
@@ -145,13 +170,20 @@ class ResolveUpnsView(QWidget):
         header.setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
         header.setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(6, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(7, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(7, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(8, QHeaderView.ResizeMode.Stretch)
         self._table.setMinimumHeight(RESOLVE_UPNS_TABLE_MIN_HEIGHT_PX)
         self._table.setSizePolicy(
             QSizePolicy.Policy.Expanding,
             QSizePolicy.Policy.Expanding,
         )
 
+        self._apply_suggestions = QPushButton("Apply selected suggestions")
+        self._apply_suggestions.setEnabled(False)
+        self._apply_suggestions.clicked.connect(self._start_bulk_apply)
+        self._refresh_suggestions = QPushButton("Refresh suggestions")
+        self._refresh_suggestions.setEnabled(False)
+        self._refresh_suggestions.clicked.connect(self._start_bulk_suggestions)
         self._review = QPushButton("Review unresolved…")
         self._review.setEnabled(False)
         self._review.clicked.connect(self._open_review)
@@ -168,8 +200,13 @@ class ResolveUpnsView(QWidget):
         self._copy_unresolved = QPushButton("Copy unresolved inputs")
         self._copy_unresolved.clicked.connect(self._copy_unresolved_clipboard)
 
+        bulk_row = QHBoxLayout()
+        bulk_row.addWidget(self._apply_suggestions)
+        bulk_row.addWidget(self._refresh_suggestions)
+        bulk_row.addWidget(self._review)
+        bulk_row.addStretch()
+
         helper_row = QHBoxLayout()
-        helper_row.addWidget(self._review)
         helper_row.addWidget(self._select_exact)
         helper_row.addWidget(self._select_resolved)
         helper_row.addWidget(self._clear_selection)
@@ -196,6 +233,7 @@ class ResolveUpnsView(QWidget):
         layout.addWidget(self._status)
         layout.addLayout(summary_filter_row)
         layout.addWidget(self._table, 1)
+        layout.addLayout(bulk_row)
         layout.addLayout(helper_row)
         layout.addWidget(self._copy_status)
         self._refresh_graph_note()
@@ -209,6 +247,16 @@ class ResolveUpnsView(QWidget):
         controller.assisted_search_failed.connect(self._assisted_search_failed)
         controller.assisted_apply_completed.connect(self._assisted_apply_done)
         controller.assisted_apply_failed.connect(self._assisted_apply_failed)
+        controller.bulk_suggestion_progress.connect(self._bulk_suggestion_progress)
+        controller.bulk_suggestion_completed.connect(self._bulk_suggestion_done)
+        controller.bulk_apply_progress.connect(self._bulk_apply_progress)
+        controller.bulk_apply_completed.connect(self._bulk_apply_done)
+
+    def invalidate_bulk_state(self) -> None:
+        self._suggestion_batch = None
+        self._selected_suggestion_row_ids.clear()
+        self._bulk_suggestion_busy = False
+        self._bulk_apply_busy = False
 
     def set_graph_policy(
         self,
@@ -259,24 +307,34 @@ class ResolveUpnsView(QWidget):
             self._graph_connected
             and self._users_read
             and self._controller is not None
+            and not self._bulk_suggestion_busy
+            and not self._bulk_apply_busy
+        )
+
+    def _suggestions_map(self) -> dict:
+        return suggestions_by_row_id(self._suggestion_batch)
+
+    def _has_unresolved(self) -> bool:
+        return self._batch is not None and any(
+            row.status is UpnResolutionStatus.UNRESOLVED for row in self._batch.rows
         )
 
     def _update_action_states(self) -> None:
         can_resolve = self._resolve_enabled()
         self._resolve.setEnabled(can_resolve)
-        has_unresolved = self._batch is not None and any(
-            row.status is UpnResolutionStatus.UNRESOLVED for row in self._batch.rows
-        )
+        has_unresolved = self._has_unresolved()
         review_ok = (
-            can_resolve
+            self._graph_connected
+            and self._users_read
             and has_unresolved
             and not self._batch_stale
             and self._batch is not None
+            and not self._bulk_apply_busy
         )
         self._review.setEnabled(review_ok)
         has_batch = self._batch is not None and not self._batch_stale
         selected_copyable = self._selected_copyable_count() > 0
-        copy_ok = has_batch and selected_copyable
+        copy_ok = has_batch and selected_copyable and not self._bulk_apply_busy
         self._copy_upns.setEnabled(copy_ok)
         self._copy_mapping.setEnabled(copy_ok)
         self._copy_unresolved.setEnabled(
@@ -289,6 +347,19 @@ class ResolveUpnsView(QWidget):
         self._select_exact.setEnabled(has_batch)
         self._select_resolved.setEnabled(has_batch)
         self._clear_selection.setEnabled(has_batch)
+        can_bulk = (
+            has_batch
+            and self._controller is not None
+            and not self._bulk_suggestion_busy
+            and not self._bulk_apply_busy
+        )
+        self._refresh_suggestions.setEnabled(can_bulk and has_unresolved)
+        apply_ok = (
+            can_bulk
+            and len(self._selected_suggestion_row_ids) > 0
+            and self._suggestion_batch is not None
+        )
+        self._apply_suggestions.setEnabled(apply_ok)
 
     def _selected_copyable_count(self) -> int:
         if self._batch is None:
@@ -307,6 +378,7 @@ class ResolveUpnsView(QWidget):
     def _clear_all(self) -> None:
         if self._controller is not None:
             self._controller.invalidate_pending()
+        self.invalidate_bulk_state()
         self._input.clear()
         self._batch = None
         self._batch_stale = False
@@ -320,13 +392,48 @@ class ResolveUpnsView(QWidget):
     def _start_resolve(self) -> None:
         if self._controller is None or not self._resolve_enabled():
             return
+        self.invalidate_bulk_state()
         self._status.setText("Resolving users…")
         self._resolve.setEnabled(False)
         self._controller.start_resolve(self._input.toPlainText())
 
+    def _start_bulk_suggestions(self) -> None:
+        if self._controller is None or self._batch is None or self._batch_stale:
+            return
+        if not self._has_unresolved():
+            return
+        self._bulk_suggestion_busy = True
+        self._suggestion_batch = None
+        self._selected_suggestion_row_ids.clear()
+        self._status.setText("Finding suggestions…")
+        self._controller.start_bulk_assisted_search(self._batch)
+        self._update_action_states()
+
+    def _start_bulk_apply(self) -> None:
+        if (
+            self._controller is None
+            or self._batch is None
+            or self._suggestion_batch is None
+            or self._batch_stale
+        ):
+            return
+        try:
+            self._bulk_apply_busy = True
+            self._status.setText("Confirming suggestions…")
+            self._controller.start_bulk_apply(
+                self._batch,
+                self._suggestion_batch,
+                frozenset(self._selected_suggestion_row_ids),
+            )
+        except ValueError as error:
+            self._bulk_apply_busy = False
+            self._status.setText(str(error))
+        self._update_action_states()
+
     def _resolve_done(self, payload: object) -> None:
         if not isinstance(payload, UpnResolveCompletedPayload):
             return
+        self.invalidate_bulk_state()
         self._batch = payload.batch
         self._batch_stale = False
         self._selected_row_ids = set(default_selected_row_ids(payload.batch.rows))
@@ -334,38 +441,96 @@ class ResolveUpnsView(QWidget):
         self._update_summary()
         self._apply_filter(self._filter.currentText())
         self._update_action_states()
+        if self._has_unresolved():
+            self._start_bulk_suggestions()
 
     def _resolve_failed(self, message: str) -> None:
         self._status.setText(message)
         self._update_action_states()
 
+    def _bulk_suggestion_progress(self, done: int, total: int) -> None:
+        self._status.setText(f"Finding suggestions… {done} / {total}")
+
+    def _bulk_suggestion_done(self, payload: object) -> None:
+        if not isinstance(payload, UpnBulkSuggestionCompletedPayload):
+            return
+        if self._batch is None or payload.batch_id != self._batch.batch_id:
+            return
+        self._bulk_suggestion_busy = False
+        self._suggestion_batch = payload.suggestion_batch
+        self._selected_suggestion_row_ids = set(
+            default_selected_suggestion_ids(payload.suggestion_batch)
+        )
+        self._status.clear()
+        self._update_summary()
+        self._apply_filter(self._filter.currentText())
+        self._update_action_states()
+
+    def _bulk_apply_progress(self, done: int, total: int) -> None:
+        self._status.setText(f"Confirming suggestions… {done} / {total}")
+
+    def _bulk_apply_done(self, payload: object) -> None:
+        if not isinstance(payload, UpnBulkApplyCompletedPayload):
+            return
+        if self._batch is None or payload.batch_id != self._batch.batch_id:
+            return
+        self._bulk_apply_busy = False
+        self._batch = payload.batch
+        for row_id in payload.applied_row_ids:
+            self._selected_row_ids.add(row_id)
+            self._selected_suggestion_row_ids.discard(row_id)
+        if payload.failed_messages:
+            failed = len(payload.failed_messages)
+            self._status.setText(
+                f"Applied {len(payload.applied_row_ids)} suggestion(s); "
+                f"{failed} could not be confirmed."
+            )
+        else:
+            self._status.clear()
+        self._update_summary()
+        self._apply_filter(self._filter.currentText())
+        self._update_action_states()
+
     def _update_summary(self) -> None:
         if self._batch is None:
             return
-        counts = batch_summary_counts(self._batch.rows)
-        selected = self._selected_copyable_count()
+        counts = summary_counts(
+            self._batch.rows,
+            self._suggestions_map(),
+            selected_output_count=self._selected_copyable_count(),
+        )
         self._summary.setText(
             f"Exact: {counts['exact']} · Assisted: {counts['assisted']} · "
-            f"Needs review: {counts['unresolved']} · Errors: {counts['error']} · "
-            f"Selected: {selected}"
+            f"Suggested: {counts['suggested']} · Needs review: {counts['unresolved']} · "
+            f"Errors: {counts['error']} · Selected: {counts['selected']}"
         )
 
     def _apply_filter(self, label: str) -> None:
         if self._batch is None:
             self._table.setRowCount(0)
             return
-        rows = filter_rows(self._batch.rows, label)
+        rows = filter_rows_with_suggestions(
+            self._batch.rows,
+            label,
+            self._suggestions_map(),
+        )
         self._populate_table(rows)
 
     def _populate_table(self, rows: tuple[UpnResolutionRow, ...]) -> None:
+        suggestions = self._suggestions_map()
         self._populating_table = True
         self._table.blockSignals(True)
         self._table.setRowCount(len(rows))
         for index, row in enumerate(rows):
+            suggestion = suggestions.get(row.row_id)
             copyable = row_is_copyable(row) and not self._batch_stale
+            suggestion_selectable = (
+                row_is_suggestion_selectable(row, suggestions) and not self._batch_stale
+            )
             select_item = QTableWidgetItem()
             select_item.setData(_ROW_ID_ROLE, row.row_id)
             if copyable:
+                select_item.setData(_USE_MODE_ROLE, _USE_MODE_COPY)
                 select_item.setFlags(
                     Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsUserCheckable
                 )
@@ -379,6 +544,21 @@ class ResolveUpnsView(QWidget):
                 select_item.setTextAlignment(
                     Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter
                 )
+            elif suggestion_selectable:
+                select_item.setData(_USE_MODE_ROLE, _USE_MODE_SUGGESTION)
+                select_item.setFlags(
+                    Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsUserCheckable
+                )
+                state = (
+                    Qt.CheckState.Checked
+                    if row.row_id in self._selected_suggestion_row_ids
+                    else Qt.CheckState.Unchecked
+                )
+                select_item.setCheckState(state)
+                select_item.setToolTip("Select to apply this suggested match.")
+                select_item.setTextAlignment(
+                    Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter
+                )
             else:
                 select_item.setFlags(Qt.ItemFlag.ItemIsEnabled)
                 select_item.setText("—")
@@ -388,24 +568,33 @@ class ResolveUpnsView(QWidget):
                 select_item.setForeground(QColor(COLORS["muted"]))
             self._table.setItem(index, 0, select_item)
             self._table.setItem(index, 1, QTableWidgetItem(row.original_input))
-            status_item = QTableWidgetItem(status_label(row.status))
+            status_item = QTableWidgetItem(
+                row_display_status(row, suggestion),
+            )
             self._table.setItem(index, 2, status_item)
-            self._table.setItem(
-                index, 3, QTableWidgetItem(row.display_name or "—")
-            )
-            upn_item = QTableWidgetItem(row.user_principal_name or "—")
-            self._table.setItem(index, 4, upn_item)
-            self._table.setItem(
-                index, 5, QTableWidgetItem(row.user_type or "—")
-            )
-            self._table.setItem(
-                index, 6, QTableWidgetItem(account_label(row.account_enabled))
-            )
-            notes = row.message or ""
+            display_name = row.display_name
+            upn = row.user_principal_name
+            user_type = row.user_type
+            account = row.account_enabled
+            if suggestion is not None and suggestion.top_object_id and not suggestion.search_error:
+                if row.status is UpnResolutionStatus.UNRESOLVED:
+                    display_name = suggestion.display_name
+                    upn = suggestion.user_principal_name
+                    user_type = suggestion.user_type
+                    account = suggestion.account_enabled
+            self._table.setItem(index, 3, QTableWidgetItem(display_name or "—"))
+            self._table.setItem(index, 4, QTableWidgetItem(upn or "—"))
+            match_label = "—"
+            if suggestion is not None and suggestion.match_strength is not None:
+                match_label = match_strength_label(suggestion.match_strength)
+            self._table.setItem(index, 5, QTableWidgetItem(match_label))
+            self._table.setItem(index, 6, QTableWidgetItem(user_type or "—"))
+            self._table.setItem(index, 7, QTableWidgetItem(account_label(account)))
+            notes = row.message or suggestion_notes(suggestion)
             notes_item = QTableWidgetItem(notes if len(notes) < 80 else notes[:77] + "…")
             if notes:
-                notes_item.setToolTip(notes)
-            self._table.setItem(index, 7, notes_item)
+                notes_item.setToolTip(notes if len(notes) < 500 else notes[:497] + "…")
+            self._table.setItem(index, 8, notes_item)
         self._table.blockSignals(False)
         self._populating_table = False
         self._update_action_states()
@@ -415,6 +604,14 @@ class ResolveUpnsView(QWidget):
             return
         row_id = item.data(_ROW_ID_ROLE)
         if not isinstance(row_id, str):
+            return
+        mode = item.data(_USE_MODE_ROLE)
+        if mode == _USE_MODE_SUGGESTION:
+            if item.checkState() is Qt.CheckState.Checked:
+                self._selected_suggestion_row_ids.add(row_id)
+            else:
+                self._selected_suggestion_row_ids.discard(row_id)
+            self._update_action_states()
             return
         if item.checkState() is Qt.CheckState.Checked:
             self._selected_row_ids.add(row_id)
@@ -441,7 +638,10 @@ class ResolveUpnsView(QWidget):
 
     def _clear_selection_rows(self) -> None:
         self._selected_row_ids.clear()
+        self._selected_suggestion_row_ids.clear()
         self._apply_filter(self._filter.currentText())
+        self._update_summary()
+        self._update_action_states()
 
     def _copy_selected_upns(self) -> None:
         if self._batch is None or self._batch_stale:
@@ -560,6 +760,7 @@ class ResolveUpnsView(QWidget):
             self._assisted_dialog.set_search_busy(False)
         self._batch = payload.batch
         self._selected_row_ids.add(payload.row_id)
+        self._selected_suggestion_row_ids.discard(payload.row_id)
         self._update_summary()
         self._apply_filter(self._filter.currentText())
 
