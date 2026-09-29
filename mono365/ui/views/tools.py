@@ -13,10 +13,12 @@ from PyQt6.QtWidgets import (
 )
 
 from mono365.ui.views.compare_user_groups import CompareUserGroupsView
+from mono365.ui.views.resolve_upns import ResolveUpnsView
 
 
 class ToolsHubPage(QWidget):
     compare_groups_requested = pyqtSignal()
+    resolve_upns_requested = pyqtSignal()
 
     def __init__(self) -> None:
         super().__init__()
@@ -28,6 +30,12 @@ class ToolsHubPage(QWidget):
         )
         description.setObjectName("Muted")
         description.setWordWrap(True)
+        resolve_card = self._utility_card(
+            "Resolve UPNs",
+            "Paste display names, UPNs, emails or object IDs and resolve their "
+            "current live Microsoft Entra UPNs.",
+            self.resolve_upns_requested.emit,
+        )
         compare_card = self._utility_card(
             "Compare User Groups",
             "Compare direct group memberships between two live users.",
@@ -38,6 +46,7 @@ class ToolsHubPage(QWidget):
         layout.setSpacing(12)
         layout.addWidget(title)
         layout.addWidget(description)
+        layout.addWidget(resolve_card)
         layout.addWidget(compare_card)
         layout.addStretch()
 
@@ -67,11 +76,19 @@ class ToolsView(QWidget):
         super().__init__()
         self._stack = QStackedWidget()
         self._hub = ToolsHubPage()
+        self.resolve_upns_view = ResolveUpnsView()
         self.compare_groups_view = CompareUserGroupsView()
         self._stack.addWidget(self._hub)
+        self._stack.addWidget(self.resolve_upns_view)
         self._stack.addWidget(self.compare_groups_view)
+        self._hub.resolve_upns_requested.connect(
+            lambda: self._stack.setCurrentWidget(self.resolve_upns_view)
+        )
         self._hub.compare_groups_requested.connect(
             lambda: self._stack.setCurrentWidget(self.compare_groups_view)
+        )
+        self.resolve_upns_view.back_requested.connect(
+            lambda: self._stack.setCurrentWidget(self._hub)
         )
         self.compare_groups_view.back_requested.connect(
             lambda: self._stack.setCurrentWidget(self._hub)
@@ -79,3 +96,9 @@ class ToolsView(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self._stack)
+
+    def open_resolve_upns(self) -> None:
+        self._stack.setCurrentWidget(self.resolve_upns_view)
+
+    def open_compare_groups(self) -> None:
+        self._stack.setCurrentWidget(self.compare_groups_view)

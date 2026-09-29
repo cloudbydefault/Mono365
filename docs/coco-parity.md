@@ -37,7 +37,10 @@ Status definitions:
 ## Administrative utilities
 
 - Asset Handover — **PLANNED** and explicitly in Mono365 scope
-- Resolve UPNs — **IMPLEMENTED** (assisted live-user suggestions; operator must confirm; no automatic fuzzy binding)
+- Resolve UPNs — **IMPLEMENTED** (standalone Tools utility: paste display names /
+  UPNs / emails / object IDs, bulk exact live Graph resolution, assisted review
+  for unresolved rows, copy UPNs or tab-separated input→UPN mapping; distinct from
+  Action Center assisted target resolution; read-only, no tenant mutation)
 - Resolve Devices / Serials — **FOUNDATION** through current device search
 - Compare User Groups — **IMPLEMENTED** (compare live direct memberships by
   object ID; copy selected memberships via Action Center for Microsoft Graph
