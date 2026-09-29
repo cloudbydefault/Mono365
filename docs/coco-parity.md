@@ -47,8 +47,10 @@ Status definitions:
   static cloud groups and Exchange Online Distribution / mail-enabled security
   groups when Exchange is connected; dynamic, synchronized, and privileged
   groups remain unsupported)
-- Compare User Roles — **PLANNED** as an operational current-state utility,
-  not historical comparison
+- Compare Entra Roles — **IMPLEMENTED** (live Graph; direct active directory
+  role assignments and direct PIM eligibility; scope-aware comparison by role
+  definition ID; read-only; indirect role-assignable-group privilege not
+  included)
 - Logs / Activity — **FOUNDATION**
 
 ## Targeting and discovery
