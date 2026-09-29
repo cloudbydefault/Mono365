@@ -24,6 +24,10 @@ def test_classify_mutation_vs_read() -> None:
         classify_worker_operation("remove_distribution_group_member").value
         == "mutation"
     )
+    assert (
+        classify_worker_operation("add_distribution_group_member").value
+        == "mutation"
+    )
 
 
 def test_unknown_operation_rejected() -> None:

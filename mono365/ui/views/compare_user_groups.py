@@ -24,6 +24,7 @@ from mono365.tools.group_compare import (
     GroupCopyEligibility,
     GroupPresence,
     copy_status_label,
+    exchange_row_executable,
     membership_presence_label,
 )
 from mono365.ui.group_compare_state import (
@@ -49,7 +50,8 @@ class CompareUserGroupsView(QWidget):
         self._selected_group_ids: set[str] = set()
         self._populating_table = False
         self._allows_production = False
-        self._has_members_write = False
+        self._graph_copy_available = False
+        self._exchange_copy_available = False
         self._graph_generation: int | None = None
 
         back = QPushButton("← Tools")
@@ -161,23 +163,54 @@ class CompareUserGroupsView(QWidget):
         self,
         *,
         allows_production: bool,
-        has_group_members_write: bool,
+        graph_copy_available: bool,
+        exchange_copy_available: bool,
         graph_generation: int,
     ) -> None:
         if self._graph_generation is not None and self._graph_generation != graph_generation:
             self.invalidate_comparison_state()
+        exchange_was = self._exchange_copy_available
         self._graph_generation = graph_generation
         self._allows_production = allows_production
-        self._has_members_write = has_group_members_write
-        if not has_group_members_write:
-            self._copy_permission_note.setText(
-                "Group membership copy requires GroupMember.ReadWrite.All. "
-                "Comparison remains available; copy actions are disabled."
+        self._graph_copy_available = graph_copy_available
+        self._exchange_copy_available = exchange_copy_available
+        if exchange_was and not exchange_copy_available:
+            self._prune_exchange_selections()
+        self._refresh_copy_notes()
+        self._update_copy_buttons()
+        if self._result is not None:
+            self._apply_filter(self._filter.currentText())
+
+    def _refresh_copy_notes(self) -> None:
+        messages: list[str] = []
+        if not self._graph_copy_available and self._allows_production:
+            messages.append(
+                "Microsoft Graph copy requires GroupMember.ReadWrite.All for Graph-copyable groups."
             )
+        if self._result is not None and _has_exchange_difference_rows(self._result):
+            if not self._exchange_copy_available:
+                messages.append(
+                    "Connect Exchange Online in Settings to copy Exchange-managed memberships."
+                )
+        if messages:
+            self._copy_permission_note.setText(" ".join(messages))
             self._copy_permission_note.show()
         else:
             self._copy_permission_note.hide()
-        self._update_copy_buttons()
+
+    def _prune_exchange_selections(self) -> None:
+        if not self._result or not self._selected_group_ids:
+            return
+        rows_by_id = {row.group_id.casefold(): row for row in self._result.rows}
+        kept: set[str] = set()
+        for group_id in self._selected_group_ids:
+            row = rows_by_id.get(group_id.casefold())
+            if row is None:
+                continue
+            if row.copy_eligibility is GroupCopyEligibility.EXCHANGE_MANAGED:
+                continue
+            kept.add(group_id)
+        self._selected_group_ids = kept
 
     def set_graph_connected(self, connected: bool) -> None:
         if not connected:
@@ -335,14 +368,19 @@ class CompareUserGroupsView(QWidget):
             self._status.setText("Select two different users to compare.")
         self._update_copy_buttons()
 
+    def _copy_policy_kwargs(self) -> dict[str, bool]:
+        return {
+            "allows_production": self._allows_production,
+            "graph_copy_available": self._graph_copy_available,
+            "exchange_copy_available": self._exchange_copy_available,
+        }
+
     def _copy_base_enabled(self) -> bool:
         if self._graph is None or self._graph.session is None:
             return False
         if self._result is None or not self._result.complete:
             return False
         if not self._allows_production:
-            return False
-        if not self._has_members_write:
             return False
         return True
 
@@ -354,11 +392,12 @@ class CompareUserGroupsView(QWidget):
             row = rows_by_id.get(group_id.casefold())
             if row is None:
                 return False
+            policy = self._copy_policy_kwargs()
             if direction is GroupMembershipCopyDirection.USER1_TO_USER2:
-                if not _eligible_copy_to_user2(row):
+                if not _eligible_copy_to_user2(row, **policy):
                     return False
             else:
-                if not _eligible_copy_to_user1(row):
+                if not _eligible_copy_to_user1(row, **policy):
                     return False
         return True
 
@@ -411,8 +450,9 @@ class CompareUserGroupsView(QWidget):
         self._selected_group_ids = {
             gid for gid in self._selected_group_ids if gid.casefold() in visible_ids
         }
+        policy = self._copy_policy_kwargs()
         for index, row in enumerate(rows):
-            selectable = _row_selectable(row)
+            selectable = _row_selectable(row, **policy)
             select_item = QTableWidgetItem()
             select_item.setData(_GROUP_ID_ROLE, row.group_id)
             if selectable:
@@ -437,44 +477,130 @@ class CompareUserGroupsView(QWidget):
             self._table.setItem(
                 index, 4, QTableWidgetItem(membership_presence_label(row.in_user2))
             )
-            self._table.setItem(index, 5, QTableWidgetItem(_copy_column_text(row)))
+            self._table.setItem(
+                index,
+                5,
+                QTableWidgetItem(
+                    _copy_column_text(
+                        row,
+                        exchange_connected=self._exchange_copy_available,
+                    )
+                ),
+            )
         self._table.blockSignals(False)
         self._populating_table = False
         self._update_copy_buttons()
 
 
+def _has_exchange_difference_rows(result: GroupComparisonResult) -> bool:
+    return any(
+        row.is_difference
+        and row.copy_eligibility is GroupCopyEligibility.EXCHANGE_MANAGED
+        for row in result.rows
+    )
+
+
 def _row_is_protected(row: GroupComparisonRow) -> bool:
-    return row.copy_eligibility is not GroupCopyEligibility.GRAPH_COPYABLE
+    return row.copy_eligibility not in {
+        GroupCopyEligibility.GRAPH_COPYABLE,
+        GroupCopyEligibility.EXCHANGE_MANAGED,
+    }
 
 
-def _eligible_copy_to_user2(row: GroupComparisonRow) -> bool:
-    return (
-        row.is_difference
-        and row.in_user1 is GroupPresence.MEMBER
-        and row.in_user2 is GroupPresence.MISSING
-        and row.copy_eligibility is GroupCopyEligibility.GRAPH_COPYABLE
+def _eligible_copy_to_user2(
+    row: GroupComparisonRow,
+    *,
+    allows_production: bool,
+    graph_copy_available: bool,
+    exchange_copy_available: bool,
+) -> bool:
+    if not row.is_difference:
+        return False
+    if row.in_user1 is not GroupPresence.MEMBER or row.in_user2 is not GroupPresence.MISSING:
+        return False
+    return _row_executable(
+        row,
+        row.copy_to_user2_eligibility,
+        allows_production=allows_production,
+        graph_copy_available=graph_copy_available,
+        exchange_copy_available=exchange_copy_available,
     )
 
 
-def _eligible_copy_to_user1(row: GroupComparisonRow) -> bool:
-    return (
-        row.is_difference
-        and row.in_user2 is GroupPresence.MEMBER
-        and row.in_user1 is GroupPresence.MISSING
-        and row.copy_eligibility is GroupCopyEligibility.GRAPH_COPYABLE
+def _eligible_copy_to_user1(
+    row: GroupComparisonRow,
+    *,
+    allows_production: bool,
+    graph_copy_available: bool,
+    exchange_copy_available: bool,
+) -> bool:
+    if not row.is_difference:
+        return False
+    if row.in_user2 is not GroupPresence.MEMBER or row.in_user1 is not GroupPresence.MISSING:
+        return False
+    return _row_executable(
+        row,
+        row.copy_to_user1_eligibility,
+        allows_production=allows_production,
+        graph_copy_available=graph_copy_available,
+        exchange_copy_available=exchange_copy_available,
     )
 
 
-def _row_selectable(row: GroupComparisonRow) -> bool:
-    return _eligible_copy_to_user1(row) or _eligible_copy_to_user2(row)
+def _row_executable(
+    row: GroupComparisonRow,
+    eligibility: GroupCopyEligibility | None,
+    *,
+    allows_production: bool,
+    graph_copy_available: bool,
+    exchange_copy_available: bool,
+) -> bool:
+    if not allows_production or eligibility is None:
+        return False
+    if eligibility is GroupCopyEligibility.GRAPH_COPYABLE:
+        return graph_copy_available
+    if eligibility is GroupCopyEligibility.EXCHANGE_MANAGED:
+        return exchange_copy_available and exchange_row_executable(row)
+    return False
 
 
-def _copy_column_text(row: GroupComparisonRow) -> str:
+def _row_selectable(
+    row: GroupComparisonRow,
+    *,
+    allows_production: bool,
+    graph_copy_available: bool,
+    exchange_copy_available: bool,
+) -> bool:
+    return (
+        _eligible_copy_to_user1(
+            row,
+            allows_production=allows_production,
+            graph_copy_available=graph_copy_available,
+            exchange_copy_available=exchange_copy_available,
+        )
+        or _eligible_copy_to_user2(
+            row,
+            allows_production=allows_production,
+            graph_copy_available=graph_copy_available,
+            exchange_copy_available=exchange_copy_available,
+        )
+    )
+
+
+def _copy_column_text(
+    row: GroupComparisonRow,
+    *,
+    exchange_connected: bool,
+) -> str:
     if row.is_common:
         return "—"
     parts: list[str] = []
     if row.in_user1 is GroupPresence.MISSING and row.copy_to_user1_eligibility:
-        parts.append(f"← User 1 · {copy_status_label(row.copy_to_user1_eligibility)}")
+        parts.append(
+            f"← User 1 · {copy_status_label(row.copy_to_user1_eligibility, exchange_connected=exchange_connected, direction_user_label='User 1')}"
+        )
     if row.in_user2 is GroupPresence.MISSING and row.copy_to_user2_eligibility:
-        parts.append(f"→ User 2 · {copy_status_label(row.copy_to_user2_eligibility)}")
+        parts.append(
+            f"→ User 2 · {copy_status_label(row.copy_to_user2_eligibility, exchange_connected=exchange_connected, direction_user_label='User 2')}"
+        )
     return " · ".join(parts) if parts else "—"

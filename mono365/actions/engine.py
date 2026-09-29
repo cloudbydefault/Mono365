@@ -20,7 +20,10 @@ from mono365.actions.definitions import (
     ACTION_REVOKE_SESSIONS,
     capabilities_for_action,
 )
-from mono365.actions.group_membership_copy import GroupMembershipCopyScope
+from mono365.actions.group_membership_copy import (
+    GroupMembershipCopyScope,
+    capabilities_for_copy_scope,
+)
 from mono365.actions.group_membership_copy_execution import execute_copy_group_memberships
 from mono365.actions.offboarding_config import (
     OffboardingOptions,
@@ -122,7 +125,11 @@ class ActionEngine:
             current_state=f"Missing {count} selected direct memberships",
             planned_change=f"Add {count} group memberships from {scope.source_display_name}",
         )
-        return plan.with_targets((plan_target,)).with_status(ActionStatus.DRAFT)
+        return (
+            plan.with_targets((plan_target,))
+            .with_required_capabilities(capabilities_for_copy_scope(scope))
+            .with_status(ActionStatus.DRAFT)
+        )
 
     def add_manual_targets(
         self,
@@ -395,6 +402,7 @@ class ActionEngine:
                     users,
                     graph_client,
                     session_tenant_id=session.tenant_id,
+                    exchange=exchange,
                 )
                 results.extend(step_results)
             else:

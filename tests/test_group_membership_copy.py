@@ -588,6 +588,10 @@ def test_scope_source_equals_target_zero_posts() -> None:
                 display_name="G",
                 status_label="Security",
                 copy_eligibility=GroupCopyEligibility.GRAPH_COPYABLE,
+                backend=__import__(
+                    "mono365.actions.group_membership_copy",
+                    fromlist=["GroupMembershipCopyBackend"],
+                ).GroupMembershipCopyBackend.GRAPH,
             ),
         ),
     )

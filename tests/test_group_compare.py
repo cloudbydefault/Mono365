@@ -411,7 +411,7 @@ def test_common_exchange_in_protected_filter() -> None:
     result = compare_group_memberships(_set(u1, (exchange,)), _set(u2, (exchange,)))
     row = result.rows[0]
     assert row.copy_eligibility is GroupCopyEligibility.EXCHANGE_MANAGED
-    assert _row_is_protected(row)
+    assert not _row_is_protected(row)
 
 
 def test_common_privileged_in_protected_filter() -> None:

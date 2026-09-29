@@ -402,7 +402,8 @@ def _copyable_compare_view(qapp):
     view.bind_services(graph, GroupCompareController(MagicMock(session=session)))
     view.set_session_copy_policy(
         allows_production=True,
-        has_group_members_write=True,
+        graph_copy_available=True,
+        exchange_copy_available=False,
         graph_generation=1,
     )
     view.set_graph_connected(True)
@@ -468,7 +469,8 @@ def test_permission_limited_disables_copy_keeps_compare(qapp) -> None:
     view = _copyable_compare_view(qapp)
     view.set_session_copy_policy(
         allows_production=True,
-        has_group_members_write=False,
+        graph_copy_available=False,
+        exchange_copy_available=False,
         graph_generation=1,
     )
     from PyQt6.QtCore import Qt
