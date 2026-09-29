@@ -59,9 +59,10 @@ class CompareEntraRolesView(QWidget):
         title = QLabel("Compare Entra Roles")
         title.setObjectName("PageTitle")
         subtitle = QLabel(
-            "Compare direct active and PIM-eligible Microsoft Entra directory roles "
-            "between two live users. Direct user assignments only — indirect "
-            "privilege through role-assignable groups is not included."
+            "Compare current direct Active and PIM-eligible Microsoft Entra "
+            "directory roles between two live users. Current direct user "
+            "assignments only — indirect privilege through role-assignable "
+            "groups is not included."
         )
         subtitle.setObjectName("Muted")
         subtitle.setWordWrap(True)

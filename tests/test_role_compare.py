@@ -11,19 +11,21 @@ import pytest
 
 from mono365.actions.offboarding_advanced_inventory import (
     DirectoryRoleAssignmentInventory,
-    EligibleRoleAssignmentInventory,
 )
+from mono365.graph.role_compare_read import CurrentEligibleRoleInstanceInventory
 from mono365.graph.models import LiveUser
 from mono365.tools.role_compare import (
     EntraRoleMembership,
     EntraRoleState,
     RolePresence,
     UserEntraRoleDiscovery,
+    build_active_memberships,
     compare_entra_roles,
     discovery_from_live,
     discover_user_entra_roles,
     format_scope_label,
     membership_from_active,
+    membership_from_current_eligible,
 )
 from mono365.ui.role_compare_state import EntraRoleCompareController
 
@@ -241,8 +243,8 @@ def test_discover_user_entra_roles_maps_inventory() -> None:
         directory_scope_id="/",
         app_scope_id=None,
     )
-    eligible = EligibleRoleAssignmentInventory(
-        schedule_id="s1",
+    eligible = CurrentEligibleRoleInstanceInventory(
+        instance_id="inst-1",
         role_definition_id=ROLE_B,
         display_name="Role B",
         directory_scope_id="/",
@@ -252,7 +254,7 @@ def test_discover_user_entra_roles_maps_inventory() -> None:
         "mono365.tools.role_compare.discover_direct_directory_roles",
         return_value=((active,), True, None),
     ), patch(
-        "mono365.tools.role_compare.discover_eligible_directory_roles",
+        "mono365.tools.role_compare.discover_current_eligible_directory_roles",
         return_value=((eligible,), True, None),
     ):
         discovery = discover_user_entra_roles(client, live)
@@ -268,7 +270,7 @@ def test_network_error_not_zero_roles() -> None:
         "mono365.tools.role_compare.discover_direct_directory_roles",
         return_value=((), False, "network down"),
     ), patch(
-        "mono365.tools.role_compare.discover_eligible_directory_roles",
+        "mono365.tools.role_compare.discover_current_eligible_directory_roles",
         return_value=((), True, None),
     ):
         discovery = discover_user_entra_roles(client, live)
@@ -277,21 +279,84 @@ def test_network_error_not_zero_roles() -> None:
     assert discovery.active_complete is False
 
 
+def test_active_missing_role_definition_incomplete_lane() -> None:
+    item = DirectoryRoleAssignmentInventory(
+        assignment_id="aid",
+        role_definition_id="",
+        display_name="Bad",
+        directory_scope_id="/",
+    )
+    roles, complete, error = build_active_memberships((item,), pages_complete=True, graph_error=None)
+    assert roles == ()
+    assert complete is False
+    assert error is not None
+    assert "role definition" in error.lower()
+
+
+def test_active_missing_role_definition_does_not_use_assignment_id() -> None:
+    item = DirectoryRoleAssignmentInventory(
+        assignment_id="unique-assignment",
+        role_definition_id="",
+        display_name="Bad",
+        directory_scope_id="/",
+    )
+    with pytest.raises(ValueError):
+        membership_from_active(item)
+
+
+def test_eligible_lane_usable_when_active_incomplete() -> None:
+    role = _membership(ROLE_A)
+    u1 = _live("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "One")
+    u2 = _live("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "Two")
+    result = compare_entra_roles(
+        _user_discovery(
+            u1,
+            active=(role,),
+            active_complete=False,
+            active_error="missing role definition",
+        ),
+        _user_discovery(u2, eligible=(role,)),
+    )
+    assert result.active_lane_complete is False
+    assert result.eligible_lane_complete is True
+    assert result.eligible_row_count >= 0
+
+
 def test_format_scope_tenant() -> None:
     label, tooltip = format_scope_label("/", None)
     assert label == "Tenant"
     assert "/" in tooltip
 
 
-def test_membership_from_active_fallback_id() -> None:
-    item = DirectoryRoleAssignmentInventory(
-        assignment_id="aid",
-        role_definition_id="",
-        display_name="Fallback",
+def test_common_current_eligible_same_scope() -> None:
+    eligible = EntraRoleMembership(
+        role_definition_id=ROLE_A,
+        display_name="Admin",
+        state=EntraRoleState.ELIGIBLE,
+        directory_scope_id="/",
+        app_scope_id=None,
+    )
+    u1 = _live("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "One")
+    u2 = _live("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "Two")
+    result = compare_entra_roles(
+        _user_discovery(u1, eligible=(eligible,)),
+        _user_discovery(u2, eligible=(eligible,)),
+    )
+    assert result.common_count == 1
+    assert result.rows[0].state is EntraRoleState.ELIGIBLE
+
+
+def test_current_eligible_instance_maps_to_eligible_state() -> None:
+    item = CurrentEligibleRoleInstanceInventory(
+        instance_id="inst-1",
+        role_definition_id=ROLE_A,
+        display_name="Eligible Admin",
         directory_scope_id="/",
     )
-    membership = membership_from_active(item)
-    assert membership.role_definition_id == "aid"
+    membership = membership_from_current_eligible(item)
+    assert membership.state is EntraRoleState.ELIGIBLE
+    assert membership.role_definition_id == ROLE_A
+    assert membership.instance_id == "inst-1"
 
 
 class _HoldPool:

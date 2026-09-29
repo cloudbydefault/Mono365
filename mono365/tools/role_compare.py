@@ -7,14 +7,18 @@ from enum import Enum
 
 from mono365.actions.offboarding_advanced_inventory import (
     DirectoryRoleAssignmentInventory,
-    EligibleRoleAssignmentInventory,
-)
-from mono365.graph.models import LiveUser
-from mono365.graph.offboarding_advanced_read import (
-    discover_direct_directory_roles,
-    discover_eligible_directory_roles,
 )
 from mono365.graph.client import GraphClient
+from mono365.graph.models import LiveUser
+from mono365.graph.offboarding_advanced_read import discover_direct_directory_roles
+from mono365.graph.role_compare_read import (
+    CurrentEligibleRoleInstanceInventory,
+    discover_current_eligible_directory_roles,
+)
+
+_ACTIVE_MISSING_ROLE_DEFINITION = (
+    "Active role discovery returned an assignment without a role definition ID."
+)
 
 
 class EntraRoleState(str, Enum):
@@ -44,6 +48,7 @@ class EntraRoleMembership:
     app_scope_id: str | None
     assignment_id: str | None = None
     schedule_id: str | None = None
+    instance_id: str | None = None
 
     @property
     def key(self) -> EntraRoleKey:
@@ -159,27 +164,58 @@ def role_presence_label(presence: RolePresence) -> str:
 
 
 def membership_from_active(item: DirectoryRoleAssignmentInventory) -> EntraRoleMembership:
+    role_id = (item.role_definition_id or "").strip()
+    if not role_id:
+        raise ValueError(_ACTIVE_MISSING_ROLE_DEFINITION)
     return EntraRoleMembership(
-        role_definition_id=item.role_definition_id or item.assignment_id,
+        role_definition_id=role_id,
         display_name=item.display_name,
         state=EntraRoleState.ACTIVE,
         directory_scope_id=item.directory_scope_id,
         app_scope_id=item.app_scope_id,
         assignment_id=item.assignment_id,
         schedule_id=None,
+        instance_id=None,
     )
 
 
-def membership_from_eligible(item: EligibleRoleAssignmentInventory) -> EntraRoleMembership:
+def membership_from_current_eligible(
+    item: CurrentEligibleRoleInstanceInventory,
+) -> EntraRoleMembership:
+    role_id = (item.role_definition_id or "").strip()
+    if not role_id:
+        raise ValueError(
+            "Current PIM eligibility returned an instance without a role definition ID."
+        )
     return EntraRoleMembership(
-        role_definition_id=item.role_definition_id or item.schedule_id,
+        role_definition_id=role_id,
         display_name=item.display_name,
         state=EntraRoleState.ELIGIBLE,
         directory_scope_id=item.directory_scope_id,
         app_scope_id=item.app_scope_id,
         assignment_id=None,
-        schedule_id=item.schedule_id,
+        schedule_id=item.role_eligibility_schedule_id,
+        instance_id=item.instance_id,
     )
+
+
+def build_active_memberships(
+    items: tuple[DirectoryRoleAssignmentInventory, ...],
+    *,
+    pages_complete: bool,
+    graph_error: str | None,
+) -> tuple[tuple[EntraRoleMembership, ...], bool, str | None]:
+    if graph_error:
+        return (), False, graph_error
+    if not pages_complete:
+        return (), False, "Active role discovery did not complete."
+    memberships: list[EntraRoleMembership] = []
+    for item in items:
+        role_id = (item.role_definition_id or "").strip()
+        if not role_id:
+            return (), False, _ACTIVE_MISSING_ROLE_DEFINITION
+        memberships.append(membership_from_active(item))
+    return tuple(memberships), True, None
 
 
 def discovery_from_live(
@@ -210,16 +246,20 @@ def discover_user_entra_roles(
     client: GraphClient,
     live: LiveUser,
 ) -> UserEntraRoleDiscovery:
-    active_items, active_complete, active_error = discover_direct_directory_roles(
-        client,
-        live.id,
+    active_items, active_pages_complete, active_graph_error = (
+        discover_direct_directory_roles(client, live.id)
     )
-    eligible_items, eligible_complete, eligible_error = discover_eligible_directory_roles(
-        client,
-        live.id,
+    active_roles, active_complete, active_error = build_active_memberships(
+        active_items,
+        pages_complete=active_pages_complete,
+        graph_error=active_graph_error,
     )
-    active_roles = tuple(membership_from_active(item) for item in active_items)
-    eligible_roles = tuple(membership_from_eligible(item) for item in eligible_items)
+    eligible_items, eligible_complete, eligible_error = (
+        discover_current_eligible_directory_roles(client, live.id)
+    )
+    eligible_roles = tuple(
+        membership_from_current_eligible(item) for item in eligible_items
+    )
     return discovery_from_live(
         live,
         active_roles=active_roles,
@@ -431,6 +471,12 @@ def filter_comparison_rows(
 
 
 def summary_text(result: EntraRoleComparisonResult) -> str:
+    lanes_partial = not (
+        result.active_lane_complete and result.eligible_lane_complete
+    )
+    common_label = (
+        "Common (available lanes)" if lanes_partial else "Common"
+    )
     active_part = (
         f"Active rows: {result.active_row_count}"
         if result.active_lane_complete
@@ -442,7 +488,7 @@ def summary_text(result: EntraRoleComparisonResult) -> str:
         else "Eligible: unavailable"
     )
     return (
-        f"Common: {result.common_count} · "
+        f"{common_label}: {result.common_count} · "
         f"Only User 1: {result.only_user1_count} · "
         f"Only User 2: {result.only_user2_count} · "
         f"{active_part} · {eligible_part}"
