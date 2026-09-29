@@ -116,6 +116,24 @@ class UpnBulkApplyCompletedPayload:
     failed_messages: dict[str, str]
 
 
+@dataclass(frozen=True, slots=True)
+class UpnBulkSuggestionFailedPayload:
+    batch_id: str
+    tenant_id: str
+    graph_generation: int
+    bulk_search_token: int
+    message: str
+
+
+@dataclass(frozen=True, slots=True)
+class UpnBulkApplyFailedPayload:
+    batch_id: str
+    tenant_id: str
+    graph_generation: int
+    bulk_apply_token: int
+    message: str
+
+
 class _BulkProgressRelays(QObject):
     suggestion = pyqtSignal(int, int)
     apply = pyqtSignal(int, int)
@@ -130,8 +148,10 @@ class UpnResolverController(QObject):
     assisted_apply_failed = pyqtSignal(str, str)
     bulk_suggestion_progress = pyqtSignal(int, int)
     bulk_suggestion_completed = pyqtSignal(object)
+    bulk_suggestion_failed = pyqtSignal(object)
     bulk_apply_progress = pyqtSignal(int, int)
     bulk_apply_completed = pyqtSignal(object)
+    bulk_apply_failed = pyqtSignal(object)
 
     def __init__(
         self,
@@ -151,6 +171,10 @@ class UpnResolverController(QObject):
         self._assisted_apply_tenant: dict[int, str] = {}
         self._bulk_search_token = 0
         self._bulk_apply_token = 0
+        self._bulk_search_batch: dict[int, str] = {}
+        self._bulk_search_tenant: dict[int, str] = {}
+        self._bulk_apply_batch: dict[int, str] = {}
+        self._bulk_apply_tenant: dict[int, str] = {}
         self._bulk_progress = _BulkProgressRelays()
         self._bulk_progress.suggestion.connect(self.bulk_suggestion_progress.emit)
         self._bulk_progress.apply.connect(self.bulk_apply_progress.emit)
@@ -170,6 +194,10 @@ class UpnResolverController(QObject):
         self._assisted_search_tenant.clear()
         self._assisted_apply_row.clear()
         self._assisted_apply_tenant.clear()
+        self._bulk_search_batch.clear()
+        self._bulk_search_tenant.clear()
+        self._bulk_apply_batch.clear()
+        self._bulk_apply_tenant.clear()
 
     def start_resolve(self, pasted_text: str) -> None:
         session = self._require_session()
@@ -307,6 +335,8 @@ class UpnResolverController(QObject):
         generation = self._graph.generation
         tenant_id = session.tenant_id
         batch_id = batch.batch_id
+        self._bulk_search_batch[token] = batch_id
+        self._bulk_search_tenant[token] = tenant_id
         relay = self._bulk_progress
 
         def operation() -> UpnBulkSuggestionCompletedPayload:
@@ -364,6 +394,9 @@ class UpnResolverController(QObject):
         token = self._bulk_apply_token
         generation = self._graph.generation
         tenant_id = session.tenant_id
+        batch_id = batch.batch_id
+        self._bulk_apply_batch[token] = batch_id
+        self._bulk_apply_tenant[token] = tenant_id
         relay = self._bulk_progress
 
         def operation() -> UpnBulkApplyCompletedPayload:
@@ -546,6 +579,25 @@ class UpnResolverController(QObject):
             return
         if worker.generation != self._graph.generation:
             return
+        session = self._graph.session
+        if session is None:
+            return
+        batch_id = self._bulk_search_batch.get(worker.token)
+        expected_tenant = self._bulk_search_tenant.get(worker.token)
+        if batch_id is None or expected_tenant is None:
+            return
+        if session.tenant_id.casefold() != expected_tenant.casefold():
+            return
+        safe = message.strip() or "Finding suggestions failed."
+        self.bulk_suggestion_failed.emit(
+            UpnBulkSuggestionFailedPayload(
+                batch_id=batch_id,
+                tenant_id=expected_tenant,
+                graph_generation=worker.generation,
+                bulk_search_token=worker.token,
+                message=safe,
+            )
+        )
 
     @pyqtSlot(object, object)
     def _bulk_apply_done(self, worker: _UpnWorker, value: object) -> None:
@@ -570,6 +622,25 @@ class UpnResolverController(QObject):
             return
         if worker.generation != self._graph.generation:
             return
+        session = self._graph.session
+        if session is None:
+            return
+        batch_id = self._bulk_apply_batch.get(worker.token)
+        expected_tenant = self._bulk_apply_tenant.get(worker.token)
+        if batch_id is None or expected_tenant is None:
+            return
+        if session.tenant_id.casefold() != expected_tenant.casefold():
+            return
+        safe = message.strip() or "Applying suggestions failed."
+        self.bulk_apply_failed.emit(
+            UpnBulkApplyFailedPayload(
+                batch_id=batch_id,
+                tenant_id=expected_tenant,
+                graph_generation=worker.generation,
+                bulk_apply_token=worker.token,
+                message=safe,
+            )
+        )
 
     def _require_session(self):
         session = self._graph.session

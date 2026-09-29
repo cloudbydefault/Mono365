@@ -51,7 +51,9 @@ from mono365.ui.upn_resolver_state import (
     UpnAssistedApplyPayload,
     UpnAssistedSearchPayload,
     UpnBulkApplyCompletedPayload,
+    UpnBulkApplyFailedPayload,
     UpnBulkSuggestionCompletedPayload,
+    UpnBulkSuggestionFailedPayload,
     UpnResolverController,
     UpnResolveCompletedPayload,
 )
@@ -249,8 +251,10 @@ class ResolveUpnsView(QWidget):
         controller.assisted_apply_failed.connect(self._assisted_apply_failed)
         controller.bulk_suggestion_progress.connect(self._bulk_suggestion_progress)
         controller.bulk_suggestion_completed.connect(self._bulk_suggestion_done)
+        controller.bulk_suggestion_failed.connect(self._bulk_suggestion_failed)
         controller.bulk_apply_progress.connect(self._bulk_apply_progress)
         controller.bulk_apply_completed.connect(self._bulk_apply_done)
+        controller.bulk_apply_failed.connect(self._bulk_apply_failed)
 
     def invalidate_bulk_state(self) -> None:
         self._suggestion_batch = None
@@ -466,6 +470,19 @@ class ResolveUpnsView(QWidget):
         self._apply_filter(self._filter.currentText())
         self._update_action_states()
 
+    def _bulk_suggestion_failed(self, payload: object) -> None:
+        if not isinstance(payload, UpnBulkSuggestionFailedPayload):
+            return
+        if self._batch is None or payload.batch_id != self._batch.batch_id:
+            return
+        self._bulk_suggestion_busy = False
+        self._suggestion_batch = None
+        self._selected_suggestion_row_ids.clear()
+        self._status.setText(payload.message)
+        self._update_summary()
+        self._apply_filter(self._filter.currentText())
+        self._update_action_states()
+
     def _bulk_apply_progress(self, done: int, total: int) -> None:
         self._status.setText(f"Confirming suggestions… {done} / {total}")
 
@@ -489,6 +506,15 @@ class ResolveUpnsView(QWidget):
             self._status.clear()
         self._update_summary()
         self._apply_filter(self._filter.currentText())
+        self._update_action_states()
+
+    def _bulk_apply_failed(self, payload: object) -> None:
+        if not isinstance(payload, UpnBulkApplyFailedPayload):
+            return
+        if self._batch is None or payload.batch_id != self._batch.batch_id:
+            return
+        self._bulk_apply_busy = False
+        self._status.setText(payload.message)
         self._update_action_states()
 
     def _update_summary(self) -> None:

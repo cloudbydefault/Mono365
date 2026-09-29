@@ -41,7 +41,9 @@ from mono365.tools.upn_resolver import (
 )
 from mono365.ui.upn_resolver_state import (
     UpnBulkApplyCompletedPayload,
+    UpnBulkApplyFailedPayload,
     UpnBulkSuggestionCompletedPayload,
+    UpnBulkSuggestionFailedPayload,
     UpnResolverController,
     _UpnWorker,
 )
@@ -207,6 +209,68 @@ def test_duplicate_inputs_cached(qapp) -> None:
     assert result.suggestions[0].row_id == "1"
     assert result.suggestions[1].row_id == "2"
     assert result.suggestions[0].top_object_id == result.suggestions[1].top_object_id
+
+
+def test_concurrent_duplicate_inputs_one_search_per_normalized_key(qapp) -> None:
+    batch = _batch(
+        _unresolved_row("1", "adel va"),
+        _unresolved_row("2", "alex wi"),
+        _unresolved_row("3", "adel va"),
+    )
+    calls_lock = threading.Lock()
+    calls: list[str] = []
+    adel_in_search = threading.Event()
+    release_adel = threading.Event()
+    progress_hits: list[int] = []
+
+    def search(row_id: str, original: str) -> UpnBulkSuggestion:
+        with calls_lock:
+            calls.append(original)
+        if original == "adel va":
+            adel_in_search.set()
+            if not release_adel.wait(timeout=5):
+                raise AssertionError("timed out waiting to release adel search")
+        ranked = AssistedResolutionResult(
+            original,
+            original,
+            (_candidate(row_id, score=80, strength=MatchStrength.STRONG),),
+        )
+        return suggestion_from_ranked(
+            batch_id=batch.batch_id,
+            row_id=row_id,
+            original_input=original,
+            ranked=ranked,
+        )
+
+    def progress(done: int, total: int) -> None:
+        progress_hits.append(done)
+
+    result_holder: list[UpnBulkSuggestionBatch] = []
+
+    def run() -> None:
+        result_holder.append(
+            discover_bulk_suggestions(
+                batch,
+                search,
+                max_workers=4,
+                progress=progress,
+            )
+        )
+
+    worker = threading.Thread(target=run)
+    worker.start()
+    assert adel_in_search.wait(timeout=5)
+    with calls_lock:
+        assert calls.count("adel va") == 1
+    release_adel.set()
+    worker.join(timeout=10)
+    assert not worker.is_alive()
+    with calls_lock:
+        assert calls == ["adel va", "alex wi"] or calls == ["alex wi", "adel va"]
+        assert len(calls) == 2
+    result = result_holder[0]
+    assert [s.row_id for s in result.suggestions] == ["1", "2", "3"]
+    assert progress_hits[-1] == 3
 
 
 def test_suggested_row_not_copyable(qapp) -> None:
@@ -531,3 +595,152 @@ def test_copy_excludes_unapplied_suggestion_display(qapp) -> None:
     view._selected_row_ids = {"r"}
     text = format_selected_upns(batch.rows, frozenset({"r"}))
     assert text == ""
+
+
+def test_bulk_suggestion_outer_error_resets_busy_keeps_exact(qapp) -> None:
+    view = ResolveUpnsView()
+    graph = _graph_mock()
+    controller = UpnResolverController(graph)
+    view.bind_services(controller)
+    view.set_graph_policy(
+        connected=True,
+        users_read=True,
+        graph_generation=1,
+        tenant_id="tenant-a",
+    )
+    batch = _batch(
+        _row("exact", UpnResolutionStatus.EXACT, "e@x.com"),
+        _unresolved_row("u", "bad"),
+        batch_id="batch-x",
+        tenant_id="tenant-a",
+    )
+    view._batch = batch
+    view._batch_stale = False
+    view._bulk_suggestion_busy = True
+    view._bulk_suggestion_failed(
+        UpnBulkSuggestionFailedPayload(
+            batch_id="batch-x",
+            tenant_id="tenant-a",
+            graph_generation=1,
+            bulk_search_token=1,
+            message="Finding suggestions failed.",
+        )
+    )
+    assert not view._bulk_suggestion_busy
+    assert view._batch is batch
+    assert view._batch.rows[0].status is UpnResolutionStatus.EXACT
+    assert view._suggestion_batch is None
+    view._update_action_states()
+    assert view._resolve.isEnabled()
+    assert view._refresh_suggestions.isEnabled()
+
+
+def test_bulk_apply_outer_error_resets_busy_no_assisted(qapp) -> None:
+    view = ResolveUpnsView()
+    graph = _graph_mock()
+    controller = UpnResolverController(graph)
+    view.bind_services(controller)
+    view.set_graph_policy(
+        connected=True,
+        users_read=True,
+        graph_generation=1,
+        tenant_id="tenant-a",
+    )
+    batch = _batch(_unresolved_row("u", "x"), batch_id="batch-y", tenant_id="tenant-a")
+    suggestion = UpnBulkSuggestion(
+        batch_id=batch.batch_id,
+        row_id="u",
+        original_input="x",
+        top_object_id="oid",
+        display_name="N",
+        user_principal_name="n@x.com",
+        user_type="Member",
+        account_enabled=True,
+        match_strength=MatchStrength.STRONG,
+        score=90,
+        reasons=(),
+        second_best_score=None,
+        recommended_for_bulk_apply=True,
+        search_error=None,
+    )
+    view._batch = batch
+    view._batch_stale = False
+    view._suggestion_batch = UpnBulkSuggestionBatch(
+        batch.batch_id,
+        batch.tenant_id,
+        batch.graph_generation,
+        (suggestion,),
+    )
+    view._selected_suggestion_row_ids = {"u"}
+    view._bulk_apply_busy = True
+    view._bulk_apply_failed(
+        UpnBulkApplyFailedPayload(
+            batch_id="batch-y",
+            tenant_id="tenant-a",
+            graph_generation=1,
+            bulk_apply_token=2,
+            message="Applying suggestions failed.",
+        )
+    )
+    assert not view._bulk_apply_busy
+    assert view._batch.rows[0].status is UpnResolutionStatus.UNRESOLVED
+    assert view._selected_suggestion_row_ids == {"u"}
+    view._update_action_states()
+    assert view._apply_suggestions.isEnabled()
+
+
+def test_controller_bulk_suggestion_error_emits_payload(qapp) -> None:
+    controller = UpnResolverController(_graph_mock())
+    received: list[object] = []
+    controller.bulk_suggestion_failed.connect(received.append)
+    controller._bulk_search_token = 4
+    controller._bulk_search_batch[4] = "batch-z"
+    controller._bulk_search_tenant[4] = "tenant-a"
+    worker = _UpnWorker(lambda: None, kind="bulk_suggestion", token=4, generation=1)
+    controller._bulk_suggestion_error(worker, "boom")
+    assert len(received) == 1
+    payload = received[0]
+    assert isinstance(payload, UpnBulkSuggestionFailedPayload)
+    assert payload.batch_id == "batch-z"
+    assert payload.message == "boom"
+
+
+def test_stale_bulk_suggestion_failure_ignored(qapp) -> None:
+    controller = UpnResolverController(_graph_mock())
+    received: list[object] = []
+    controller.bulk_suggestion_failed.connect(received.append)
+    controller._bulk_search_token = 2
+    controller._bulk_search_batch[1] = "batch-a"
+    controller._bulk_search_tenant[1] = "tenant-a"
+    worker = _UpnWorker(lambda: None, kind="bulk_suggestion", token=1, generation=1)
+    controller._bulk_suggestion_error(worker, "stale")
+    assert received == []
+
+
+def test_stale_bulk_apply_failure_ignored(qapp) -> None:
+    controller = UpnResolverController(_graph_mock())
+    received: list[object] = []
+    controller.bulk_apply_failed.connect(received.append)
+    controller._bulk_apply_token = 5
+    controller._bulk_apply_batch[4] = "batch-a"
+    controller._bulk_apply_tenant[4] = "tenant-a"
+    worker = _UpnWorker(lambda: None, kind="bulk_apply", token=4, generation=1)
+    controller._bulk_apply_error(worker, "stale")
+    assert received == []
+
+
+def test_stale_bulk_failure_wrong_batch_ignored_in_view(qapp) -> None:
+    view = ResolveUpnsView()
+    batch = _batch(_unresolved_row("u", "x"), batch_id="batch-current")
+    view._batch = batch
+    view._bulk_suggestion_busy = True
+    view._bulk_suggestion_failed(
+        UpnBulkSuggestionFailedPayload(
+            batch_id="batch-other",
+            tenant_id="tenant-a",
+            graph_generation=1,
+            bulk_search_token=1,
+            message="nope",
+        )
+    )
+    assert view._bulk_suggestion_busy

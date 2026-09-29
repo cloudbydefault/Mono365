@@ -191,37 +191,37 @@ def discover_bulk_suggestions(
             graph_generation=batch.graph_generation,
             suggestions=(),
         )
-    cache: dict[str, UpnBulkSuggestion] = {}
-    cache_lock = Lock()
+    groups: dict[str, list[tuple[int, UpnResolutionRow]]] = {}
+    key_order: list[str] = []
+    for index, row in enumerate(unresolved):
+        key = normalize_identity_text(row.original_input)
+        if key not in groups:
+            groups[key] = []
+            key_order.append(key)
+        groups[key].append((index, row))
+
     results: list[UpnBulkSuggestion | None] = [None] * total
     completed = 0
     progress_lock = Lock()
 
-    def work(index: int, row: UpnResolutionRow) -> None:
-        key = normalize_identity_text(row.original_input)
-        with cache_lock:
-            cached = cache.get(key)
-        if cached is not None:
-            suggestion = _rekey_suggestion(cached, row.row_id, row.original_input)
-        else:
-            suggestion = search(row.row_id, row.original_input)
-            with cache_lock:
-                cache[key] = suggestion
-        results[index] = _rekey_suggestion(
-            suggestion,
-            row.row_id,
-            row.original_input,
-        )
+    def work(normalized_key: str) -> None:
         nonlocal completed
-        with progress_lock:
-            completed += 1
-            if progress is not None:
-                progress(completed, total)
+        members = groups[normalized_key]
+        representative = members[0][1]
+        template = search(representative.row_id, representative.original_input)
+        for index, row in members:
+            results[index] = _rekey_suggestion(
+                template,
+                row.row_id,
+                row.original_input,
+            )
+            with progress_lock:
+                completed += 1
+                if progress is not None:
+                    progress(completed, total)
 
     with ThreadPoolExecutor(max_workers=max_workers) as executor:
-        futures = [
-            executor.submit(work, index, row) for index, row in enumerate(unresolved)
-        ]
+        futures = [executor.submit(work, key) for key in key_order]
         for future in as_completed(futures):
             future.result()
 
