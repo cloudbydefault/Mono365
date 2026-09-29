@@ -73,6 +73,33 @@ def apply_theme(application: QApplication) -> None:
         QPushButton:hover {{
             border-color: {COLORS["accent"]};
         }}
+        QPushButton:disabled {{
+            color: {COLORS["muted"]};
+            background: {COLORS["surface"]};
+            border: 1px solid {COLORS["border"]};
+        }}
+        QPushButton:disabled:hover {{
+            color: {COLORS["muted"]};
+            background: {COLORS["surface"]};
+            border: 1px solid {COLORS["border"]};
+        }}
+        QPushButton#PrimaryAction {{
+            border-color: {COLORS["accent_muted"]};
+        }}
+        QPushButton#PrimaryAction:hover {{
+            background: {COLORS["accent_muted"]};
+            border-color: {COLORS["accent"]};
+        }}
+        QPushButton#PrimaryAction:disabled {{
+            color: {COLORS["muted"]};
+            background: {COLORS["surface"]};
+            border: 1px solid {COLORS["border"]};
+        }}
+        QPushButton#PrimaryAction:disabled:hover {{
+            color: {COLORS["muted"]};
+            background: {COLORS["surface"]};
+            border: 1px solid {COLORS["border"]};
+        }}
         QPushButton#NavigationButton {{
             background: transparent;
             border: none;

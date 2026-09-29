@@ -5,7 +5,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pytest
 from PyQt6.QtWidgets import QApplication
 
-from mono365.ui.theme import apply_theme
+from mono365.ui.theme import COLORS, apply_theme
 
 
 @pytest.fixture(scope="module")
@@ -22,6 +22,15 @@ def test_stylesheet_includes_dark_tab_selectors(qapp) -> None:
     assert "QTabWidget::pane" in sheet
     assert "QTabBar::tab" in sheet
     assert "QTabBar::tab:selected" in sheet
+
+
+def test_stylesheet_includes_disabled_pushbutton_selectors(qapp) -> None:
+    apply_theme(qapp)
+    sheet = qapp.styleSheet()
+    assert "QPushButton:disabled" in sheet
+    assert "QPushButton:disabled:hover" in sheet
+    assert COLORS["muted"] in sheet
+    assert "QPushButton#NavigationButton" in sheet
 
 
 def test_stylesheet_includes_dark_combobox_selectors(qapp) -> None:

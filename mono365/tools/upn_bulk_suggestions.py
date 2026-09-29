@@ -334,6 +334,21 @@ def match_strength_label(strength: MatchStrength | None) -> str:
     return "—"
 
 
+def resolve_upn_table_notes(
+    row: UpnResolutionRow,
+    suggestion: UpnBulkSuggestion | None,
+) -> str:
+    if row.status is not UpnResolutionStatus.UNRESOLVED:
+        return row.message or ""
+    if suggestion is not None:
+        if suggestion.search_error:
+            return suggestion.search_error
+        notes = suggestion_notes(suggestion)
+        if notes:
+            return notes
+    return row.message or ""
+
+
 def suggestion_notes(suggestion: UpnBulkSuggestion | None) -> str:
     if suggestion is None:
         return ""

@@ -25,7 +25,7 @@ from mono365.tools.upn_bulk_suggestions import (
     match_strength_label,
     row_display_status,
     row_is_suggestion_selectable,
-    suggestion_notes,
+    resolve_upn_table_notes,
     suggestions_by_row_id,
     summary_counts,
 )
@@ -106,6 +106,7 @@ class ResolveUpnsView(QWidget):
         self._paste = QPushButton("Paste clipboard")
         self._paste.clicked.connect(self._paste_clipboard)
         self._resolve = QPushButton("Resolve users")
+        self._resolve.setObjectName("PrimaryAction")
         self._resolve.clicked.connect(self._start_resolve)
         self._clear = QPushButton("Clear")
         self._clear.clicked.connect(self._clear_all)
@@ -181,6 +182,7 @@ class ResolveUpnsView(QWidget):
         )
 
         self._apply_suggestions = QPushButton("Apply selected suggestions")
+        self._apply_suggestions.setObjectName("PrimaryAction")
         self._apply_suggestions.setEnabled(False)
         self._apply_suggestions.clicked.connect(self._start_bulk_apply)
         self._refresh_suggestions = QPushButton("Refresh suggestions")
@@ -616,7 +618,7 @@ class ResolveUpnsView(QWidget):
             self._table.setItem(index, 5, QTableWidgetItem(match_label))
             self._table.setItem(index, 6, QTableWidgetItem(user_type or "—"))
             self._table.setItem(index, 7, QTableWidgetItem(account_label(account)))
-            notes = row.message or suggestion_notes(suggestion)
+            notes = resolve_upn_table_notes(row, suggestion)
             notes_item = QTableWidgetItem(notes if len(notes) < 80 else notes[:77] + "…")
             if notes:
                 notes_item.setToolTip(notes if len(notes) < 500 else notes[:497] + "…")
