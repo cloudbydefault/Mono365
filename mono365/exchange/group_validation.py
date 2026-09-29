@@ -1,4 +1,4 @@
-"""Exchange group recipient-type and identity validation for offboarding."""
+"""Exchange group recipient-type and identity validation for membership changes."""
 
 from __future__ import annotations
 
@@ -21,11 +21,11 @@ _KIND_MISMATCH_MESSAGE = (
     "The Exchange group type changed after preview. No membership change was made."
 )
 _UNSUPPORTED_TYPE_MESSAGE = (
-    "This Exchange group type is not supported for membership removal in Mono365."
+    "This Exchange group type is not supported for membership changes in Mono365."
 )
 
 
-def validate_exchange_group_for_removal(
+def validate_exchange_group_for_membership_change(
     snapshot: ExchangeGroupSnapshot,
     *,
     frozen_graph_group_id: str,
@@ -51,6 +51,19 @@ def validate_exchange_group_for_removal(
         if exchange_oid.casefold() != frozen_graph_group_id.casefold():
             return _IDENTITY_MISMATCH_MESSAGE
     return None
+
+
+def validate_exchange_group_for_removal(
+    snapshot: ExchangeGroupSnapshot,
+    *,
+    frozen_graph_group_id: str,
+    frozen_exchange_kind: ExchangeGroupKind,
+) -> str | None:
+    return validate_exchange_group_for_membership_change(
+        snapshot,
+        frozen_graph_group_id=frozen_graph_group_id,
+        frozen_exchange_kind=frozen_exchange_kind,
+    )
 
 
 def _expected_recipient_type(kind: ExchangeGroupKind) -> str | None:

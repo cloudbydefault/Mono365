@@ -147,6 +147,20 @@ function Invoke-AllowedOperation {
                 -ErrorAction Stop
             return @{ removed = $true }
         }
+        "add_distribution_group_member" {
+            $groupIdentity = $Arguments["group_identity"]
+            $memberIdentity = $Arguments["member_identity"]
+            if ([string]::IsNullOrWhiteSpace($groupIdentity) -or [string]::IsNullOrWhiteSpace($memberIdentity)) {
+                throw "group_identity and member_identity are required."
+            }
+            Add-DistributionGroupMember `
+                -Identity $groupIdentity `
+                -Member $memberIdentity `
+                -BypassSecurityGroupManagerCheck `
+                -Confirm:$false `
+                -ErrorAction Stop
+            return @{ added = $true }
+        }
         default {
             throw "Unknown operation."
         }

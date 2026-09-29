@@ -17,6 +17,7 @@ from mono365.actions.definitions import (
 )
 from mono365.actions.group_copy_preview import format_group_copy_preview_summary
 from mono365.actions.group_membership_copy import (
+    GroupMembershipCopyBackend,
     GroupMembershipCopyDirection,
     GroupMembershipCopyItem,
     GroupMembershipCopyScope,
@@ -295,6 +296,7 @@ def test_group_copy_scope_preview_visible(qapp) -> None:
                 copy_eligibility=__import__(
                     "mono365.tools.group_compare", fromlist=["GroupCopyEligibility"]
                 ).GroupCopyEligibility.GRAPH_COPYABLE,
+                backend=GroupMembershipCopyBackend.GRAPH,
             ),
         ),
     )

@@ -643,8 +643,32 @@ class MainWindow(QMainWindow):
             lines.append(state.last_error)
         return tuple(lines)
 
+    def _refresh_compare_copy_policy(self, session=None) -> None:
+        if session is None:
+            session = self._graph_controller.service.session
+        graph_copy = False
+        if session is not None:
+            graph_copy = (
+                GraphCapability.GROUP_MEMBERS_READWRITE in session.granted_capabilities
+            )
+        from mono365.actions.offboarding_exchange import exchange_cleanup_available
+
+        exchange_copy = False
+        if session is not None:
+            exchange_copy = exchange_cleanup_available(
+                self._exchange_service,
+                session.tenant_id,
+            )
+        self._tools_view.compare_groups_view.set_session_copy_policy(
+            allows_production=session.allows_production_actions if session else False,
+            graph_copy_available=graph_copy,
+            exchange_copy_available=exchange_copy,
+            graph_generation=self._graph_controller.service.generation,
+        )
+
     def _refresh_exchange_settings(self, _state: object) -> None:
         self._settings_view.update_exchange_status(self._exchange_settings_lines())
+        self._refresh_compare_copy_policy()
         connected = (
             self._exchange_service.state.status is ExchangeSessionStatus.CONNECTED
         )
@@ -691,19 +715,7 @@ class MainWindow(QMainWindow):
             GraphConnectionState.PERMISSION_LIMITED,
         }
         self._tools_view.compare_groups_view.set_graph_connected(connected)
-        if session is not None:
-            self._tools_view.compare_groups_view.set_session_copy_policy(
-                allows_production=session.allows_production_actions,
-                has_group_members_write=GraphCapability.GROUP_MEMBERS_READWRITE
-                in session.granted_capabilities,
-                graph_generation=self._graph_controller.service.generation,
-            )
-        else:
-            self._tools_view.compare_groups_view.set_session_copy_policy(
-                allows_production=False,
-                has_group_members_write=False,
-                graph_generation=self._graph_controller.service.generation,
-            )
+        self._refresh_compare_copy_policy(session)
 
     def _handle_compare_copy_prepare(self, direction, selected_group_ids) -> None:
         result = self._tools_view.compare_groups_view.comparison_result()
@@ -1139,7 +1151,15 @@ class MainWindow(QMainWindow):
                     granted=granted,
                 )
         if plan.action_id == ACTION_COPY_GROUP_MEMBERSHIPS:
+            from mono365.actions.group_membership_copy import scope_requires_exchange
+
             group_copy_confirmation = self._action_flow.group_copy_preview_summary
+            scope = self._action_flow.group_copy_scope
+            if scope is not None and scope_requires_exchange(scope):
+                group_copy_confirmation = (
+                    (group_copy_confirmation or "")
+                    + "\n\nExchange Online membership changes are included."
+                )
         dialog = ActionConfirmDialog(
             plan,
             self,

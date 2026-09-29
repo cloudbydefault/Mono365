@@ -1,13 +1,18 @@
-"""Execute frozen Graph group membership copy scope."""
+"""Execute frozen group membership copy scope (Graph and Exchange backends)."""
 
 from __future__ import annotations
 
 from mono365.actions.group_membership_copy import (
+    GroupMembershipCopyBackend,
+    GroupMembershipCopyItem,
     GroupMembershipCopyScope,
     requested_change_label,
+    scope_requires_exchange,
 )
+from mono365.actions.operations_group_copy_exchange import execute_add_exchange_group_membership
 from mono365.actions.plan import ActionTargetResult, TargetOutcome, VerificationState
 from mono365.actions.targets import ActionTarget
+from mono365.exchange.session import ExchangeSessionService
 from mono365.graph.client import GraphClient
 from mono365.graph.errors import (
     GraphNetworkError,
@@ -33,6 +38,7 @@ def execute_copy_group_memberships(
     client: GraphClient,
     *,
     session_tenant_id: str,
+    exchange: ExchangeSessionService | None = None,
 ) -> tuple[ActionTargetResult, ...]:
     if session_tenant_id.casefold() != scope.tenant_id.casefold():
         return _blocked_scope(
@@ -56,9 +62,24 @@ def execute_copy_group_memberships(
             "Source and target users must differ.",
         )
 
+    if scope_requires_exchange(scope):
+        if exchange is None or not exchange.verify_connection_active():
+            return _blocked_scope(
+                target,
+                scope,
+                "Exchange Online is not connected. Connect Exchange Online before copying "
+                "Exchange-managed memberships.",
+            )
+        if not exchange.ensure_connected_for_tenant(scope.tenant_id):
+            return _blocked_scope(
+                target,
+                scope,
+                "Exchange Online tenant does not match the frozen copy scope.",
+            )
+
     try:
-        users.get(scope.source_object_id)
-        users.get(scope.target_object_id)
+        source_live = users.get(scope.source_object_id)
+        target_live = users.get(scope.target_object_id)
     except GraphNotFoundError:
         return _blocked_scope(
             target,
@@ -103,90 +124,129 @@ def execute_copy_group_memberships(
             "Direct membership discovery is incomplete; no memberships were modified.",
         )
 
+    source_upn = source_live.user_principal_name or source_live.mail
+    target_upn = target_live.user_principal_name or target_live.mail
+
     results: list[ActionTargetResult] = []
     for item in scope.groups:
-        label = requested_change_label(item)
-        key = item.group_id.casefold()
         classified = read_classified_group_metadata(client, item.group_id)
         if classified is None:
             results.append(
-                _result(
+                _blocked_item(
                     target,
-                    label,
-                    TargetOutcome.BLOCKED,
-                    VerificationState.NOT_APPLICABLE,
-                    safe_error="Group metadata could not be verified.",
+                    item,
+                    "Group metadata could not be verified.",
                 )
             )
             continue
-        if copy_eligibility_for_add(classified) is not GroupCopyEligibility.GRAPH_COPYABLE:
+        if item.backend is GroupMembershipCopyBackend.GRAPH:
+            if copy_eligibility_for_add(classified) is not GroupCopyEligibility.GRAPH_COPYABLE:
+                results.append(
+                    _blocked_item(
+                        target,
+                        item,
+                        "Group is no longer Graph-copyable.",
+                    )
+                )
+                continue
             results.append(
-                _result(
+                _execute_graph_item(
                     target,
-                    label,
-                    TargetOutcome.BLOCKED,
-                    VerificationState.NOT_APPLICABLE,
-                    safe_error="Group is no longer Graph-copyable.",
+                    item,
+                    mutation,
+                    client,
+                    scope,
                 )
             )
-            continue
-
-        source_fresh = read_direct_group_membership_ids(client, scope.source_object_id)
-        target_fresh = read_direct_group_membership_ids(client, scope.target_object_id)
-        if not source_fresh.complete or not target_fresh.complete:
+        else:
+            if copy_eligibility_for_add(classified) is not GroupCopyEligibility.EXCHANGE_MANAGED:
+                results.append(
+                    _blocked_item(
+                        target,
+                        item,
+                        "Group is no longer Exchange-managed.",
+                    )
+                )
+                continue
+            if classified.exchange_group_kind != item.exchange_group_kind:
+                results.append(
+                    _blocked_item(
+                        target,
+                        item,
+                        "Exchange group type changed after preview.",
+                    )
+                )
+                continue
+            if exchange is None:
+                results.append(
+                    _blocked_item(
+                        target,
+                        item,
+                        "Exchange Online is not connected.",
+                    )
+                )
+                continue
             results.append(
-                _result(
+                execute_add_exchange_group_membership(
                     target,
-                    label,
-                    TargetOutcome.BLOCKED,
-                    VerificationState.NOT_APPLICABLE,
-                    safe_error=(
-                        "Direct membership state could not be verified immediately "
-                        "before this change."
-                    ),
+                    item,
+                    exchange,
+                    frozen_tenant_id=scope.tenant_id,
+                    source_object_id=scope.source_object_id,
+                    source_upn=source_upn,
+                    target_upn=target_upn,
                 )
             )
-            continue
-
-        source_keys = {value.casefold() for value in source_fresh.group_ids}
-        target_keys = {value.casefold() for value in target_fresh.group_ids}
-        if key not in source_keys:
-            results.append(
-                _result(
-                    target,
-                    label,
-                    TargetOutcome.BLOCKED,
-                    VerificationState.NOT_APPLICABLE,
-                    safe_error="Source user is no longer a direct member of this group.",
-                )
-            )
-            continue
-        if key in target_keys:
-            results.append(
-                _result(
-                    target,
-                    label,
-                    TargetOutcome.NO_CHANGE,
-                    VerificationState.NOT_APPLICABLE,
-                    pre_state="Direct membership already present",
-                )
-            )
-            continue
-        results.append(
-            _execute_single_add(
-                target,
-                item,
-                mutation,
-                client,
-                scope.target_object_id,
-            )
-        )
     return tuple(results)
 
 
-def _execute_single_add(
+def _execute_graph_item(
     target: ActionTarget,
-    item,
+    item: GroupMembershipCopyItem,
+    mutation: GraphMutationClient,
+    client: GraphClient,
+    scope: GroupMembershipCopyScope,
+) -> ActionTargetResult:
+    label = requested_change_label(item)
+    key = item.group_id.casefold()
+
+    source_fresh = read_direct_group_membership_ids(client, scope.source_object_id)
+    target_fresh = read_direct_group_membership_ids(client, scope.target_object_id)
+    if not source_fresh.complete or not target_fresh.complete:
+        return _blocked_item(
+            target,
+            item,
+            "Direct membership state could not be verified immediately before this change.",
+        )
+
+    source_keys = {value.casefold() for value in source_fresh.group_ids}
+    target_keys = {value.casefold() for value in target_fresh.group_ids}
+    if key not in source_keys:
+        return _blocked_item(
+            target,
+            item,
+            "Source user is no longer a direct member of this group.",
+        )
+    if key in target_keys:
+        return ActionTargetResult(
+            target=target,
+            outcome=TargetOutcome.NO_CHANGE,
+            verification=VerificationState.NOT_APPLICABLE,
+            requested_change=label,
+            pre_state="Direct membership already present",
+        )
+    return _execute_graph_post(
+        target,
+        item,
+        mutation,
+        client,
+        scope.target_object_id,
+    )
+
+
+def _execute_graph_post(
+    target: ActionTarget,
+    item: GroupMembershipCopyItem,
     mutation: GraphMutationClient,
     client: GraphClient,
     target_object_id: str,
@@ -303,6 +363,16 @@ def _verify_membership(
         pre_state="Missing direct membership",
         safe_error="Membership was not observed after the Graph add.",
         request_id=request_id,
+    )
+
+
+def _blocked_item(target: ActionTarget, item: GroupMembershipCopyItem, message: str) -> ActionTargetResult:
+    return _result(
+        target,
+        requested_change_label(item),
+        TargetOutcome.BLOCKED,
+        VerificationState.NOT_APPLICABLE,
+        safe_error=message,
     )
 
 

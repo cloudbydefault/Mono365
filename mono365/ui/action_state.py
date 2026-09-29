@@ -21,6 +21,7 @@ from mono365.actions.group_membership_copy import (
     GroupMembershipCopyDirection,
     GroupMembershipCopyScope,
     build_group_membership_copy_scope,
+    scope_requires_exchange,
 )
 from mono365.tools.group_compare import GroupComparisonResult
 from mono365.actions.offboarding_config import (
@@ -332,7 +333,14 @@ class ActionFlowController(QObject):
         plan = self._plan
         if plan is None or plan.action_id != ACTION_COPY_GROUP_MEMBERSHIPS:
             return True
-        return self._group_copy_scope is not None
+        if self._group_copy_scope is None:
+            return False
+        if scope_requires_exchange(self._group_copy_scope):
+            session = self._graph.session
+            if session is None:
+                return False
+            return exchange_cleanup_available(self._exchange, session.tenant_id)
+        return True
 
     @property
     def group_copy_preview_summary(self) -> str | None:
@@ -360,6 +368,14 @@ class ActionFlowController(QObject):
                 direction=direction,
                 selected_group_ids=selected_group_ids,
             )
+            if scope_requires_exchange(scope) and not exchange_cleanup_available(
+                self._exchange,
+                session.tenant_id,
+            ):
+                raise ValueError(
+                    "Connect Exchange Online in Settings to copy Exchange-managed "
+                    "memberships."
+                )
             users = self._graph.graph_users()
             target_live = users.get(scope.target_object_id)
             plan = self._engine.create_group_copy_plan(session, scope, target_live)

@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from enum import Enum
 
 from mono365.actions.offboarding_inventory import (
+    ExchangeGroupKind,
     GroupMembershipAction,
     GroupMembershipInventory,
 )
@@ -58,6 +59,8 @@ class GroupComparisonRow:
     copy_to_user1_eligibility: GroupCopyEligibility | None
     copy_to_user2_eligibility: GroupCopyEligibility | None
     protection_reason: str | None
+    exchange_group_kind: ExchangeGroupKind = ExchangeGroupKind.NONE
+    exchange_primary_smtp: str | None = None
 
     @property
     def is_common(self) -> bool:
@@ -148,6 +151,8 @@ def compare_group_memberships(
                 copy_to_user1_eligibility=copy_to_1,
                 copy_to_user2_eligibility=copy_to_2,
                 protection_reason=inventory.protection_reason,
+                exchange_group_kind=inventory.exchange_group_kind,
+                exchange_primary_smtp=inventory.exchange_primary_smtp,
             )
         )
 
@@ -180,16 +185,38 @@ def copy_eligibility_for_add(
     return GroupCopyEligibility.PROTECTED
 
 
-def copy_status_label(eligibility: GroupCopyEligibility | None) -> str:
+def copy_status_label(
+    eligibility: GroupCopyEligibility | None,
+    *,
+    exchange_connected: bool = True,
+    direction_user_label: str | None = None,
+) -> str:
     if eligibility is None:
         return "—"
     if eligibility is GroupCopyEligibility.GRAPH_COPYABLE:
         return "Graph copyable"
     if eligibility is GroupCopyEligibility.EXCHANGE_MANAGED:
-        return "Exchange-managed"
+        if direction_user_label:
+            if exchange_connected:
+                return f"{direction_user_label} · Exchange Online"
+            return "Exchange-managed · Connect Exchange Online"
+        if exchange_connected:
+            return "Exchange Online"
+        return "Exchange-managed · Connect Exchange Online"
     if eligibility is GroupCopyEligibility.PRIVILEGED:
         return "Privileged"
     return "Protected"
+
+
+def exchange_row_executable(row: GroupComparisonRow) -> bool:
+    if row.copy_eligibility is not GroupCopyEligibility.EXCHANGE_MANAGED:
+        return False
+    if row.exchange_group_kind not in {
+        ExchangeGroupKind.DISTRIBUTION,
+        ExchangeGroupKind.MAIL_ENABLED_SECURITY,
+    }:
+        return False
+    return bool(row.exchange_primary_smtp)
 
 
 def membership_presence_label(presence: GroupPresence) -> str:

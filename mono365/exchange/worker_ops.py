@@ -25,6 +25,7 @@ _READ_OPERATIONS = frozenset(
 _MUTATION_OPERATIONS = frozenset(
     {
         "remove_distribution_group_member",
+        "add_distribution_group_member",
     }
 )
 

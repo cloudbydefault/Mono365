@@ -9,7 +9,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from unittest.mock import MagicMock
 
 import pytest
-from PyQt6.QtWidgets import QApplication, QLabel
+from PyQt6.QtCore import Qt
+from PyQt6.QtWidgets import QApplication, QHeaderView, QLabel, QSizePolicy
 
 from mono365.actions.offboarding_groups import classify_group
 from mono365.graph.models import LiveUser
@@ -24,7 +25,10 @@ from mono365.tools.group_compare import (
     membership_set_from_live,
 )
 from mono365.ui.group_compare_state import CompareCompletedPayload, GroupCompareController
-from mono365.ui.views.compare_user_groups import CompareUserGroupsView
+from mono365.ui.views.compare_user_groups import (
+    COMPARE_TABLE_MIN_HEIGHT_PX,
+    CompareUserGroupsView,
+)
 from mono365.ui.views.tools import ToolsHubPage, ToolsView
 
 
@@ -39,6 +43,58 @@ def qapp():
 def test_compare_filter_has_sensible_minimum_width(qapp) -> None:
     view = CompareUserGroupsView()
     assert view._filter.minimumWidth() >= 140
+
+
+def test_compare_select_column_width_and_delegate(qapp) -> None:
+    from mono365.ui.compare_group_select_delegate import (
+        SELECT_COLUMN_WIDTH_PX,
+        CompareGroupSelectDelegate,
+    )
+
+    view = CompareUserGroupsView()
+    assert view._table.columnWidth(0) == SELECT_COLUMN_WIDTH_PX
+    assert SELECT_COLUMN_WIDTH_PX >= 70
+    header = view._table.horizontalHeader()
+    assert header.sectionResizeMode(0) is QHeaderView.ResizeMode.Fixed
+    delegate = view._table.itemDelegateForColumn(0)
+    assert isinstance(delegate, CompareGroupSelectDelegate)
+    header_item = view._table.horizontalHeaderItem(0)
+    assert header_item is not None
+    assert "copy" in header_item.toolTip().lower()
+
+
+def test_compare_user_pickers_side_by_side_at_minimum_width(qapp) -> None:
+    view = CompareUserGroupsView()
+    view.resize(1050, 700)
+    view.show()
+    qapp.processEvents()
+    assert view._user1.isVisible()
+    assert view._user2.isVisible()
+    assert view._user2.geometry().x() > view._user1.geometry().x()
+    assert view._user1.geometry().y() == view._user2.geometry().y()
+
+
+def test_compare_table_expands_with_minimum_height(qapp) -> None:
+    view = CompareUserGroupsView()
+    assert view._table.minimumHeight() == COMPARE_TABLE_MIN_HEIGHT_PX
+    assert view._table.sizePolicy().verticalPolicy() is QSizePolicy.Policy.Expanding
+    assert view._table.sizePolicy().horizontalPolicy() is QSizePolicy.Policy.Expanding
+
+
+def test_compare_select_checkbox_centered_rect(qapp) -> None:
+    from PyQt6.QtCore import QRect
+
+    from mono365.ui.compare_group_select_delegate import (
+        SELECT_CHECKBOX_SIZE_PX,
+        CompareGroupSelectDelegate,
+    )
+
+    cell = QRect(0, 0, 76, 32)
+    box = CompareGroupSelectDelegate.checkbox_rect(cell)
+    assert box.width() == SELECT_CHECKBOX_SIZE_PX
+    assert box.height() == SELECT_CHECKBOX_SIZE_PX
+    assert box.center().x() == cell.center().x()
+    assert box.center().y() == cell.center().y()
 
 
 def test_tools_hub_exposes_compare_user_groups(qapp) -> None:
@@ -402,7 +458,8 @@ def _copyable_compare_view(qapp):
     view.bind_services(graph, GroupCompareController(MagicMock(session=session)))
     view.set_session_copy_policy(
         allows_production=True,
-        has_group_members_write=True,
+        graph_copy_available=True,
+        exchange_copy_available=False,
         graph_generation=1,
     )
     view.set_graph_connected(True)
@@ -468,7 +525,8 @@ def test_permission_limited_disables_copy_keeps_compare(qapp) -> None:
     view = _copyable_compare_view(qapp)
     view.set_session_copy_policy(
         allows_production=True,
-        has_group_members_write=False,
+        graph_copy_available=False,
+        exchange_copy_available=False,
         graph_generation=1,
     )
     from PyQt6.QtCore import Qt

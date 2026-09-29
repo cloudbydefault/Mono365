@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import (
     QComboBox,
     QHBoxLayout,
     QHeaderView,
     QLabel,
     QPushButton,
+    QSizePolicy,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -24,6 +26,7 @@ from mono365.tools.group_compare import (
     GroupCopyEligibility,
     GroupPresence,
     copy_status_label,
+    exchange_row_executable,
     membership_presence_label,
 )
 from mono365.ui.group_compare_state import (
@@ -31,9 +34,16 @@ from mono365.ui.group_compare_state import (
     GroupCompareController,
     UserResolvePayload,
 )
+from mono365.ui.compare_group_select_delegate import (
+    SELECT_COLUMN_TOOLTIP,
+    SELECT_COLUMN_WIDTH_PX,
+    CompareGroupSelectDelegate,
+)
 from mono365.ui.live_user_picker import LiveUserPicker
+from mono365.ui.theme import COLORS
 
 _GROUP_ID_ROLE = Qt.ItemDataRole.UserRole + 1
+COMPARE_TABLE_MIN_HEIGHT_PX = 300
 
 
 class CompareUserGroupsView(QWidget):
@@ -49,7 +59,8 @@ class CompareUserGroupsView(QWidget):
         self._selected_group_ids: set[str] = set()
         self._populating_table = False
         self._allows_production = False
-        self._has_members_write = False
+        self._graph_copy_available = False
+        self._exchange_copy_available = False
         self._graph_generation: int | None = None
 
         back = QPushButton("← Tools")
@@ -85,20 +96,32 @@ class CompareUserGroupsView(QWidget):
         self._filter.currentTextChanged.connect(self._apply_filter)
 
         self._table = QTableWidget(0, 6)
+        self._table.setObjectName("CompareUserGroupsTable")
         self._table.setHorizontalHeaderLabels(
             ["Select", "Group", "Type", "User 1", "User 2", "Copy status"]
         )
         self._table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self._table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self._table.itemChanged.connect(self._on_table_item_changed)
+        self._table.setItemDelegateForColumn(0, CompareGroupSelectDelegate(self._table))
         header = self._table.horizontalHeader()
         header.setStretchLastSection(False)
-        header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
+        header.resizeSection(0, SELECT_COLUMN_WIDTH_PX)
+        select_header = QTableWidgetItem("Select")
+        select_header.setToolTip(SELECT_COLUMN_TOOLTIP)
+        self._table.setHorizontalHeaderItem(0, select_header)
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(5, QHeaderView.ResizeMode.Stretch)
+        self._table.setMinimumHeight(COMPARE_TABLE_MIN_HEIGHT_PX)
+        table_policy = QSizePolicy(
+            QSizePolicy.Policy.Expanding,
+            QSizePolicy.Policy.Expanding,
+        )
+        self._table.setSizePolicy(table_policy)
 
         self._copy_to_user1 = QPushButton("Copy selected → User 1")
         self._copy_to_user1.setEnabled(False)
@@ -115,23 +138,28 @@ class CompareUserGroupsView(QWidget):
         copy_row.addWidget(self._copy_to_user2)
         copy_row.addStretch()
 
+        user_row = QHBoxLayout()
+        user_row.setSpacing(12)
+        user_row.addWidget(self._user1, 1)
+        user_row.addWidget(self._user2, 1)
+
+        summary_filter_row = QHBoxLayout()
+        summary_filter_row.addWidget(self._summary, 1)
+        summary_filter_row.addStretch()
+        summary_filter_row.addWidget(QLabel("Show"))
+        summary_filter_row.addWidget(self._filter)
+
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(32, 24, 32, 24)
-        layout.setSpacing(10)
+        layout.setContentsMargins(28, 20, 28, 20)
+        layout.setSpacing(8)
         layout.addWidget(back)
         layout.addWidget(title)
         layout.addWidget(subtitle)
-        layout.addWidget(self._user1)
-        layout.addWidget(self._user2)
+        layout.addLayout(user_row)
         layout.addWidget(self._compare_button)
         layout.addWidget(self._status)
         layout.addWidget(self._copy_permission_note)
-        layout.addWidget(self._summary)
-        filter_row = QHBoxLayout()
-        filter_row.addWidget(QLabel("Show"))
-        filter_row.addWidget(self._filter)
-        filter_row.addStretch()
-        layout.addLayout(filter_row)
+        layout.addLayout(summary_filter_row)
         layout.addWidget(self._table, 1)
         layout.addLayout(copy_row)
 
@@ -161,23 +189,54 @@ class CompareUserGroupsView(QWidget):
         self,
         *,
         allows_production: bool,
-        has_group_members_write: bool,
+        graph_copy_available: bool,
+        exchange_copy_available: bool,
         graph_generation: int,
     ) -> None:
         if self._graph_generation is not None and self._graph_generation != graph_generation:
             self.invalidate_comparison_state()
+        exchange_was = self._exchange_copy_available
         self._graph_generation = graph_generation
         self._allows_production = allows_production
-        self._has_members_write = has_group_members_write
-        if not has_group_members_write:
-            self._copy_permission_note.setText(
-                "Group membership copy requires GroupMember.ReadWrite.All. "
-                "Comparison remains available; copy actions are disabled."
+        self._graph_copy_available = graph_copy_available
+        self._exchange_copy_available = exchange_copy_available
+        if exchange_was and not exchange_copy_available:
+            self._prune_exchange_selections()
+        self._refresh_copy_notes()
+        self._update_copy_buttons()
+        if self._result is not None:
+            self._apply_filter(self._filter.currentText())
+
+    def _refresh_copy_notes(self) -> None:
+        messages: list[str] = []
+        if not self._graph_copy_available and self._allows_production:
+            messages.append(
+                "Microsoft Graph copy requires GroupMember.ReadWrite.All for Graph-copyable groups."
             )
+        if self._result is not None and _has_exchange_difference_rows(self._result):
+            if not self._exchange_copy_available:
+                messages.append(
+                    "Connect Exchange Online in Settings to copy Exchange-managed memberships."
+                )
+        if messages:
+            self._copy_permission_note.setText(" ".join(messages))
             self._copy_permission_note.show()
         else:
             self._copy_permission_note.hide()
-        self._update_copy_buttons()
+
+    def _prune_exchange_selections(self) -> None:
+        if not self._result or not self._selected_group_ids:
+            return
+        rows_by_id = {row.group_id.casefold(): row for row in self._result.rows}
+        kept: set[str] = set()
+        for group_id in self._selected_group_ids:
+            row = rows_by_id.get(group_id.casefold())
+            if row is None:
+                continue
+            if row.copy_eligibility is GroupCopyEligibility.EXCHANGE_MANAGED:
+                continue
+            kept.add(group_id)
+        self._selected_group_ids = kept
 
     def set_graph_connected(self, connected: bool) -> None:
         if not connected:
@@ -335,14 +394,19 @@ class CompareUserGroupsView(QWidget):
             self._status.setText("Select two different users to compare.")
         self._update_copy_buttons()
 
+    def _copy_policy_kwargs(self) -> dict[str, bool]:
+        return {
+            "allows_production": self._allows_production,
+            "graph_copy_available": self._graph_copy_available,
+            "exchange_copy_available": self._exchange_copy_available,
+        }
+
     def _copy_base_enabled(self) -> bool:
         if self._graph is None or self._graph.session is None:
             return False
         if self._result is None or not self._result.complete:
             return False
         if not self._allows_production:
-            return False
-        if not self._has_members_write:
             return False
         return True
 
@@ -354,11 +418,12 @@ class CompareUserGroupsView(QWidget):
             row = rows_by_id.get(group_id.casefold())
             if row is None:
                 return False
+            policy = self._copy_policy_kwargs()
             if direction is GroupMembershipCopyDirection.USER1_TO_USER2:
-                if not _eligible_copy_to_user2(row):
+                if not _eligible_copy_to_user2(row, **policy):
                     return False
             else:
-                if not _eligible_copy_to_user1(row):
+                if not _eligible_copy_to_user1(row, **policy):
                     return False
         return True
 
@@ -411,8 +476,9 @@ class CompareUserGroupsView(QWidget):
         self._selected_group_ids = {
             gid for gid in self._selected_group_ids if gid.casefold() in visible_ids
         }
+        policy = self._copy_policy_kwargs()
         for index, row in enumerate(rows):
-            selectable = _row_selectable(row)
+            selectable = _row_selectable(row, **policy)
             select_item = QTableWidgetItem()
             select_item.setData(_GROUP_ID_ROLE, row.group_id)
             if selectable:
@@ -425,9 +491,17 @@ class CompareUserGroupsView(QWidget):
                     else Qt.CheckState.Unchecked
                 )
                 select_item.setCheckState(state)
+                select_item.setToolTip(SELECT_COLUMN_TOOLTIP)
+                select_item.setTextAlignment(
+                    Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter
+                )
             else:
                 select_item.setFlags(Qt.ItemFlag.ItemIsEnabled)
                 select_item.setText("—")
+                select_item.setTextAlignment(
+                    Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter
+                )
+                select_item.setForeground(QColor(COLORS["muted"]))
             self._table.setItem(index, 0, select_item)
             self._table.setItem(index, 1, QTableWidgetItem(row.display_name))
             self._table.setItem(index, 2, QTableWidgetItem(row.status_label))
@@ -437,44 +511,130 @@ class CompareUserGroupsView(QWidget):
             self._table.setItem(
                 index, 4, QTableWidgetItem(membership_presence_label(row.in_user2))
             )
-            self._table.setItem(index, 5, QTableWidgetItem(_copy_column_text(row)))
+            self._table.setItem(
+                index,
+                5,
+                QTableWidgetItem(
+                    _copy_column_text(
+                        row,
+                        exchange_connected=self._exchange_copy_available,
+                    )
+                ),
+            )
         self._table.blockSignals(False)
         self._populating_table = False
         self._update_copy_buttons()
 
 
+def _has_exchange_difference_rows(result: GroupComparisonResult) -> bool:
+    return any(
+        row.is_difference
+        and row.copy_eligibility is GroupCopyEligibility.EXCHANGE_MANAGED
+        for row in result.rows
+    )
+
+
 def _row_is_protected(row: GroupComparisonRow) -> bool:
-    return row.copy_eligibility is not GroupCopyEligibility.GRAPH_COPYABLE
+    return row.copy_eligibility not in {
+        GroupCopyEligibility.GRAPH_COPYABLE,
+        GroupCopyEligibility.EXCHANGE_MANAGED,
+    }
 
 
-def _eligible_copy_to_user2(row: GroupComparisonRow) -> bool:
-    return (
-        row.is_difference
-        and row.in_user1 is GroupPresence.MEMBER
-        and row.in_user2 is GroupPresence.MISSING
-        and row.copy_eligibility is GroupCopyEligibility.GRAPH_COPYABLE
+def _eligible_copy_to_user2(
+    row: GroupComparisonRow,
+    *,
+    allows_production: bool,
+    graph_copy_available: bool,
+    exchange_copy_available: bool,
+) -> bool:
+    if not row.is_difference:
+        return False
+    if row.in_user1 is not GroupPresence.MEMBER or row.in_user2 is not GroupPresence.MISSING:
+        return False
+    return _row_executable(
+        row,
+        row.copy_to_user2_eligibility,
+        allows_production=allows_production,
+        graph_copy_available=graph_copy_available,
+        exchange_copy_available=exchange_copy_available,
     )
 
 
-def _eligible_copy_to_user1(row: GroupComparisonRow) -> bool:
-    return (
-        row.is_difference
-        and row.in_user2 is GroupPresence.MEMBER
-        and row.in_user1 is GroupPresence.MISSING
-        and row.copy_eligibility is GroupCopyEligibility.GRAPH_COPYABLE
+def _eligible_copy_to_user1(
+    row: GroupComparisonRow,
+    *,
+    allows_production: bool,
+    graph_copy_available: bool,
+    exchange_copy_available: bool,
+) -> bool:
+    if not row.is_difference:
+        return False
+    if row.in_user2 is not GroupPresence.MEMBER or row.in_user1 is not GroupPresence.MISSING:
+        return False
+    return _row_executable(
+        row,
+        row.copy_to_user1_eligibility,
+        allows_production=allows_production,
+        graph_copy_available=graph_copy_available,
+        exchange_copy_available=exchange_copy_available,
     )
 
 
-def _row_selectable(row: GroupComparisonRow) -> bool:
-    return _eligible_copy_to_user1(row) or _eligible_copy_to_user2(row)
+def _row_executable(
+    row: GroupComparisonRow,
+    eligibility: GroupCopyEligibility | None,
+    *,
+    allows_production: bool,
+    graph_copy_available: bool,
+    exchange_copy_available: bool,
+) -> bool:
+    if not allows_production or eligibility is None:
+        return False
+    if eligibility is GroupCopyEligibility.GRAPH_COPYABLE:
+        return graph_copy_available
+    if eligibility is GroupCopyEligibility.EXCHANGE_MANAGED:
+        return exchange_copy_available and exchange_row_executable(row)
+    return False
 
 
-def _copy_column_text(row: GroupComparisonRow) -> str:
+def _row_selectable(
+    row: GroupComparisonRow,
+    *,
+    allows_production: bool,
+    graph_copy_available: bool,
+    exchange_copy_available: bool,
+) -> bool:
+    return (
+        _eligible_copy_to_user1(
+            row,
+            allows_production=allows_production,
+            graph_copy_available=graph_copy_available,
+            exchange_copy_available=exchange_copy_available,
+        )
+        or _eligible_copy_to_user2(
+            row,
+            allows_production=allows_production,
+            graph_copy_available=graph_copy_available,
+            exchange_copy_available=exchange_copy_available,
+        )
+    )
+
+
+def _copy_column_text(
+    row: GroupComparisonRow,
+    *,
+    exchange_connected: bool,
+) -> str:
     if row.is_common:
         return "—"
     parts: list[str] = []
     if row.in_user1 is GroupPresence.MISSING and row.copy_to_user1_eligibility:
-        parts.append(f"← User 1 · {copy_status_label(row.copy_to_user1_eligibility)}")
+        parts.append(
+            f"← User 1 · {copy_status_label(row.copy_to_user1_eligibility, exchange_connected=exchange_connected, direction_user_label='User 1')}"
+        )
     if row.in_user2 is GroupPresence.MISSING and row.copy_to_user2_eligibility:
-        parts.append(f"→ User 2 · {copy_status_label(row.copy_to_user2_eligibility)}")
+        parts.append(
+            f"→ User 2 · {copy_status_label(row.copy_to_user2_eligibility, exchange_connected=exchange_connected, direction_user_label='User 2')}"
+        )
     return " · ".join(parts) if parts else "—"
