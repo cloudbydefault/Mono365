@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import (
     QComboBox,
     QHBoxLayout,
@@ -32,7 +33,13 @@ from mono365.ui.group_compare_state import (
     GroupCompareController,
     UserResolvePayload,
 )
+from mono365.ui.compare_group_select_delegate import (
+    SELECT_COLUMN_TOOLTIP,
+    SELECT_COLUMN_WIDTH_PX,
+    CompareGroupSelectDelegate,
+)
 from mono365.ui.live_user_picker import LiveUserPicker
+from mono365.ui.theme import COLORS
 
 _GROUP_ID_ROLE = Qt.ItemDataRole.UserRole + 1
 
@@ -87,15 +94,21 @@ class CompareUserGroupsView(QWidget):
         self._filter.currentTextChanged.connect(self._apply_filter)
 
         self._table = QTableWidget(0, 6)
+        self._table.setObjectName("CompareUserGroupsTable")
         self._table.setHorizontalHeaderLabels(
             ["Select", "Group", "Type", "User 1", "User 2", "Copy status"]
         )
         self._table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self._table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self._table.itemChanged.connect(self._on_table_item_changed)
+        self._table.setItemDelegateForColumn(0, CompareGroupSelectDelegate(self._table))
         header = self._table.horizontalHeader()
         header.setStretchLastSection(False)
-        header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
+        header.resizeSection(0, SELECT_COLUMN_WIDTH_PX)
+        select_header = QTableWidgetItem("Select")
+        select_header.setToolTip(SELECT_COLUMN_TOOLTIP)
+        self._table.setHorizontalHeaderItem(0, select_header)
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
@@ -465,9 +478,17 @@ class CompareUserGroupsView(QWidget):
                     else Qt.CheckState.Unchecked
                 )
                 select_item.setCheckState(state)
+                select_item.setToolTip(SELECT_COLUMN_TOOLTIP)
+                select_item.setTextAlignment(
+                    Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter
+                )
             else:
                 select_item.setFlags(Qt.ItemFlag.ItemIsEnabled)
                 select_item.setText("—")
+                select_item.setTextAlignment(
+                    Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter
+                )
+                select_item.setForeground(QColor(COLORS["muted"]))
             self._table.setItem(index, 0, select_item)
             self._table.setItem(index, 1, QTableWidgetItem(row.display_name))
             self._table.setItem(index, 2, QTableWidgetItem(row.status_label))
