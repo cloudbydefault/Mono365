@@ -10,6 +10,7 @@ from PyQt6.QtWidgets import (
     QHeaderView,
     QLabel,
     QPushButton,
+    QSizePolicy,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -42,6 +43,7 @@ from mono365.ui.live_user_picker import LiveUserPicker
 from mono365.ui.theme import COLORS
 
 _GROUP_ID_ROLE = Qt.ItemDataRole.UserRole + 1
+COMPARE_TABLE_MIN_HEIGHT_PX = 300
 
 
 class CompareUserGroupsView(QWidget):
@@ -114,6 +116,12 @@ class CompareUserGroupsView(QWidget):
         header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(5, QHeaderView.ResizeMode.Stretch)
+        self._table.setMinimumHeight(COMPARE_TABLE_MIN_HEIGHT_PX)
+        table_policy = QSizePolicy(
+            QSizePolicy.Policy.Expanding,
+            QSizePolicy.Policy.Expanding,
+        )
+        self._table.setSizePolicy(table_policy)
 
         self._copy_to_user1 = QPushButton("Copy selected → User 1")
         self._copy_to_user1.setEnabled(False)
@@ -130,23 +138,28 @@ class CompareUserGroupsView(QWidget):
         copy_row.addWidget(self._copy_to_user2)
         copy_row.addStretch()
 
+        user_row = QHBoxLayout()
+        user_row.setSpacing(12)
+        user_row.addWidget(self._user1, 1)
+        user_row.addWidget(self._user2, 1)
+
+        summary_filter_row = QHBoxLayout()
+        summary_filter_row.addWidget(self._summary, 1)
+        summary_filter_row.addStretch()
+        summary_filter_row.addWidget(QLabel("Show"))
+        summary_filter_row.addWidget(self._filter)
+
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(32, 24, 32, 24)
-        layout.setSpacing(10)
+        layout.setContentsMargins(28, 20, 28, 20)
+        layout.setSpacing(8)
         layout.addWidget(back)
         layout.addWidget(title)
         layout.addWidget(subtitle)
-        layout.addWidget(self._user1)
-        layout.addWidget(self._user2)
+        layout.addLayout(user_row)
         layout.addWidget(self._compare_button)
         layout.addWidget(self._status)
         layout.addWidget(self._copy_permission_note)
-        layout.addWidget(self._summary)
-        filter_row = QHBoxLayout()
-        filter_row.addWidget(QLabel("Show"))
-        filter_row.addWidget(self._filter)
-        filter_row.addStretch()
-        layout.addLayout(filter_row)
+        layout.addLayout(summary_filter_row)
         layout.addWidget(self._table, 1)
         layout.addLayout(copy_row)
 

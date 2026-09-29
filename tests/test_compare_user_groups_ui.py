@@ -10,7 +10,7 @@ from unittest.mock import MagicMock
 
 import pytest
 from PyQt6.QtCore import Qt
-from PyQt6.QtWidgets import QApplication, QHeaderView, QLabel
+from PyQt6.QtWidgets import QApplication, QHeaderView, QLabel, QSizePolicy
 
 from mono365.actions.offboarding_groups import classify_group
 from mono365.graph.models import LiveUser
@@ -25,7 +25,10 @@ from mono365.tools.group_compare import (
     membership_set_from_live,
 )
 from mono365.ui.group_compare_state import CompareCompletedPayload, GroupCompareController
-from mono365.ui.views.compare_user_groups import CompareUserGroupsView
+from mono365.ui.views.compare_user_groups import (
+    COMPARE_TABLE_MIN_HEIGHT_PX,
+    CompareUserGroupsView,
+)
 from mono365.ui.views.tools import ToolsHubPage, ToolsView
 
 
@@ -58,6 +61,24 @@ def test_compare_select_column_width_and_delegate(qapp) -> None:
     header_item = view._table.horizontalHeaderItem(0)
     assert header_item is not None
     assert "copy" in header_item.toolTip().lower()
+
+
+def test_compare_user_pickers_side_by_side_at_minimum_width(qapp) -> None:
+    view = CompareUserGroupsView()
+    view.resize(1050, 700)
+    view.show()
+    qapp.processEvents()
+    assert view._user1.isVisible()
+    assert view._user2.isVisible()
+    assert view._user2.geometry().x() > view._user1.geometry().x()
+    assert view._user1.geometry().y() == view._user2.geometry().y()
+
+
+def test_compare_table_expands_with_minimum_height(qapp) -> None:
+    view = CompareUserGroupsView()
+    assert view._table.minimumHeight() == COMPARE_TABLE_MIN_HEIGHT_PX
+    assert view._table.sizePolicy().verticalPolicy() is QSizePolicy.Policy.Expanding
+    assert view._table.sizePolicy().horizontalPolicy() is QSizePolicy.Policy.Expanding
 
 
 def test_compare_select_checkbox_centered_rect(qapp) -> None:
