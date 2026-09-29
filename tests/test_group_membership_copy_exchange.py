@@ -117,6 +117,23 @@ def test_capabilities_exchange_only_no_graph_write() -> None:
     assert GraphCapability.GROUPS_READ in caps
 
 
+def test_capabilities_mixed_requires_graph_write() -> None:
+    mixed = GroupMembershipCopyScope(
+        tenant_id=TENANT,
+        direction=GroupMembershipCopyDirection.USER1_TO_USER2,
+        source_object_id=USER1,
+        source_display_name="A",
+        source_user_principal_name="a@c.com",
+        target_object_id=USER2,
+        target_display_name="B",
+        target_user_principal_name="b@c.com",
+        groups=(_scope_graph_only().groups[0], _scope_exchange_only().groups[0]),
+    )
+    caps = capabilities_for_copy_scope(mixed)
+    assert GraphCapability.GROUP_MEMBERS_READWRITE in caps
+    assert GraphCapability.GROUP_MEMBERS_READ in caps
+
+
 def test_build_exchange_scope_from_comparison() -> None:
     dg = _distribution_group(GROUP_DG, "Northwind", "northwind@contoso.com")
     u1 = membership_set_from_live(
