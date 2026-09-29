@@ -66,6 +66,7 @@ from mono365.ui.views.access import AccessView
 from mono365.ui.views.action_center import ActionCenterView
 from mono365.ui.views.activity import ActivityView
 from mono365.ui.group_compare_state import GroupCompareController
+from mono365.ui.upn_resolver_state import UpnResolverController
 from mono365.ui.views.tools import ToolsView
 from mono365.ui.views.devices import DevicesView
 from mono365.ui.views.exchange import ExchangeView
@@ -122,7 +123,10 @@ class MainWindow(QMainWindow):
             graph=self._graph_controller,
         )
         self._group_compare = GroupCompareController(graph_service)
+        self._upn_resolver = UpnResolverController(graph_service)
         self._tools_view = ToolsView()
+        self._tools_view.resolve_upns_view.bind_services(self._upn_resolver)
+        self._tools_view.set_leave_resolve_upns_hook(self._leave_resolve_upns_tool)
         self._tools_view.compare_groups_view.bind_services(
             graph_service,
             self._group_compare,
@@ -201,6 +205,14 @@ class MainWindow(QMainWindow):
         )
         self._home_view.open_tools_requested.connect(
             lambda: self.navigate_to("tools")
+        )
+        self._commands.register(
+            Command(
+                command_id="tools.resolve_upns",
+                label="Resolve UPNs",
+                handler=self._open_resolve_upns_tool,
+                keywords=("tools", "upn", "jira", "names", "users", "clipboard", "resolve"),
+            )
         )
         self._identities_view.action_requested.connect(self._start_action)
         self._action_center_view.set_execute_handler(self._confirm_and_execute)
@@ -483,6 +495,10 @@ class MainWindow(QMainWindow):
     def _open_palette(self, _checked: bool = False) -> None:
         self._palette.open()
 
+    def _open_resolve_upns_tool(self) -> None:
+        self.navigate_to("tools")
+        self._tools_view.open_resolve_upns()
+
     def navigate_to(self, section: str) -> None:
         if section not in self._view_indexes:
             raise KeyError(f"Unknown section: {section}")
@@ -643,6 +659,26 @@ class MainWindow(QMainWindow):
             lines.append(state.last_error)
         return tuple(lines)
 
+    def _refresh_upn_resolver_policy(self, session=None) -> None:
+        if session is None:
+            session = self._graph_controller.service.session
+        connected = session is not None and (
+            self._graph_controller.service.connection.state
+            in {
+                GraphConnectionState.CONNECTED,
+                GraphConnectionState.PERMISSION_LIMITED,
+            }
+        )
+        users_read = False
+        if session is not None:
+            users_read = GraphCapability.USERS_READ in session.granted_capabilities
+        self._tools_view.resolve_upns_view.set_graph_policy(
+            connected=connected,
+            users_read=users_read,
+            graph_generation=self._graph_controller.service.generation,
+            tenant_id=session.tenant_id if session else None,
+        )
+
     def _refresh_compare_copy_policy(self, session=None) -> None:
         if session is None:
             session = self._graph_controller.service.session
@@ -716,6 +752,7 @@ class MainWindow(QMainWindow):
         }
         self._tools_view.compare_groups_view.set_graph_connected(connected)
         self._refresh_compare_copy_policy(session)
+        self._refresh_upn_resolver_policy(session)
 
     def _handle_compare_copy_prepare(self, direction, selected_group_ids) -> None:
         result = self._tools_view.compare_groups_view.comparison_result()
@@ -834,6 +871,10 @@ class MainWindow(QMainWindow):
 
     def _assisted_resolution_available(self) -> bool:
         return bool(self._action_flow.manual_unresolved_targets())
+
+    def _leave_resolve_upns_tool(self) -> None:
+        self._upn_resolver.invalidate_pending()
+        self._tools_view.resolve_upns_view.invalidate_bulk_state()
 
     def _compare_assisted_user(self, slot: int, token: str) -> None:
         from mono365.ui.assisted_user_resolution import AssistedUserResolutionDialog
