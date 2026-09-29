@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import (
     QFrame,
@@ -74,6 +76,7 @@ class ToolsView(QWidget):
 
     def __init__(self) -> None:
         super().__init__()
+        self._leave_resolve_upns_hook: Callable[[], None] | None = None
         self._stack = QStackedWidget()
         self._hub = ToolsHubPage()
         self.resolve_upns_view = ResolveUpnsView()
@@ -87,15 +90,21 @@ class ToolsView(QWidget):
         self._hub.compare_groups_requested.connect(
             lambda: self._stack.setCurrentWidget(self.compare_groups_view)
         )
-        self.resolve_upns_view.back_requested.connect(
-            lambda: self._stack.setCurrentWidget(self._hub)
-        )
+        self.resolve_upns_view.back_requested.connect(self._leave_resolve_upns)
         self.compare_groups_view.back_requested.connect(
             lambda: self._stack.setCurrentWidget(self._hub)
         )
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self._stack)
+
+    def set_leave_resolve_upns_hook(self, hook: Callable[[], None] | None) -> None:
+        self._leave_resolve_upns_hook = hook
+
+    def _leave_resolve_upns(self) -> None:
+        if self._leave_resolve_upns_hook is not None:
+            self._leave_resolve_upns_hook()
+        self._stack.setCurrentWidget(self._hub)
 
     def open_resolve_upns(self) -> None:
         self._stack.setCurrentWidget(self.resolve_upns_view)

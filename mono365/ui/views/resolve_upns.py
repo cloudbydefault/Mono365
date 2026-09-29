@@ -305,6 +305,8 @@ class ResolveUpnsView(QWidget):
             self._input.setPlainText(text)
 
     def _clear_all(self) -> None:
+        if self._controller is not None:
+            self._controller.invalidate_pending()
         self._input.clear()
         self._batch = None
         self._batch_stale = False

@@ -126,6 +126,7 @@ class MainWindow(QMainWindow):
         self._upn_resolver = UpnResolverController(graph_service)
         self._tools_view = ToolsView()
         self._tools_view.resolve_upns_view.bind_services(self._upn_resolver)
+        self._tools_view.set_leave_resolve_upns_hook(self._upn_resolver.invalidate_pending)
         self._tools_view.compare_groups_view.bind_services(
             graph_service,
             self._group_compare,

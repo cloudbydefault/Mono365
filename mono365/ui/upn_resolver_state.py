@@ -116,10 +116,23 @@ class UpnResolverController(QObject):
         self._assisted_apply_tenant: dict[int, str] = {}
         self._workers: set[_UpnWorker] = set()
 
+    def invalidate_pending(self) -> None:
+        """Logically cancel in-flight resolve/assisted work (workers are not stopped)."""
+        self._resolve_token += 1
+        self._invalidate_assisted_operations()
+
+    def _invalidate_assisted_operations(self) -> None:
+        self._assisted_search_token += 1
+        self._assisted_apply_token += 1
+        self._assisted_search_row.clear()
+        self._assisted_search_tenant.clear()
+        self._assisted_apply_row.clear()
+        self._assisted_apply_tenant.clear()
+
     def start_resolve(self, pasted_text: str) -> None:
         session = self._require_session()
         inputs = parse_upn_resolver_input(pasted_text)
-        self._resolve_token += 1
+        self.invalidate_pending()
         token = self._resolve_token
         generation = self._graph.generation
         tenant_id = session.tenant_id
@@ -139,6 +152,7 @@ class UpnResolverController(QObject):
             kind="resolve",
             token=token,
             generation=generation,
+            row_id=None,
             done=self._resolve_done,
             error=self._resolve_error,
         )
