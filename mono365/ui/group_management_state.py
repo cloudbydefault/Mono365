@@ -278,6 +278,10 @@ class GroupSearchController(QObject):
             return
         self.search_failed.emit(worker.panel, message)
 
+    def invalidate_pending(self) -> None:
+        for panel in GroupSearchPanel:
+            self._tokens[panel] += 1
+
     def _require_session(self):
         session = self._graph.session
         if session is None:

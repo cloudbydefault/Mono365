@@ -1,4 +1,4 @@
-"""Manage direct group memberships for selected user targets."""
+"""Manage direct group memberships — resolve users first, then group changes."""
 
 from __future__ import annotations
 
@@ -17,14 +17,15 @@ from PyQt6.QtWidgets import (
 )
 
 from mono365.graph.session import GraphSessionService
-from mono365.targets.models import TargetIdentity, TargetType
 from mono365.tools.group_compare import GroupCopyEligibility
+from mono365.ui.bulk_user_selector import BulkUserSelectorWidget
 from mono365.ui.group_management_state import (
     GroupSearchCompletedPayload,
     GroupSearchController,
     GroupSearchPanel,
     GroupSearchRow,
 )
+from mono365.ui.upn_resolver_state import UpnResolverController
 
 _GROUP_ID_ROLE = Qt.ItemDataRole.UserRole + 1
 _ELIGIBILITY_ROLE = Qt.ItemDataRole.UserRole + 2
@@ -86,6 +87,12 @@ class _GroupSelectionPanel(QGroupBox):
     @property
     def selected_group_ids(self) -> tuple[str, ...]:
         return tuple(self._selected_order)
+
+    def clear_selections(self) -> None:
+        self._selected.clear()
+        self._selected_order.clear()
+        self._exchange_group_ids.clear()
+        self._refresh_checks()
 
     def set_search_enabled(self, enabled: bool) -> None:
         self._search.setEnabled(enabled)
@@ -201,45 +208,72 @@ class _GroupSelectionPanel(QGroupBox):
                     check.setFlags(Qt.ItemFlag.ItemIsEnabled)
                     check.setCheckState(Qt.CheckState.Unchecked)
                 self._remove_selection(group_id)
-            elif check.flags() & Qt.ItemFlag.ItemIsUserCheckable:
-                pass
         self._populating = False
 
 
 class ManageGroupMembershipsView(QWidget):
     back_requested = pyqtSignal()
     review_prepare_requested = pyqtSignal(object, object, object)
+    user_selection_changed = pyqtSignal()
 
     def __init__(self, *, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._controller: GroupSearchController | None = None
-        self._targets: tuple[TargetIdentity, ...] = ()
         self._graph_connected = False
+        self._users_read = False
         self._exchange_executable = False
-        self._scope_status = QLabel("")
-        self._scope_status.setWordWrap(True)
-        self._scope_status.setObjectName("Muted")
 
         back = QPushButton("← Access")
         back.clicked.connect(self.back_requested.emit)
         title = QLabel("Manage Group Memberships")
         title.setObjectName("PageTitle")
         subtitle = QLabel(
-            "Add or remove direct group memberships for users in the target basket. "
+            "Resolve users, then add or remove direct group memberships. "
             "The same group cannot appear in both lists. Additions run before removals."
         )
         subtitle.setObjectName("Muted")
         subtitle.setWordWrap(True)
 
-        self._target_summary = QLabel("Targets: no users selected.")
-        self._target_summary.setObjectName("Muted")
-        self._target_summary.setWordWrap(True)
+        step1 = QLabel("1 · Users")
+        step1.setObjectName("Muted")
+        users_subtitle = QLabel(
+            "Paste display names, UPNs, emails or object IDs. "
+            "Mono365 resolves them against current Microsoft Graph data."
+        )
+        users_subtitle.setObjectName("Muted")
+        users_subtitle.setWordWrap(True)
+        self._user_selector = BulkUserSelectorWidget()
+        self._user_selector.selection_changed.connect(self._on_user_selection_changed)
+        self._user_selector.cleared.connect(self._on_users_cleared)
 
+        step2 = QLabel("2 · Membership changes")
+        step2.setObjectName("Muted")
+        self._groups_hint = QLabel(
+            "Resolve and select at least one user to choose membership changes."
+        )
+        self._groups_hint.setObjectName("Muted")
+        self._groups_hint.setWordWrap(True)
+
+        self._groups_step = QWidget()
+        groups_layout = QVBoxLayout(self._groups_step)
+        groups_layout.setContentsMargins(0, 0, 0, 0)
         self._add_panel = _GroupSelectionPanel("Add groups")
         self._remove_panel = _GroupSelectionPanel("Remove groups")
         self._add_panel.selection_changed.connect(self._sync_mutual_exclusion)
         self._remove_panel.selection_changed.connect(self._sync_mutual_exclusion)
+        panels = QHBoxLayout()
+        panels.addWidget(self._add_panel, 1)
+        panels.addWidget(self._remove_panel, 1)
+        groups_layout.addWidget(self._groups_hint)
+        groups_layout.addLayout(panels, 1)
 
+        step3 = QLabel("3 · Review")
+        step3.setObjectName("Muted")
+        self._review_summary = QLabel("")
+        self._review_summary.setObjectName("Muted")
+        self._scope_status = QLabel("")
+        self._scope_status.setWordWrap(True)
+        self._scope_status.setObjectName("Muted")
         self._review = QPushButton("Review in Action Center")
         self._review.setEnabled(False)
         self._review.clicked.connect(self._request_review)
@@ -248,20 +282,26 @@ class ManageGroupMembershipsView(QWidget):
         layout.addWidget(back, alignment=Qt.AlignmentFlag.AlignLeft)
         layout.addWidget(title)
         layout.addWidget(subtitle)
-        layout.addWidget(self._target_summary)
+        layout.addWidget(step1)
+        layout.addWidget(users_subtitle)
+        layout.addWidget(self._user_selector)
+        layout.addWidget(step2)
+        layout.addWidget(self._groups_step, 1)
+        layout.addWidget(step3)
+        layout.addWidget(self._review_summary)
         layout.addWidget(self._scope_status)
-        panels = QHBoxLayout()
-        panels.addWidget(self._add_panel, 1)
-        panels.addWidget(self._remove_panel, 1)
-        layout.addLayout(panels, 1)
         layout.addWidget(self._review, alignment=Qt.AlignmentFlag.AlignRight)
+        self._set_groups_step_enabled(False)
 
     def bind_services(
         self,
         graph: GraphSessionService,
-        controller: GroupSearchController,
+        group_search: GroupSearchController,
+        *,
+        user_resolver: UpnResolverController,
     ) -> None:
-        self._controller = controller
+        self._controller = group_search
+        self._user_selector.bind_controller(user_resolver)
         self._add_panel.search_button.clicked.connect(
             lambda: self._start_search(GroupSearchPanel.ADD)
         )
@@ -274,31 +314,37 @@ class ManageGroupMembershipsView(QWidget):
         self._remove_panel.show_all_button.clicked.connect(
             lambda: self._start_show_all(GroupSearchPanel.REMOVE)
         )
-        controller.search_completed.connect(self._search_completed)
-        controller.search_failed.connect(self._search_failed)
-        self._update_search_enabled()
+        group_search.search_completed.connect(self._search_completed)
+        group_search.search_failed.connect(self._search_failed)
+        self._update_groups_policy()
 
-    def set_targets(self, targets: tuple[TargetIdentity, ...]) -> None:
-        self._targets = targets
-        users = [item for item in targets if item.target_type is TargetType.USER]
-        non_users = len(targets) - len(users)
-        if not targets:
-            self._target_summary.setText(
-                "Targets: add user targets to the basket before reviewing."
-            )
-        elif non_users:
-            self._target_summary.setText(
-                f"Users: {len(users)} · Unsupported targets: {non_users}"
-            )
-        else:
-            self._target_summary.setText(
-                f"Targets: {len(users)} user(s) selected for membership changes."
-            )
-        self._update_review_enabled()
+    def focus_users_input(self) -> None:
+        self._user_selector.focus_input()
 
-    def set_graph_connected(self, connected: bool) -> None:
+    def on_page_hidden(self) -> None:
+        self._user_selector.invalidate_pending()
+        if self._controller is not None:
+            self._controller.invalidate_pending()
+
+    def set_graph_policy(
+        self,
+        *,
+        connected: bool,
+        users_read: bool,
+        graph_generation: int,
+        tenant_id: str | None,
+    ) -> None:
         self._graph_connected = connected
-        self._update_search_enabled()
+        self._users_read = users_read
+        self._user_selector.set_graph_policy(
+            connected=connected,
+            users_read=users_read,
+            graph_generation=graph_generation,
+            tenant_id=tenant_id,
+        )
+        if not connected or not users_read:
+            self._clear_group_selections()
+        self._update_groups_policy()
 
     def set_exchange_executable(self, executable: bool) -> None:
         if self._exchange_executable and not executable:
@@ -313,10 +359,43 @@ class ManageGroupMembershipsView(QWidget):
                 )
                 self._sync_mutual_exclusion()
         self._exchange_executable = executable
-        self._update_review_enabled()
+        self._update_review_state()
 
-    def _update_search_enabled(self) -> None:
-        enabled = self._graph_connected and self._controller is not None
+    def _set_groups_step_enabled(self, enabled: bool) -> None:
+        self._groups_step.setEnabled(enabled)
+        if not enabled:
+            self._groups_hint.setText(
+                "Resolve and select at least one user to choose membership changes."
+            )
+        else:
+            self._groups_hint.setText("")
+
+    def _clear_group_selections(self) -> None:
+        self._add_panel.clear_selections()
+        self._remove_panel.clear_selections()
+        self._add_panel.clear_results()
+        self._remove_panel.clear_results()
+
+    def _on_user_selection_changed(self) -> None:
+        has_users = self._user_selector.has_confirmed_selected_users()
+        self._set_groups_step_enabled(has_users)
+        self._update_groups_policy()
+        self._update_review_state()
+        self.user_selection_changed.emit()
+
+    def _on_users_cleared(self) -> None:
+        self._clear_group_selections()
+        self._scope_status.clear()
+        self._set_groups_step_enabled(False)
+        self._update_review_state()
+
+    def _update_groups_policy(self) -> None:
+        enabled = (
+            self._graph_connected
+            and self._users_read
+            and self._controller is not None
+            and self._user_selector.has_confirmed_selected_users()
+        )
         self._add_panel.set_search_enabled(enabled)
         self._remove_panel.set_search_enabled(enabled)
 
@@ -361,34 +440,34 @@ class ManageGroupMembershipsView(QWidget):
     def _sync_mutual_exclusion(self) -> None:
         self._add_panel.set_blocked_ids(frozenset(self._remove_panel.selected_group_ids))
         self._remove_panel.set_blocked_ids(frozenset(self._add_panel.selected_group_ids))
-        self._update_review_enabled()
+        self._update_review_state()
 
-    def _unsupported_target_count(self) -> int:
-        return sum(
-            1 for item in self._targets if item.target_type is not TargetType.USER
-        )
-
-    def _update_review_enabled(self) -> None:
-        users = [item for item in self._targets if item.target_type is TargetType.USER]
-        has_groups = bool(
-            self._add_panel.selected_group_ids or self._remove_panel.selected_group_ids
-        )
-        unsupported = self._unsupported_target_count() > 0
+    def _update_review_state(self) -> None:
+        user_count = self._user_selector.selected_action_user_count()
+        add_count = len(self._add_panel.selected_group_ids)
+        remove_count = len(self._remove_panel.selected_group_ids)
+        unresolved = self._user_selector.unresolved_input_count()
+        parts = [f"{user_count} users", f"Add {add_count} groups", f"Remove {remove_count} groups"]
+        self._review_summary.setText(" · ".join(parts))
+        if unresolved:
+            self._scope_status.setText(
+                f"Selected users: {user_count} · Unresolved inputs excluded: {unresolved}"
+            )
+        has_groups = bool(add_count or remove_count)
         self._review.setEnabled(
-            bool(users) and has_groups and self._graph_connected and not unsupported
+            user_count > 0
+            and has_groups
+            and self._graph_connected
+            and self._users_read
         )
 
     def _request_review(self) -> None:
-        if self._unsupported_target_count() > 0:
-            count = self._unsupported_target_count()
-            self._scope_status.setText(
-                "Manage group memberships supports user targets only. "
-                f"Remove {count} non-user target(s) from the Targets basket."
-            )
+        targets = self._user_selector.build_target_identities()
+        if not targets:
+            self._scope_status.setText("Select at least one confirmed user.")
             return
-        users = tuple(item for item in self._targets if item.target_type is TargetType.USER)
         self.review_prepare_requested.emit(
-            users,
+            targets,
             self._add_panel.selected_group_ids,
             self._remove_panel.selected_group_ids,
         )

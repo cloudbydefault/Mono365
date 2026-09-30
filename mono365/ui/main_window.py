@@ -132,12 +132,17 @@ class MainWindow(QMainWindow):
             exchange_executable=self._exchange_executable_for_graph_tenant,
         )
         self._access_view = AccessView()
+        self._access_upn_resolver = UpnResolverController(graph_service)
         self._access_view.manage_group_memberships_view.bind_services(
             graph_service,
             self._group_search,
+            user_resolver=self._access_upn_resolver,
         )
         self._access_view.manage_group_memberships_view.review_prepare_requested.connect(
             self._handle_manage_group_memberships_prepare,
+        )
+        self._access_view.manage_group_memberships_view.user_selection_changed.connect(
+            self._on_manage_membership_users_changed,
         )
         self._role_compare = EntraRoleCompareController(graph_service)
         self._upn_resolver = UpnResolverController(graph_service)
@@ -741,6 +746,26 @@ class MainWindow(QMainWindow):
             lines.append(state.last_error)
         return tuple(lines)
 
+    def _refresh_manage_memberships_policy(self, session=None) -> None:
+        if session is None:
+            session = self._graph_controller.service.session
+        connected = session is not None and (
+            self._graph_controller.service.connection.state
+            in {
+                GraphConnectionState.CONNECTED,
+                GraphConnectionState.PERMISSION_LIMITED,
+            }
+        )
+        users_read = False
+        if session is not None:
+            users_read = GraphCapability.USERS_READ in session.granted_capabilities
+        self._access_view.manage_group_memberships_view.set_graph_policy(
+            connected=connected,
+            users_read=users_read,
+            graph_generation=self._graph_controller.service.generation,
+            tenant_id=session.tenant_id if session else None,
+        )
+
     def _refresh_upn_resolver_policy(self, session=None) -> None:
         if session is None:
             session = self._graph_controller.service.session
@@ -886,7 +911,7 @@ class MainWindow(QMainWindow):
         }
         self._tools_view.compare_groups_view.set_graph_connected(connected)
         self._tools_view.compare_entra_roles_view.set_graph_connected(connected)
-        self._access_view.manage_group_memberships_view.set_graph_connected(connected)
+        self._refresh_manage_memberships_policy(session)
         self._sync_manage_group_exchange_binding()
         self._refresh_compare_copy_policy(session)
         self._refresh_upn_resolver_policy(session)
@@ -909,12 +934,14 @@ class MainWindow(QMainWindow):
     def _open_manage_group_memberships(self) -> None:
         self.navigate_to("access")
         self._access_view.open_manage_group_memberships()
-        self._sync_manage_group_memberships_targets()
+        self._access_view.manage_group_memberships_view.focus_users_input()
 
-    def _sync_manage_group_memberships_targets(self) -> None:
-        self._access_view.manage_group_memberships_view.set_targets(
-            self._targets.snapshot()
-        )
+    def _on_manage_membership_users_changed(self) -> None:
+        plan = self._action_flow.plan
+        if plan is None or plan.action_id != ACTION_MANAGE_GROUP_MEMBERSHIPS:
+            return
+        self._action_flow.clear_plan()
+        self._action_center_view.show_plan(None, None)
 
     def _handle_manage_group_memberships_prepare(
         self,
@@ -1020,8 +1047,6 @@ class MainWindow(QMainWindow):
     def _targets_changed(self, targets: tuple[TargetIdentity, ...]) -> None:
         if hasattr(self, "_targets_button"):
             self._targets_button.setText(f"Targets: {len(targets)}")
-        if hasattr(self, "_access_view"):
-            self._access_view.manage_group_memberships_view.set_targets(targets)
 
     def _start_action(self, action_id: str) -> None:
         session = self._graph_controller.service.session

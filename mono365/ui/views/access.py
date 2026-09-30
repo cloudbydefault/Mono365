@@ -30,7 +30,7 @@ class AccessHubPage(QWidget):
         description.setWordWrap(True)
         manage_card = self._utility_card(
             "Manage Group Memberships",
-            "Add or remove direct group memberships for users in the target basket.",
+            "Resolve users in the action, then add or remove direct group memberships.",
             self.manage_group_memberships_requested.emit,
         )
         layout = QVBoxLayout(self)
@@ -74,7 +74,7 @@ class AccessView(QWidget):
             lambda: self._stack.setCurrentWidget(self.manage_group_memberships_view)
         )
         self.manage_group_memberships_view.back_requested.connect(
-            lambda: self._stack.setCurrentWidget(self._hub)
+            self._leave_manage_group_memberships
         )
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -82,3 +82,7 @@ class AccessView(QWidget):
 
     def open_manage_group_memberships(self) -> None:
         self._stack.setCurrentWidget(self.manage_group_memberships_view)
+
+    def _leave_manage_group_memberships(self) -> None:
+        self.manage_group_memberships_view.on_page_hidden()
+        self._stack.setCurrentWidget(self._hub)
