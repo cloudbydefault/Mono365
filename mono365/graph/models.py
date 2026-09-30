@@ -104,6 +104,10 @@ class LiveManagedDevice:
     compliance_state: str | None
     owner_type: str | None
     last_sync: str | None
+    managed_device_name: str | None = None
+    model: str | None = None
+    manufacturer: str | None = None
+    os_version: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -112,6 +116,12 @@ class LiveAutopilotDevice:
     serial_number: str | None
     group_tag: str | None
     azure_ad_device_id: str | None
+    managed_device_id: str | None = None
+    display_name: str | None = None
+    user_principal_name: str | None = None
+    manufacturer: str | None = None
+    model: str | None = None
+    enrollment_state: str | None = None
 
 
 class ResolutionStatus(str, Enum):
