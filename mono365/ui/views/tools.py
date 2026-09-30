@@ -14,12 +14,14 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from mono365.ui.views.compare_entra_roles import CompareEntraRolesView
 from mono365.ui.views.compare_user_groups import CompareUserGroupsView
 from mono365.ui.views.resolve_upns import ResolveUpnsView
 
 
 class ToolsHubPage(QWidget):
     compare_groups_requested = pyqtSignal()
+    compare_entra_roles_requested = pyqtSignal()
     resolve_upns_requested = pyqtSignal()
 
     def __init__(self) -> None:
@@ -43,6 +45,11 @@ class ToolsHubPage(QWidget):
             "Compare direct group memberships between two live users.",
             self.compare_groups_requested.emit,
         )
+        roles_card = self._utility_card(
+            "Compare Entra Roles",
+            "Compare active and PIM-eligible Entra directory roles between two live users.",
+            self.compare_entra_roles_requested.emit,
+        )
         layout = QVBoxLayout(self)
         layout.setContentsMargins(32, 30, 32, 30)
         layout.setSpacing(12)
@@ -50,6 +57,7 @@ class ToolsHubPage(QWidget):
         layout.addWidget(description)
         layout.addWidget(resolve_card)
         layout.addWidget(compare_card)
+        layout.addWidget(roles_card)
         layout.addStretch()
 
     def _utility_card(self, title: str, detail: str, handler) -> QFrame:
@@ -81,9 +89,11 @@ class ToolsView(QWidget):
         self._hub = ToolsHubPage()
         self.resolve_upns_view = ResolveUpnsView()
         self.compare_groups_view = CompareUserGroupsView()
+        self.compare_entra_roles_view = CompareEntraRolesView()
         self._stack.addWidget(self._hub)
         self._stack.addWidget(self.resolve_upns_view)
         self._stack.addWidget(self.compare_groups_view)
+        self._stack.addWidget(self.compare_entra_roles_view)
         self._hub.resolve_upns_requested.connect(
             lambda: self._stack.setCurrentWidget(self.resolve_upns_view)
         )
@@ -92,6 +102,12 @@ class ToolsView(QWidget):
         )
         self.resolve_upns_view.back_requested.connect(self._leave_resolve_upns)
         self.compare_groups_view.back_requested.connect(
+            lambda: self._stack.setCurrentWidget(self._hub)
+        )
+        self._hub.compare_entra_roles_requested.connect(
+            lambda: self._stack.setCurrentWidget(self.compare_entra_roles_view)
+        )
+        self.compare_entra_roles_view.back_requested.connect(
             lambda: self._stack.setCurrentWidget(self._hub)
         )
         layout = QVBoxLayout(self)
@@ -111,3 +127,6 @@ class ToolsView(QWidget):
 
     def open_compare_groups(self) -> None:
         self._stack.setCurrentWidget(self.compare_groups_view)
+
+    def open_compare_entra_roles(self) -> None:
+        self._stack.setCurrentWidget(self.compare_entra_roles_view)
