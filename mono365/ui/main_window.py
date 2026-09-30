@@ -67,6 +67,7 @@ from mono365.ui.views.action_center import ActionCenterView
 from mono365.ui.views.activity import ActivityView
 from mono365.ui.group_compare_state import GroupCompareController
 from mono365.ui.role_compare_state import EntraRoleCompareController
+from mono365.ui.device_resolver_state import DeviceResolverController
 from mono365.ui.upn_resolver_state import UpnResolverController
 from mono365.ui.views.tools import ToolsView
 from mono365.ui.views.devices import DevicesView
@@ -126,9 +127,14 @@ class MainWindow(QMainWindow):
         self._group_compare = GroupCompareController(graph_service)
         self._role_compare = EntraRoleCompareController(graph_service)
         self._upn_resolver = UpnResolverController(graph_service)
+        self._device_resolver = DeviceResolverController(graph_service)
         self._tools_view = ToolsView()
         self._tools_view.resolve_upns_view.bind_services(self._upn_resolver)
+        self._tools_view.resolve_devices_view.bind_services(self._device_resolver)
         self._tools_view.set_leave_resolve_upns_hook(self._leave_resolve_upns_tool)
+        self._tools_view.set_leave_resolve_devices_hook(
+            self._leave_resolve_devices_tool
+        )
         self._tools_view.compare_groups_view.bind_services(
             graph_service,
             self._group_compare,
@@ -221,6 +227,24 @@ class MainWindow(QMainWindow):
                 label="Resolve UPNs",
                 handler=self._open_resolve_upns_tool,
                 keywords=("tools", "upn", "jira", "names", "users", "clipboard", "resolve"),
+            )
+        )
+        self._commands.register(
+            Command(
+                command_id="tools.resolve_devices",
+                label="Resolve Devices / Serials",
+                handler=self._open_resolve_devices_tool,
+                keywords=(
+                    "tools",
+                    "serial",
+                    "device",
+                    "intune",
+                    "autopilot",
+                    "managed",
+                    "upn",
+                    "jira",
+                    "resolve",
+                ),
             )
         )
         self._commands.register(
@@ -524,6 +548,10 @@ class MainWindow(QMainWindow):
         self.navigate_to("tools")
         self._tools_view.open_resolve_upns()
 
+    def _open_resolve_devices_tool(self) -> None:
+        self.navigate_to("tools")
+        self._tools_view.open_resolve_devices()
+
     def _open_compare_entra_roles_tool(self) -> None:
         self.navigate_to("tools")
         self._tools_view.open_compare_entra_roles()
@@ -708,6 +736,29 @@ class MainWindow(QMainWindow):
             tenant_id=session.tenant_id if session else None,
         )
 
+    def _refresh_device_resolver_policy(self, session=None) -> None:
+        if session is None:
+            session = self._graph_controller.service.session
+        connected = session is not None and (
+            self._graph_controller.service.connection.state
+            in {
+                GraphConnectionState.CONNECTED,
+                GraphConnectionState.PERMISSION_LIMITED,
+            }
+        )
+        intune_read = False
+        if session is not None:
+            intune_read = (
+                GraphCapability.INTUNE_MANAGED_DEVICES_READ
+                in session.granted_capabilities
+            )
+        self._tools_view.resolve_devices_view.set_graph_policy(
+            connected=connected,
+            intune_read=intune_read,
+            graph_generation=self._graph_controller.service.generation,
+            tenant_id=session.tenant_id if session else None,
+        )
+
     def _refresh_entra_role_compare_policy(self, session=None) -> None:
         if session is None:
             session = self._graph_controller.service.session
@@ -812,6 +863,7 @@ class MainWindow(QMainWindow):
         self._tools_view.compare_entra_roles_view.set_graph_connected(connected)
         self._refresh_compare_copy_policy(session)
         self._refresh_upn_resolver_policy(session)
+        self._refresh_device_resolver_policy(session)
         self._refresh_entra_role_compare_policy(session)
 
     def _handle_compare_copy_prepare(self, direction, selected_group_ids) -> None:
@@ -935,6 +987,10 @@ class MainWindow(QMainWindow):
     def _leave_resolve_upns_tool(self) -> None:
         self._upn_resolver.invalidate_pending()
         self._tools_view.resolve_upns_view.invalidate_bulk_state()
+
+    def _leave_resolve_devices_tool(self) -> None:
+        self._device_resolver.invalidate_pending()
+        self._tools_view.resolve_devices_view.invalidate_state()
 
     def _open_compare_assisted(self, slot: int, token: str, controller) -> None:
         self._compare_assisted_fetch_controller = controller

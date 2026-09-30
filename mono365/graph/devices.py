@@ -6,10 +6,22 @@ from urllib.parse import quote
 
 from mono365.graph.capabilities import GraphCapability
 from mono365.graph.client import GraphClient
+from mono365.graph.collection_pages import fetch_collection_pages
 from mono365.graph.models import (
     LiveAutopilotDevice,
     LiveDirectoryDevice,
     LiveManagedDevice,
+)
+
+_MANAGED_SELECT = (
+    "id,deviceName,managedDeviceName,azureADDeviceId,serialNumber,"
+    "userPrincipalName,operatingSystem,osVersion,complianceState,"
+    "managedDeviceOwnerType,lastSyncDateTime,model,manufacturer"
+)
+
+_AUTOPILOT_SELECT = (
+    "id,serialNumber,groupTag,azureActiveDirectoryDeviceId,managedDeviceId,"
+    "displayName,userPrincipalName,manufacturer,model,enrollmentState"
 )
 
 
@@ -21,7 +33,7 @@ class GraphDevices:
         self,
         device_id: str,
     ) -> tuple[LiveDirectoryDevice, ...]:
-        escaped = device_id.replace("'", "''")
+        escaped = _escape_odata_literal(device_id)
         payload = self._client.get(
             "/devices",
             capability=GraphCapability.ENTRA_DEVICES_READ,
@@ -38,17 +50,78 @@ class GraphDevices:
             _directory(item) for item in values if isinstance(item, dict)
         )
 
+    def find_managed_by_serial(self, serial: str) -> tuple[LiveManagedDevice, ...]:
+        needle = serial.strip()
+        rows, complete = self._fetch_managed_filtered(
+            f"serialNumber eq '{_escape_odata_literal(needle)}'"
+        )
+        if not complete:
+            raise _IncompleteManagedQuery()
+        return _exact_managed_matches(rows, "serial_number", needle)
+
+    def find_managed_by_device_name(
+        self,
+        device_name: str,
+    ) -> tuple[LiveManagedDevice, ...]:
+        needle = device_name.strip()
+        rows, complete = self._fetch_managed_filtered(
+            f"deviceName eq '{_escape_odata_literal(needle)}'"
+        )
+        if not complete:
+            raise _IncompleteManagedQuery()
+        return _exact_managed_matches(rows, "device_name", needle)
+
+    def find_managed_by_managed_name(
+        self,
+        managed_name: str,
+    ) -> tuple[LiveManagedDevice, ...]:
+        needle = managed_name.strip()
+        rows, complete = self._fetch_managed_filtered(
+            f"managedDeviceName eq '{_escape_odata_literal(needle)}'"
+        )
+        if not complete:
+            raise _IncompleteManagedQuery()
+        return _exact_managed_matches(rows, "managed_device_name", needle)
+
+    def find_managed_by_upn(self, upn: str) -> tuple[LiveManagedDevice, ...]:
+        needle = upn.strip()
+        rows, complete = self._fetch_managed_filtered(
+            f"userPrincipalName eq '{_escape_odata_literal(needle)}'"
+        )
+        if not complete:
+            raise _IncompleteManagedQuery()
+        return _exact_managed_matches(rows, "user_principal_name", needle)
+
+    def find_autopilot_by_serial(
+        self,
+        serial: str,
+    ) -> tuple[LiveAutopilotDevice, ...]:
+        needle = serial.strip()
+        escaped = _escape_odata_literal(needle)
+        path = (
+            "/deviceManagement/windowsAutopilotDeviceIdentities"
+            f"?$filter=serialNumber eq '{escaped}'"
+            f"&$select={_AUTOPILOT_SELECT}"
+        )
+        rows, complete = fetch_collection_pages(
+            self._client,
+            path,
+            capability=GraphCapability.AUTOPILOT_DEVICES_READ,
+        )
+        if not complete:
+            raise _IncompleteAutopilotQuery()
+        matches: list[LiveAutopilotDevice] = []
+        for row in rows:
+            device = _autopilot(row)
+            if _equal_text(device.serial_number, needle):
+                matches.append(device)
+        return tuple(matches)
+
     def get_managed(self, managed_device_id: str) -> LiveManagedDevice:
         payload = self._client.get(
             f"/deviceManagement/managedDevices/{quote(managed_device_id, safe='')}",
             capability=GraphCapability.INTUNE_MANAGED_DEVICES_READ,
-            params={
-                "$select": (
-                    "id,deviceName,azureADDeviceId,serialNumber,userPrincipalName,"
-                    "operatingSystem,complianceState,managedDeviceOwnerType,"
-                    "lastSyncDateTime"
-                )
-            },
+            params={"$select": _MANAGED_SELECT},
         )
         return _managed(payload)
 
@@ -57,13 +130,57 @@ class GraphDevices:
             "/deviceManagement/windowsAutopilotDeviceIdentities/"
             f"{quote(autopilot_id, safe='')}",
             capability=GraphCapability.AUTOPILOT_DEVICES_READ,
-            params={
-                "$select": (
-                    "id,serialNumber,groupTag,azureActiveDirectoryDeviceId"
-                )
-            },
+            params={"$select": _AUTOPILOT_SELECT},
         )
         return _autopilot(payload)
+
+    def _fetch_managed_filtered(
+        self,
+        filter_expr: str,
+    ) -> tuple[tuple[LiveManagedDevice, ...], bool]:
+        path = (
+            "/deviceManagement/managedDevices"
+            f"?$filter={quote(filter_expr, safe='')}"
+            f"&$select={_MANAGED_SELECT}"
+        )
+        rows, complete = fetch_collection_pages(
+            self._client,
+            path,
+            capability=GraphCapability.INTUNE_MANAGED_DEVICES_READ,
+        )
+        devices = tuple(_managed(row) for row in rows)
+        return devices, complete
+
+
+class _IncompleteManagedQuery(Exception):
+    """Managed device collection pagination did not complete."""
+
+
+class _IncompleteAutopilotQuery(Exception):
+    """Autopilot collection pagination did not complete."""
+
+
+def _escape_odata_literal(value: str) -> str:
+    return value.replace("'", "''")
+
+
+def _exact_managed_matches(
+    devices: tuple[LiveManagedDevice, ...],
+    field: str,
+    needle: str,
+) -> tuple[LiveManagedDevice, ...]:
+    matches: list[LiveManagedDevice] = []
+    for device in devices:
+        current = getattr(device, field)
+        if _equal_text(current, needle):
+            matches.append(device)
+    return tuple(matches)
+
+
+def _equal_text(left: str | None, right: str) -> bool:
+    if not left:
+        return False
+    return left.strip().casefold() == right.strip().casefold()
 
 
 def _directory(payload: dict[str, object]) -> LiveDirectoryDevice:
@@ -86,6 +203,10 @@ def _managed(payload: dict[str, object]) -> LiveManagedDevice:
         compliance_state=_text(payload.get("complianceState")),
         owner_type=_text(payload.get("managedDeviceOwnerType")),
         last_sync=_text(payload.get("lastSyncDateTime")),
+        managed_device_name=_text(payload.get("managedDeviceName")),
+        model=_text(payload.get("model")),
+        manufacturer=_text(payload.get("manufacturer")),
+        os_version=_text(payload.get("osVersion")),
     )
 
 
@@ -97,6 +218,12 @@ def _autopilot(payload: dict[str, object]) -> LiveAutopilotDevice:
         azure_ad_device_id=_text(
             payload.get("azureActiveDirectoryDeviceId")
         ),
+        managed_device_id=_text(payload.get("managedDeviceId")),
+        display_name=_text(payload.get("displayName")),
+        user_principal_name=_text(payload.get("userPrincipalName")),
+        manufacturer=_text(payload.get("manufacturer")),
+        model=_text(payload.get("model")),
+        enrollment_state=_text(payload.get("enrollmentState")),
     )
 
 

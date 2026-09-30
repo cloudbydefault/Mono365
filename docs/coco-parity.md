@@ -41,7 +41,10 @@ Status definitions:
   UPNs / emails / object IDs, bulk exact live Graph resolution, assisted review
   for unresolved rows, copy UPNs or tab-separated input→UPN mapping; distinct from
   Action Center assisted target resolution; read-only, no tenant mutation)
-- Resolve Devices / Serials — **FOUNDATION** through current device search
+- Resolve Devices / Serials — **IMPLEMENTED** (live Graph; Intune managed devices;
+  optional Entra and Autopilot correlation; bulk paste; serial, device name,
+  managed name, and UPN lookup; clipboard serial, mapping, and details output;
+  read-only; no fuzzy resolution)
 - Compare User Groups — **IMPLEMENTED** (compare live direct memberships by
   object ID; copy selected memberships via Action Center for Microsoft Graph
   static cloud groups and Exchange Online Distribution / mail-enabled security

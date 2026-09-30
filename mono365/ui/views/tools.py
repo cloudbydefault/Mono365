@@ -16,6 +16,7 @@ from PyQt6.QtWidgets import (
 
 from mono365.ui.views.compare_entra_roles import CompareEntraRolesView
 from mono365.ui.views.compare_user_groups import CompareUserGroupsView
+from mono365.ui.views.resolve_devices import ResolveDevicesView
 from mono365.ui.views.resolve_upns import ResolveUpnsView
 
 
@@ -23,6 +24,7 @@ class ToolsHubPage(QWidget):
     compare_groups_requested = pyqtSignal()
     compare_entra_roles_requested = pyqtSignal()
     resolve_upns_requested = pyqtSignal()
+    resolve_devices_requested = pyqtSignal()
 
     def __init__(self) -> None:
         super().__init__()
@@ -40,6 +42,12 @@ class ToolsHubPage(QWidget):
             "current live Microsoft Entra UPNs.",
             self.resolve_upns_requested.emit,
         )
+        devices_card = self._utility_card(
+            "Resolve Devices / Serials",
+            "Paste serial numbers, Intune device names, managed names or UPNs and "
+            "resolve current live device identities.",
+            self.resolve_devices_requested.emit,
+        )
         compare_card = self._utility_card(
             "Compare User Groups",
             "Compare direct group memberships between two live users.",
@@ -56,6 +64,7 @@ class ToolsHubPage(QWidget):
         layout.addWidget(title)
         layout.addWidget(description)
         layout.addWidget(resolve_card)
+        layout.addWidget(devices_card)
         layout.addWidget(compare_card)
         layout.addWidget(roles_card)
         layout.addStretch()
@@ -85,22 +94,29 @@ class ToolsView(QWidget):
     def __init__(self) -> None:
         super().__init__()
         self._leave_resolve_upns_hook: Callable[[], None] | None = None
+        self._leave_resolve_devices_hook: Callable[[], None] | None = None
         self._stack = QStackedWidget()
         self._hub = ToolsHubPage()
         self.resolve_upns_view = ResolveUpnsView()
+        self.resolve_devices_view = ResolveDevicesView()
         self.compare_groups_view = CompareUserGroupsView()
         self.compare_entra_roles_view = CompareEntraRolesView()
         self._stack.addWidget(self._hub)
         self._stack.addWidget(self.resolve_upns_view)
+        self._stack.addWidget(self.resolve_devices_view)
         self._stack.addWidget(self.compare_groups_view)
         self._stack.addWidget(self.compare_entra_roles_view)
         self._hub.resolve_upns_requested.connect(
             lambda: self._stack.setCurrentWidget(self.resolve_upns_view)
         )
+        self._hub.resolve_devices_requested.connect(
+            lambda: self._stack.setCurrentWidget(self.resolve_devices_view)
+        )
         self._hub.compare_groups_requested.connect(
             lambda: self._stack.setCurrentWidget(self.compare_groups_view)
         )
         self.resolve_upns_view.back_requested.connect(self._leave_resolve_upns)
+        self.resolve_devices_view.back_requested.connect(self._leave_resolve_devices)
         self.compare_groups_view.back_requested.connect(
             lambda: self._stack.setCurrentWidget(self._hub)
         )
@@ -117,13 +133,27 @@ class ToolsView(QWidget):
     def set_leave_resolve_upns_hook(self, hook: Callable[[], None] | None) -> None:
         self._leave_resolve_upns_hook = hook
 
+    def set_leave_resolve_devices_hook(
+        self,
+        hook: Callable[[], None] | None,
+    ) -> None:
+        self._leave_resolve_devices_hook = hook
+
     def _leave_resolve_upns(self) -> None:
         if self._leave_resolve_upns_hook is not None:
             self._leave_resolve_upns_hook()
         self._stack.setCurrentWidget(self._hub)
 
+    def _leave_resolve_devices(self) -> None:
+        if self._leave_resolve_devices_hook is not None:
+            self._leave_resolve_devices_hook()
+        self._stack.setCurrentWidget(self._hub)
+
     def open_resolve_upns(self) -> None:
         self._stack.setCurrentWidget(self.resolve_upns_view)
+
+    def open_resolve_devices(self) -> None:
+        self._stack.setCurrentWidget(self.resolve_devices_view)
 
     def open_compare_groups(self) -> None:
         self._stack.setCurrentWidget(self.compare_groups_view)
