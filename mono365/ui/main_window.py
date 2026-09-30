@@ -129,7 +129,7 @@ class MainWindow(QMainWindow):
         self._group_compare = GroupCompareController(graph_service)
         self._group_search = GroupSearchController(
             graph_service,
-            exchange_connected=lambda: self._exchange_service.verify_connection_active(),
+            exchange_executable=self._exchange_executable_for_graph_tenant,
         )
         self._access_view = AccessView()
         self._access_view.manage_group_memberships_view.bind_services(
@@ -323,6 +323,9 @@ class MainWindow(QMainWindow):
             self._exchange_controller.disconnect_exchange
         )
         self._exchange_controller.state_changed.connect(self._refresh_exchange_settings)
+        self._exchange_controller.state_changed.connect(
+            self._sync_manage_group_exchange_binding
+        )
         self._exchange_controller.operation_started.connect(
             self._handle_exchange_operation_started
         )
@@ -884,10 +887,24 @@ class MainWindow(QMainWindow):
         self._tools_view.compare_groups_view.set_graph_connected(connected)
         self._tools_view.compare_entra_roles_view.set_graph_connected(connected)
         self._access_view.manage_group_memberships_view.set_graph_connected(connected)
+        self._sync_manage_group_exchange_binding()
         self._refresh_compare_copy_policy(session)
         self._refresh_upn_resolver_policy(session)
         self._refresh_device_resolver_policy(session)
         self._refresh_entra_role_compare_policy(session)
+
+    def _exchange_executable_for_graph_tenant(self) -> bool:
+        from mono365.actions.offboarding_exchange import exchange_cleanup_available
+
+        session = self._graph_controller.service.session
+        if session is None:
+            return False
+        return exchange_cleanup_available(self._exchange_service, session.tenant_id)
+
+    def _sync_manage_group_exchange_binding(self) -> None:
+        self._access_view.manage_group_memberships_view.set_exchange_executable(
+            self._exchange_executable_for_graph_tenant()
+        )
 
     def _open_manage_group_memberships(self) -> None:
         self.navigate_to("access")
@@ -902,8 +919,8 @@ class MainWindow(QMainWindow):
     def _handle_manage_group_memberships_prepare(
         self,
         targets: tuple[TargetIdentity, ...],
-        add_group_ids: frozenset[str],
-        remove_group_ids: frozenset[str],
+        add_group_ids: tuple[str, ...],
+        remove_group_ids: tuple[str, ...],
     ) -> None:
         session = self._graph_controller.service.session
         if session is None or not session.allows_production_actions:

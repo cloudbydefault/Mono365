@@ -4,9 +4,26 @@ from __future__ import annotations
 
 from mono365.actions.group_membership_management import (
     GroupMembershipBackend,
-    GroupMembershipChangeKind,
     GroupMembershipManagementScope,
+    GroupMembershipTargetPreview,
 )
+
+
+def format_target_preview_current(preview: GroupMembershipTargetPreview) -> str:
+    parts: list[str] = []
+    if preview.add_missing or preview.add_already_member:
+        parts.append(
+            f"Add: {preview.add_missing} missing · "
+            f"{preview.add_already_member} already member"
+        )
+    if preview.remove_member or preview.remove_already_missing:
+        parts.append(
+            f"Remove: {preview.remove_member} member · "
+            f"{preview.remove_already_missing} already missing"
+        )
+    if not parts:
+        return "No membership changes for this user"
+    return " · ".join(parts)
 
 
 def format_group_management_preview_summary(
@@ -39,9 +56,22 @@ def format_group_management_preview_summary(
         f"Add groups: {len(scope.add_items)}",
         f"Remove groups: {len(scope.remove_items)}",
         "",
-        "Additions run first, then removals.",
+        "Additions run first for all users, then removals for all users.",
         "",
     ]
+    preview_by_id = {
+        value.object_id.casefold(): value for value in scope.target_previews
+    }
+    for user in scope.targets:
+        preview = preview_by_id.get(user.object_id.casefold())
+        lines.append(f"{user.display_name}:")
+        if preview is not None:
+            lines.append(f"  Current: {format_target_preview_current(preview)}")
+        lines.append(
+            f"  Planned: Add {len(scope.add_items)} groups · "
+            f"Remove {len(scope.remove_items)} groups"
+        )
+        lines.append("")
     if scope.add_items:
         lines.append("Add:")
         for item in scope.add_items:

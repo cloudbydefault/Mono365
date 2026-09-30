@@ -38,6 +38,7 @@ class GroupMembershipManagementItem:
     backend: GroupMembershipBackend
     exchange_group_kind: ExchangeGroupKind = ExchangeGroupKind.NONE
     exchange_primary_smtp: str | None = None
+    exchange_canonical_identity: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,11 +49,22 @@ class GroupMembershipManagementTarget:
 
 
 @dataclass(frozen=True, slots=True)
+class GroupMembershipTargetPreview:
+    object_id: str
+    display_name: str
+    add_missing: int
+    add_already_member: int
+    remove_member: int
+    remove_already_missing: int
+
+
+@dataclass(frozen=True, slots=True)
 class GroupMembershipManagementScope:
     tenant_id: str
     targets: tuple[GroupMembershipManagementTarget, ...]
     add_items: tuple[GroupMembershipManagementItem, ...]
     remove_items: tuple[GroupMembershipManagementItem, ...]
+    target_previews: tuple[GroupMembershipTargetPreview, ...] = ()
 
 
 def all_scope_items(

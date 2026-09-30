@@ -392,8 +392,8 @@ class ActionFlowController(QObject):
     def prepare_manage_group_memberships(
         self,
         targets: tuple[TargetIdentity, ...],
-        add_group_ids: frozenset[str],
-        remove_group_ids: frozenset[str],
+        add_group_ids: tuple[str, ...],
+        remove_group_ids: tuple[str, ...],
     ) -> None:
         if self._busy:
             raise ValueError(_BUSY_ACTION_MESSAGE)

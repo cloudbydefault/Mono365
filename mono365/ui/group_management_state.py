@@ -32,8 +32,13 @@ class GroupSearchRow:
     display_name: str
     status_label: str
     eligibility: GroupCopyEligibility
-    manageable: bool
+    supported: bool
+    executable_now: bool
     classification_label: str
+
+    @property
+    def manageable(self) -> bool:
+        return self.executable_now
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,6 +66,7 @@ class _GroupSearchWorker(QRunnable):
         token: int,
         generation: int,
         panel: GroupSearchPanel,
+        tenant_id: str,
     ) -> None:
         super().__init__()
         self.signals = _WorkerSignals()
@@ -69,6 +75,7 @@ class _GroupSearchWorker(QRunnable):
         self.token = token
         self.generation = generation
         self.panel = panel
+        self.tenant_id = tenant_id
 
     def run(self) -> None:
         try:
@@ -88,26 +95,40 @@ class _GroupSearchWorker(QRunnable):
 def _rows_from_inventory(
     groups: tuple[GroupMembershipInventory, ...],
     *,
-    exchange_connected: bool,
+    exchange_executable: bool,
 ) -> tuple[GroupSearchRow, ...]:
     rows: list[GroupSearchRow] = []
     for group in groups:
         eligibility = copy_eligibility_for_add(group)
-        manageable = eligibility in {
+        supported = eligibility in {
             GroupCopyEligibility.GRAPH_COPYABLE,
             GroupCopyEligibility.EXCHANGE_MANAGED,
         }
+        if eligibility is GroupCopyEligibility.GRAPH_COPYABLE:
+            executable_now = True
+        elif eligibility is GroupCopyEligibility.EXCHANGE_MANAGED:
+            executable_now = exchange_executable
+        else:
+            executable_now = False
+        if (
+            eligibility is GroupCopyEligibility.EXCHANGE_MANAGED
+            and not exchange_executable
+        ):
+            classification = "Exchange-managed · Connect Exchange Online"
+        else:
+            classification = copy_status_label(
+                eligibility,
+                exchange_connected=exchange_executable,
+            )
         rows.append(
             GroupSearchRow(
                 group_id=group.group_id,
                 display_name=group.display_name,
                 status_label=group.status_label,
                 eligibility=eligibility,
-                manageable=manageable,
-                classification_label=copy_status_label(
-                    eligibility,
-                    exchange_connected=exchange_connected,
-                ),
+                supported=supported,
+                executable_now=executable_now,
+                classification_label=classification,
             )
         )
     return tuple(rows)
@@ -121,12 +142,12 @@ class GroupSearchController(QObject):
         self,
         graph_service: GraphSessionService,
         *,
-        exchange_connected: Callable[[], bool] | None = None,
+        exchange_executable: Callable[[], bool] | None = None,
         thread_pool: QThreadPool | None = None,
     ) -> None:
         super().__init__()
         self._graph = graph_service
-        self._exchange_connected = exchange_connected or (lambda: True)
+        self._exchange_executable = exchange_executable or (lambda: False)
         self._pool = thread_pool or QThreadPool.globalInstance()
         self._tokens: dict[GroupSearchPanel, int] = {
             GroupSearchPanel.ADD: 0,
@@ -151,7 +172,7 @@ class GroupSearchController(QObject):
                 panel=panel,
                 rows=_rows_from_inventory(
                     groups,
-                    exchange_connected=self._exchange_connected(),
+                    exchange_executable=self._exchange_executable(),
                 ),
                 complete=complete,
                 query=needle,
@@ -160,7 +181,13 @@ class GroupSearchController(QObject):
                 search_token=token,
             )
 
-        self._start(operation, panel=panel, token=token, generation=generation)
+        self._start(
+            operation,
+            panel=panel,
+            token=token,
+            generation=generation,
+            tenant_id=tenant_id,
+        )
 
     def show_all(self, panel: GroupSearchPanel) -> None:
         session = self._require_session()
@@ -176,7 +203,7 @@ class GroupSearchController(QObject):
                 panel=panel,
                 rows=_rows_from_inventory(
                     groups,
-                    exchange_connected=self._exchange_connected(),
+                    exchange_executable=self._exchange_executable(),
                 ),
                 complete=complete,
                 query="",
@@ -185,7 +212,13 @@ class GroupSearchController(QObject):
                 search_token=token,
             )
 
-        self._start(operation, panel=panel, token=token, generation=generation)
+        self._start(
+            operation,
+            panel=panel,
+            token=token,
+            generation=generation,
+            tenant_id=tenant_id,
+        )
 
     def _start(
         self,
@@ -194,6 +227,7 @@ class GroupSearchController(QObject):
         panel: GroupSearchPanel,
         token: int,
         generation: int,
+        tenant_id: str,
     ) -> None:
         worker = _GroupSearchWorker(
             operation,
@@ -201,6 +235,7 @@ class GroupSearchController(QObject):
             token=token,
             generation=generation,
             panel=panel,
+            tenant_id=tenant_id,
         )
         self._workers.add(worker)
         worker.signals.completed.connect(
@@ -233,6 +268,13 @@ class GroupSearchController(QObject):
     def _error(self, worker: _GroupSearchWorker, message: str) -> None:
         self._workers.discard(worker)
         if worker.token != self._tokens.get(worker.panel):
+            return
+        if worker.generation != self._graph.generation:
+            return
+        session = self._graph.session
+        if session is None:
+            return
+        if session.tenant_id.casefold() != worker.tenant_id.casefold():
             return
         self.search_failed.emit(worker.panel, message)
 

@@ -18,6 +18,7 @@ from PyQt6.QtWidgets import (
 
 from mono365.graph.session import GraphSessionService
 from mono365.targets.models import TargetIdentity, TargetType
+from mono365.tools.group_compare import GroupCopyEligibility
 from mono365.ui.group_management_state import (
     GroupSearchCompletedPayload,
     GroupSearchController,
@@ -26,6 +27,7 @@ from mono365.ui.group_management_state import (
 )
 
 _GROUP_ID_ROLE = Qt.ItemDataRole.UserRole + 1
+_ELIGIBILITY_ROLE = Qt.ItemDataRole.UserRole + 2
 
 
 class _GroupSelectionPanel(QGroupBox):
@@ -34,6 +36,8 @@ class _GroupSelectionPanel(QGroupBox):
     def __init__(self, title: str, *, parent: QWidget | None = None) -> None:
         super().__init__(title, parent)
         self._selected: set[str] = set()
+        self._selected_order: list[str] = []
+        self._exchange_group_ids: set[str] = set()
         self._blocked: set[str] = set()
         self._populating = False
 
@@ -80,8 +84,8 @@ class _GroupSelectionPanel(QGroupBox):
         return self._query.text()
 
     @property
-    def selected_group_ids(self) -> frozenset[str]:
-        return frozenset(self._selected)
+    def selected_group_ids(self) -> tuple[str, ...]:
+        return tuple(self._selected_order)
 
     def set_search_enabled(self, enabled: bool) -> None:
         self._search.setEnabled(enabled)
@@ -92,27 +96,37 @@ class _GroupSelectionPanel(QGroupBox):
         self._blocked = {value.casefold() for value in blocked}
         self._refresh_checks()
 
+    def set_loading_all(self) -> None:
+        self._status.setText("Loading all groups…")
+
     def populate_rows(self, rows: tuple[GroupSearchRow, ...], *, complete: bool) -> None:
         self._populating = True
         self._table.setRowCount(len(rows))
         for row_index, row in enumerate(rows):
-            check = QTableWidgetItem("")
-            check.setFlags(
-                Qt.ItemFlag.ItemIsEnabled
-                | Qt.ItemFlag.ItemIsUserCheckable
-                | Qt.ItemFlag.ItemIsSelectable
-            )
-            check.setCheckState(
-                Qt.CheckState.Checked
-                if row.group_id in self._selected
-                else Qt.CheckState.Unchecked
-            )
-            if not row.manageable or row.group_id.casefold() in self._blocked:
-                check.setFlags(Qt.ItemFlag.ItemIsEnabled)
-                check.setCheckState(Qt.CheckState.Unchecked)
-            self._table.setItem(row_index, 0, check)
+            if row.executable_now:
+                check = QTableWidgetItem("")
+                check.setFlags(
+                    Qt.ItemFlag.ItemIsEnabled
+                    | Qt.ItemFlag.ItemIsUserCheckable
+                    | Qt.ItemFlag.ItemIsSelectable
+                )
+                check.setCheckState(
+                    Qt.CheckState.Checked
+                    if row.group_id in self._selected
+                    else Qt.CheckState.Unchecked
+                )
+                if row.group_id.casefold() in self._blocked:
+                    check.setFlags(Qt.ItemFlag.ItemIsEnabled)
+                    check.setCheckState(Qt.CheckState.Unchecked)
+                self._table.setItem(row_index, 0, check)
+            else:
+                placeholder = QTableWidgetItem("—")
+                placeholder.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                placeholder.setFlags(Qt.ItemFlag.ItemIsEnabled)
+                self._table.setItem(row_index, 0, placeholder)
             name_item = QTableWidgetItem(row.display_name)
             name_item.setData(_GROUP_ID_ROLE, row.group_id)
+            name_item.setData(_ELIGIBILITY_ROLE, row.eligibility)
             self._table.setItem(row_index, 1, name_item)
             self._table.setItem(row_index, 2, QTableWidgetItem(row.status_label))
             self._table.setItem(row_index, 3, QTableWidgetItem(row.classification_label))
@@ -124,6 +138,27 @@ class _GroupSelectionPanel(QGroupBox):
         self._table.setRowCount(0)
         self._status.setText("Search for manageable groups.")
 
+    def prune_exchange_selections(self) -> bool:
+        removed = False
+        for group_id in list(self._selected_order):
+            if group_id.casefold() in {
+                value.casefold() for value in self._exchange_group_ids
+            }:
+                self._remove_selection(group_id)
+                removed = True
+        if removed:
+            self._refresh_checks()
+            self.selection_changed.emit()
+        return removed
+
+    def _remove_selection(self, group_id: str) -> None:
+        self._selected.discard(group_id)
+        self._exchange_group_ids.discard(group_id)
+        try:
+            self._selected_order.remove(group_id)
+        except ValueError:
+            pass
+
     def _on_item_changed(self, item: QTableWidgetItem) -> None:
         if self._populating or item.column() != 0:
             return
@@ -133,6 +168,7 @@ class _GroupSelectionPanel(QGroupBox):
         group_id = name_item.data(_GROUP_ID_ROLE)
         if not isinstance(group_id, str):
             return
+        eligibility = name_item.data(_ELIGIBILITY_ROLE)
         key = group_id.casefold()
         if item.checkState() is Qt.CheckState.Checked:
             if key in self._blocked:
@@ -140,9 +176,13 @@ class _GroupSelectionPanel(QGroupBox):
                 item.setCheckState(Qt.CheckState.Unchecked)
                 self._populating = False
                 return
+            if group_id not in self._selected:
+                self._selected_order.append(group_id)
             self._selected.add(group_id)
+            if eligibility is GroupCopyEligibility.EXCHANGE_MANAGED:
+                self._exchange_group_ids.add(group_id)
         else:
-            self._selected.discard(group_id)
+            self._remove_selection(group_id)
         self.selection_changed.emit()
 
     def _refresh_checks(self) -> None:
@@ -157,29 +197,28 @@ class _GroupSelectionPanel(QGroupBox):
                 continue
             key = group_id.casefold()
             if key in self._blocked:
-                check.setFlags(Qt.ItemFlag.ItemIsEnabled)
-                check.setCheckState(Qt.CheckState.Unchecked)
-                self._selected.discard(group_id)
+                if check.flags() & Qt.ItemFlag.ItemIsUserCheckable:
+                    check.setFlags(Qt.ItemFlag.ItemIsEnabled)
+                    check.setCheckState(Qt.CheckState.Unchecked)
+                self._remove_selection(group_id)
             elif check.flags() & Qt.ItemFlag.ItemIsUserCheckable:
                 pass
-            else:
-                check.setFlags(
-                    Qt.ItemFlag.ItemIsEnabled
-                    | Qt.ItemFlag.ItemIsUserCheckable
-                    | Qt.ItemFlag.ItemIsSelectable
-                )
         self._populating = False
 
 
 class ManageGroupMembershipsView(QWidget):
     back_requested = pyqtSignal()
-    review_prepare_requested = pyqtSignal(object, object)
+    review_prepare_requested = pyqtSignal(object, object, object)
 
     def __init__(self, *, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._controller: GroupSearchController | None = None
         self._targets: tuple[TargetIdentity, ...] = ()
         self._graph_connected = False
+        self._exchange_executable = False
+        self._scope_status = QLabel("")
+        self._scope_status.setWordWrap(True)
+        self._scope_status.setObjectName("Muted")
 
         back = QPushButton("← Access")
         back.clicked.connect(self.back_requested.emit)
@@ -210,6 +249,7 @@ class ManageGroupMembershipsView(QWidget):
         layout.addWidget(title)
         layout.addWidget(subtitle)
         layout.addWidget(self._target_summary)
+        layout.addWidget(self._scope_status)
         panels = QHBoxLayout()
         panels.addWidget(self._add_panel, 1)
         panels.addWidget(self._remove_panel, 1)
@@ -241,9 +281,14 @@ class ManageGroupMembershipsView(QWidget):
     def set_targets(self, targets: tuple[TargetIdentity, ...]) -> None:
         self._targets = targets
         users = [item for item in targets if item.target_type is TargetType.USER]
-        if not users:
+        non_users = len(targets) - len(users)
+        if not targets:
             self._target_summary.setText(
                 "Targets: add user targets to the basket before reviewing."
+            )
+        elif non_users:
+            self._target_summary.setText(
+                f"Users: {len(users)} · Unsupported targets: {non_users}"
             )
         else:
             self._target_summary.setText(
@@ -254,6 +299,21 @@ class ManageGroupMembershipsView(QWidget):
     def set_graph_connected(self, connected: bool) -> None:
         self._graph_connected = connected
         self._update_search_enabled()
+
+    def set_exchange_executable(self, executable: bool) -> None:
+        if self._exchange_executable and not executable:
+            cleared = (
+                self._add_panel.prune_exchange_selections()
+                or self._remove_panel.prune_exchange_selections()
+            )
+            if cleared:
+                self._scope_status.setText(
+                    "Exchange-managed selections were cleared because "
+                    "Exchange Online disconnected."
+                )
+                self._sync_mutual_exclusion()
+        self._exchange_executable = executable
+        self._update_review_enabled()
 
     def _update_search_enabled(self) -> None:
         enabled = self._graph_connected and self._controller is not None
@@ -272,12 +332,13 @@ class ManageGroupMembershipsView(QWidget):
     def _start_show_all(self, panel: GroupSearchPanel) -> None:
         if self._controller is None:
             return
+        panel_view = (
+            self._add_panel if panel is GroupSearchPanel.ADD else self._remove_panel
+        )
+        panel_view.set_loading_all()
         try:
             self._controller.show_all(panel)
         except ValueError as error:
-            panel_view = (
-                self._add_panel if panel is GroupSearchPanel.ADD else self._remove_panel
-            )
             panel_view._status.setText(str(error))
 
     def _search_completed(self, payload: object) -> None:
@@ -298,18 +359,33 @@ class ManageGroupMembershipsView(QWidget):
             self._remove_panel._status.setText(message)
 
     def _sync_mutual_exclusion(self) -> None:
-        self._add_panel.set_blocked_ids(self._remove_panel.selected_group_ids)
-        self._remove_panel.set_blocked_ids(self._add_panel.selected_group_ids)
+        self._add_panel.set_blocked_ids(frozenset(self._remove_panel.selected_group_ids))
+        self._remove_panel.set_blocked_ids(frozenset(self._add_panel.selected_group_ids))
         self._update_review_enabled()
+
+    def _unsupported_target_count(self) -> int:
+        return sum(
+            1 for item in self._targets if item.target_type is not TargetType.USER
+        )
 
     def _update_review_enabled(self) -> None:
         users = [item for item in self._targets if item.target_type is TargetType.USER]
         has_groups = bool(
             self._add_panel.selected_group_ids or self._remove_panel.selected_group_ids
         )
-        self._review.setEnabled(bool(users) and has_groups and self._graph_connected)
+        unsupported = self._unsupported_target_count() > 0
+        self._review.setEnabled(
+            bool(users) and has_groups and self._graph_connected and not unsupported
+        )
 
     def _request_review(self) -> None:
+        if self._unsupported_target_count() > 0:
+            count = self._unsupported_target_count()
+            self._scope_status.setText(
+                "Manage group memberships supports user targets only. "
+                f"Remove {count} non-user target(s) from the Targets basket."
+            )
+            return
         users = tuple(item for item in self._targets if item.target_type is TargetType.USER)
         self.review_prepare_requested.emit(
             users,

@@ -30,8 +30,9 @@ from mono365.actions.group_membership_management import (
     GroupMembershipManagementScope,
     capabilities_for_management_scope,
 )
+from mono365.actions.group_management_preview import format_target_preview_current
 from mono365.actions.group_membership_management_execution import (
-    execute_manage_group_memberships,
+    execute_manage_group_memberships_scope,
 )
 from mono365.actions.offboarding_config import (
     OffboardingOptions,
@@ -148,6 +149,9 @@ class ActionEngine:
         plan = self.create_plan(ACTION_MANAGE_GROUP_MEMBERSHIPS, session)
         add_count = len(scope.add_items)
         remove_count = len(scope.remove_items)
+        preview_by_id = {
+            value.object_id.casefold(): value for value in scope.target_previews
+        }
         preview_targets: list[ActionPlanTarget] = []
         for user in scope.targets:
             live = live_users.get(user.object_id.casefold())
@@ -159,13 +163,21 @@ class ActionEngine:
                 origin=ActionTargetOrigin.SNAPSHOT,
                 live_user=live,
             )
+            user_preview = preview_by_id.get(user.object_id.casefold())
+            current_state = (
+                format_target_preview_current(user_preview)
+                if user_preview is not None
+                else "Membership state resolved at preview"
+            )
             preview_targets.append(
                 ActionPlanTarget(
                     target=target,
                     eligibility=TargetEligibility.ELIGIBLE,
                     live_state="Resolved" if live is not None else "Unresolved",
-                    current_state="Membership state resolved at preview",
-                    planned_change=f"Add {add_count} · Remove {remove_count} memberships",
+                    current_state=current_state,
+                    planned_change=(
+                        f"Add {add_count} groups · Remove {remove_count} groups"
+                    ),
                 )
             )
         return (
@@ -336,6 +348,11 @@ class ActionEngine:
             running = plan
         elif not plan.execute_allowed:
             raise ValueError("Plan is not eligible for execution.")
+        elif (
+            plan.action_id == ACTION_MANAGE_GROUP_MEMBERSHIPS
+            and group_management_scope is None
+        ):
+            raise ValueError("Manage group memberships scope is missing for execution.")
         else:
             running = plan.with_execution_started()
         if session.tenant_id.casefold() != plan.tenant_id.casefold():
@@ -354,118 +371,147 @@ class ActionEngine:
             validate_offboarding_execution(offboarding_options, offboarding_inventory)
         results: list[ActionTargetResult] = []
         credentials: list[EphemeralCredential] = []
-        for item in running.targets:
-            if item.eligibility is TargetEligibility.NO_CHANGE:
-                results.append(
-                    ActionTargetResult(
-                        target=item.target,
-                        outcome=TargetOutcome.NO_CHANGE,
-                        verification=VerificationState.NOT_APPLICABLE,
-                        pre_state=item.current_state,
-                        requested_change=item.planned_change,
+        if running.action_id == ACTION_MANAGE_GROUP_MEMBERSHIPS:
+            if group_management_scope is None:
+                raise ValueError("Manage group memberships scope is missing.")
+            if graph_client is None:
+                raise ValueError("Graph client is required for manage memberships.")
+            for item in running.targets:
+                if item.eligibility is TargetEligibility.NO_CHANGE:
+                    results.append(
+                        ActionTargetResult(
+                            target=item.target,
+                            outcome=TargetOutcome.NO_CHANGE,
+                            verification=VerificationState.NOT_APPLICABLE,
+                            pre_state=item.current_state,
+                            requested_change=item.planned_change,
+                        )
+                    )
+                    continue
+                if item.eligibility is not TargetEligibility.ELIGIBLE:
+                    results.append(
+                        ActionTargetResult(
+                            target=item.target,
+                            outcome=TargetOutcome.BLOCKED,
+                            verification=VerificationState.NOT_APPLICABLE,
+                            safe_error=item.block_reason,
+                        )
+                    )
+            eligible_targets = tuple(
+                item.target
+                for item in running.targets
+                if item.eligibility is TargetEligibility.ELIGIBLE
+            )
+            if eligible_targets:
+                results.extend(
+                    execute_manage_group_memberships_scope(
+                        eligible_targets,
+                        group_management_scope,
+                        mutation,
+                        users,
+                        graph_client,
+                        session_tenant_id=session.tenant_id,
+                        exchange=exchange,
                     )
                 )
-                continue
-            if item.eligibility is not TargetEligibility.ELIGIBLE:
-                results.append(
-                    ActionTargetResult(
-                        target=item.target,
-                        outcome=TargetOutcome.BLOCKED,
-                        verification=VerificationState.NOT_APPLICABLE,
-                        safe_error=item.block_reason,
+        else:
+            for item in running.targets:
+                if item.eligibility is TargetEligibility.NO_CHANGE:
+                    results.append(
+                        ActionTargetResult(
+                            target=item.target,
+                            outcome=TargetOutcome.NO_CHANGE,
+                            verification=VerificationState.NOT_APPLICABLE,
+                            pre_state=item.current_state,
+                            requested_change=item.planned_change,
+                        )
                     )
-                )
-                continue
-            if running.action_id == ACTION_REVOKE_SESSIONS:
-                results.append(execute_revoke_sessions(item.target, mutation))
-            elif running.action_id == ACTION_DISABLE_USERS:
-                results.append(execute_disable_user(item.target, mutation, users))
-            elif running.action_id == ACTION_RESET_PASSWORD:
-                object_id = item.target.object_id
-                if object_id is None or password_reset_by_target is None:
-                    raise ValueError("Password reset secrets are missing for execution.")
-                new_password = password_reset_by_target.get(object_id)
-                if not new_password:
-                    raise ValueError("Password reset secret missing for target.")
-                outcome = execute_reset_password(
-                    item.target,
-                    mutation,
-                    auth_ops,
-                    operation_id=running.operation_id,
-                    new_password=new_password,
-                )
-                results.append(outcome.result)
-                if outcome.credential is not None:
-                    credentials.append(outcome.credential)
-            elif running.action_id == ACTION_CREATE_TAP:
-                if tap_options is None:
-                    raise ValueError("Temporary Access Pass options are missing for execution.")
-                outcome = execute_create_tap(
-                    item.target,
-                    mutation,
-                    operation_id=running.operation_id,
-                    lifetime_minutes=tap_options.lifetime_minutes,
-                    is_usable_once=tap_options.is_usable_once,
-                )
-                results.append(outcome.result)
-                if outcome.credential is not None:
-                    credentials.append(outcome.credential)
-            elif running.action_id == ACTION_OFFBOARD_USERS:
-                if offboarding_options is None:
-                    raise ValueError("Offboarding options are missing for execution.")
-                if graph_client is None:
-                    raise ValueError("Graph client is required for offboarding.")
-                user_inventory = None
-                if offboarding_inventory is not None and item.target.object_id:
-                    user_inventory = offboarding_inventory.for_user(item.target.object_id)
-                group_scope = (
-                    offboarding_inventory.group_execution_scope
-                    if offboarding_inventory is not None
-                    else None
-                )
-                step_results = execute_offboard_user(
-                    item.target,
-                    mutation,
-                    users,
-                    graph_client,
-                    options=offboarding_options,
-                    inventory=user_inventory,
-                    group_scope=group_scope,
-                    exchange=exchange,
-                )
-                results.extend(step_results)
-            elif running.action_id == ACTION_COPY_GROUP_MEMBERSHIPS:
-                if group_copy_scope is None:
-                    raise ValueError("Group copy scope is missing for execution.")
-                if graph_client is None:
-                    raise ValueError("Graph client is required for group membership copy.")
-                step_results = execute_copy_group_memberships(
-                    item.target,
-                    group_copy_scope,
-                    mutation,
-                    users,
-                    graph_client,
-                    session_tenant_id=session.tenant_id,
-                    exchange=exchange,
-                )
-                results.extend(step_results)
-            elif running.action_id == ACTION_MANAGE_GROUP_MEMBERSHIPS:
-                if group_management_scope is None:
-                    raise ValueError("Manage group memberships scope is missing.")
-                if graph_client is None:
-                    raise ValueError("Graph client is required for manage memberships.")
-                step_results = execute_manage_group_memberships(
-                    item.target,
-                    group_management_scope,
-                    mutation,
-                    users,
-                    graph_client,
-                    session_tenant_id=session.tenant_id,
-                    exchange=exchange,
-                )
-                results.extend(step_results)
-            else:
-                raise ValueError(f"Unsupported action: {running.action_id}")
+                    continue
+                if item.eligibility is not TargetEligibility.ELIGIBLE:
+                    results.append(
+                        ActionTargetResult(
+                            target=item.target,
+                            outcome=TargetOutcome.BLOCKED,
+                            verification=VerificationState.NOT_APPLICABLE,
+                            safe_error=item.block_reason,
+                        )
+                    )
+                    continue
+                if running.action_id == ACTION_REVOKE_SESSIONS:
+                    results.append(execute_revoke_sessions(item.target, mutation))
+                elif running.action_id == ACTION_DISABLE_USERS:
+                    results.append(execute_disable_user(item.target, mutation, users))
+                elif running.action_id == ACTION_RESET_PASSWORD:
+                    object_id = item.target.object_id
+                    if object_id is None or password_reset_by_target is None:
+                        raise ValueError("Password reset secrets are missing for execution.")
+                    new_password = password_reset_by_target.get(object_id)
+                    if not new_password:
+                        raise ValueError("Password reset secret missing for target.")
+                    outcome = execute_reset_password(
+                        item.target,
+                        mutation,
+                        auth_ops,
+                        operation_id=running.operation_id,
+                        new_password=new_password,
+                    )
+                    results.append(outcome.result)
+                    if outcome.credential is not None:
+                        credentials.append(outcome.credential)
+                elif running.action_id == ACTION_CREATE_TAP:
+                    if tap_options is None:
+                        raise ValueError("Temporary Access Pass options are missing for execution.")
+                    outcome = execute_create_tap(
+                        item.target,
+                        mutation,
+                        operation_id=running.operation_id,
+                        lifetime_minutes=tap_options.lifetime_minutes,
+                        is_usable_once=tap_options.is_usable_once,
+                    )
+                    results.append(outcome.result)
+                    if outcome.credential is not None:
+                        credentials.append(outcome.credential)
+                elif running.action_id == ACTION_OFFBOARD_USERS:
+                    if offboarding_options is None:
+                        raise ValueError("Offboarding options are missing for execution.")
+                    if graph_client is None:
+                        raise ValueError("Graph client is required for offboarding.")
+                    user_inventory = None
+                    if offboarding_inventory is not None and item.target.object_id:
+                        user_inventory = offboarding_inventory.for_user(item.target.object_id)
+                    group_scope = (
+                        offboarding_inventory.group_execution_scope
+                        if offboarding_inventory is not None
+                        else None
+                    )
+                    step_results = execute_offboard_user(
+                        item.target,
+                        mutation,
+                        users,
+                        graph_client,
+                        options=offboarding_options,
+                        inventory=user_inventory,
+                        group_scope=group_scope,
+                        exchange=exchange,
+                    )
+                    results.extend(step_results)
+                elif running.action_id == ACTION_COPY_GROUP_MEMBERSHIPS:
+                    if group_copy_scope is None:
+                        raise ValueError("Group copy scope is missing for execution.")
+                    if graph_client is None:
+                        raise ValueError("Graph client is required for group membership copy.")
+                    step_results = execute_copy_group_memberships(
+                        item.target,
+                        group_copy_scope,
+                        mutation,
+                        users,
+                        graph_client,
+                        session_tenant_id=session.tenant_id,
+                        exchange=exchange,
+                    )
+                    results.extend(step_results)
+                else:
+                    raise ValueError(f"Unsupported action: {running.action_id}")
 
         status = _aggregate_plan_status(results)
         finished = running.with_status(status)
