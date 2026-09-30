@@ -81,15 +81,13 @@ def build_group_membership_management_scope(
         add_items,
         remove_items,
     )
-    scope = GroupMembershipManagementScope(
+    return GroupMembershipManagementScope(
         tenant_id=tenant_id,
         targets=refreshed_targets,
         add_items=add_items,
         remove_items=remove_items,
         target_previews=target_previews,
     )
-    _validate_membership_reads(client, refreshed_targets)
-    return scope
 
 
 def scope_requires_exchange(scope: GroupMembershipManagementScope) -> bool:
@@ -206,14 +204,3 @@ def _build_target_previews(
         )
     return tuple(previews)
 
-
-def _validate_membership_reads(
-    client: GraphClient,
-    targets: tuple[GroupMembershipManagementTarget, ...],
-) -> None:
-    for target in targets:
-        read = read_direct_group_membership_ids(client, target.object_id)
-        if not read.complete:
-            raise ValueError(
-                "Direct group membership discovery is incomplete for one or more users."
-            )

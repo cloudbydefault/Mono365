@@ -44,7 +44,7 @@ def execute_manage_group_memberships_scope(
     session_tenant_id: str,
     exchange: ExchangeSessionService | None = None,
 ) -> tuple[ActionTargetResult, ...]:
-    gate_error = run_global_execution_gate(
+    gate = run_global_execution_gate(
         scope,
         targets,
         users,
@@ -52,20 +52,15 @@ def execute_manage_group_memberships_scope(
         session_tenant_id=session_tenant_id,
         exchange=exchange,
     )
-    if gate_error is not None:
-        return _blocked_scope_all(targets, scope, gate_error)
+    if gate.block_message is not None:
+        return _blocked_scope_all(gate.ordered_targets, scope, gate.block_message)
 
-    user_upn_by_id: dict[str, str | None] = {}
-    for action_target in targets:
-        object_id = action_target.object_id
-        if object_id is None:
-            continue
-        live = users.get(object_id)
-        user_upn_by_id[object_id.casefold()] = live.user_principal_name or live.mail
+    ordered_targets = gate.ordered_targets
+    user_upn_by_id = gate.upn_map()
 
     results: list[ActionTargetResult] = []
     for item in scope.add_items:
-        for action_target in targets:
+        for action_target in ordered_targets:
             results.append(
                 _execute_item(
                     action_target,
@@ -80,7 +75,7 @@ def execute_manage_group_memberships_scope(
                 )
             )
     for item in scope.remove_items:
-        for action_target in targets:
+        for action_target in ordered_targets:
             results.append(
                 _execute_item(
                     action_target,

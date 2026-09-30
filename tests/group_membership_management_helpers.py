@@ -144,9 +144,29 @@ def mutation_ok() -> MagicMock:
 
 
 def bypass_global_gate(monkeypatch) -> None:
+    from mono365.actions.group_membership_management_gate import GlobalExecutionGateResult
+
+    def _gate(scope, targets, users, client, **kwargs):
+        by_id = {
+            target.object_id.casefold(): target
+            for target in targets
+            if target.object_id is not None
+        }
+        ordered = tuple(by_id[frozen.object_id.casefold()] for frozen in scope.targets)
+        upns: list[tuple[str, str | None]] = []
+        for frozen in scope.targets:
+            upn = frozen.user_principal_name
+            try:
+                live = users.get(frozen.object_id)
+                upn = live.user_principal_name or live.mail or upn
+            except Exception:
+                pass
+            upns.append((frozen.object_id.casefold(), upn))
+        return GlobalExecutionGateResult(None, ordered, tuple(upns))
+
     monkeypatch.setattr(
         "mono365.actions.group_membership_management_execution.run_global_execution_gate",
-        lambda *args, **kwargs: None,
+        _gate,
     )
 
 

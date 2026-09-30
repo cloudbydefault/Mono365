@@ -49,7 +49,11 @@ def execute_manage_exchange_add_group_membership(
             "Exchange Online tenant binding no longer matches this workflow.",
         )
     worker = exchange.worker_client()
-    identity = item.exchange_primary_smtp or item.display_name
+    identity = (
+        item.exchange_canonical_identity
+        or item.exchange_primary_smtp
+        or item.display_name
+    )
     try:
         group_snapshot = fetch_distribution_group(worker, identity)
     except ExchangeError as error:
