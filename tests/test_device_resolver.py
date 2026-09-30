@@ -8,7 +8,12 @@ from unittest.mock import MagicMock
 import pytest
 
 from mono365.graph.capabilities import GraphCapability
-from mono365.graph.errors import GraphNetworkError, GraphErrorDetails
+from mono365.graph.errors import (
+    GraphErrorDetails,
+    GraphNetworkError,
+    GraphPermissionError,
+    GraphRequestError,
+)
 from mono365.graph.models import (
     GraphSession,
     LiveAutopilotDevice,
@@ -20,6 +25,9 @@ from mono365.tools.device_resolver import (
     DeviceResolveStatus,
     candidate_is_selectable,
     default_selected_candidate_ids,
+    flatten_batch,
+    format_input_serial_mapping,
+    format_selected_serials,
     parse_device_resolver_input,
     resolve_device_batch,
 )
@@ -365,6 +373,195 @@ def test_duplicate_inputs_share_lookup() -> None:
     )
     assert calls == 1
     assert len(batch.results) == 3
+    ids = [
+        batch.results[index].candidates[0].candidate_id for index in range(3)
+    ]
+    assert len(set(ids)) == 3
+
+
+def test_duplicate_row_selection_independence() -> None:
+    devices = FakeDevices()
+    devices.by_serial["x"] = (_managed(serial="SERIAL1"),)
+    batch = resolve_device_batch(
+        ("X", "x"),
+        devices,
+        _session(*_ALL),
+        tenant_id="t",
+        graph_generation=1,
+    )
+    flat = flatten_batch(batch)
+    first_id = flat[0].candidate.candidate_id
+    mapping = format_input_serial_mapping(flat, frozenset({first_id}))
+    assert mapping == "X\tSERIAL1"
+    serials = format_selected_serials(flat, frozenset({first_id}))
+    assert serials == "SERIAL1"
+
+
+def test_duplicate_mapping_two_rows_selected() -> None:
+    devices = FakeDevices()
+    devices.by_serial["x"] = (_managed(serial="SERIAL1"),)
+    batch = resolve_device_batch(
+        ("X", "x", "X"),
+        devices,
+        _session(*_ALL),
+        tenant_id="t",
+        graph_generation=1,
+    )
+    flat = flatten_batch(batch)
+    selected = frozenset(
+        {flat[0].candidate.candidate_id, flat[2].candidate.candidate_id}
+    )
+    mapping = format_input_serial_mapping(flat, selected)
+    assert mapping.splitlines() == ["X\tSERIAL1", "X\tSERIAL1"]
+
+
+def test_select_all_serial_bearing_independent_ids() -> None:
+    devices = FakeDevices()
+    devices.by_serial["x"] = (_managed(serial="SERIAL1"),)
+    batch = resolve_device_batch(
+        ("X", "x", "X"),
+        devices,
+        _session(*_ALL),
+        tenant_id="t",
+        graph_generation=1,
+    )
+    flat = flatten_batch(batch)
+    all_ids = frozenset(row.candidate.candidate_id for row in flat)
+    assert len(all_ids) == 3
+    serials = format_selected_serials(flat, all_ids)
+    assert serials.splitlines() == ["SERIAL1", "SERIAL1", "SERIAL1"]
+
+
+def test_intune_resolved_entra_network_partial() -> None:
+    devices = FakeDevices()
+    devices.by_serial["serial1"] = (_managed(),)
+    devices.find_directory_by_device_id = MagicMock(  # type: ignore[method-assign]
+        side_effect=GraphNetworkError(GraphErrorDetails(None, "network", "offline"))
+    )
+    batch = resolve_device_batch(
+        ("SERIAL1",),
+        devices,
+        _session(*_ALL),
+        tenant_id="t",
+        graph_generation=1,
+    )
+    result = batch.results[0]
+    assert result.status is DeviceResolveStatus.PARTIAL
+    assert result.candidates[0].correlation_warnings
+    assert candidate_is_selectable(result.candidates[0])
+
+
+def test_intune_resolved_entra_permission_partial() -> None:
+    devices = FakeDevices()
+    devices.by_serial["serial1"] = (_managed(),)
+    devices.find_directory_by_device_id = MagicMock(  # type: ignore[method-assign]
+        side_effect=GraphPermissionError(
+            GraphErrorDetails(403, "Authorization_RequestDenied", "denied")
+        )
+    )
+    batch = resolve_device_batch(
+        ("SERIAL1",),
+        devices,
+        _session(*_ALL),
+        tenant_id="t",
+        graph_generation=1,
+    )
+    assert batch.results[0].status is DeviceResolveStatus.PARTIAL
+
+
+def test_intune_resolved_autopilot_request_partial() -> None:
+    devices = FakeDevices()
+    devices.by_serial["serial1"] = (_managed(),)
+    devices.find_autopilot_by_serial = MagicMock(  # type: ignore[method-assign]
+        side_effect=GraphRequestError(
+            GraphErrorDetails(400, "BadRequest", "filter not supported")
+        )
+    )
+    batch = resolve_device_batch(
+        ("SERIAL1",),
+        devices,
+        _session(*_ALL),
+        tenant_id="t",
+        graph_generation=1,
+    )
+    assert batch.results[0].status is DeviceResolveStatus.PARTIAL
+    assert "Autopilot correlation unavailable" in batch.results[0].candidates[0].correlation_warnings[0]
+
+
+def test_autopilot_error_after_intune_serial_miss_continues_name_lookup() -> None:
+    devices = FakeDevices()
+    devices.by_name["laptop"] = (_managed(name="LAPTOP"),)
+
+    def autopilot_fail(serial: str):
+        raise GraphRequestError(
+            GraphErrorDetails(400, "BadRequest", "autopilot failed")
+        )
+
+    devices.find_autopilot_by_serial = autopilot_fail  # type: ignore[method-assign]
+    batch = resolve_device_batch(
+        ("LAPTOP",),
+        devices,
+        _session(*_ALL),
+        tenant_id="t",
+        graph_generation=1,
+    )
+    result = batch.results[0]
+    assert result.status is DeviceResolveStatus.PARTIAL
+    assert result.candidates[0].device_name == "LAPTOP"
+    assert candidate_is_selectable(result.candidates[0])
+
+
+def test_autopilot_error_does_not_block_managed_name_lookup() -> None:
+    devices = FakeDevices()
+    devices.by_managed["laptop-m"] = (_managed(managed_name="LAPTOP-M"),)
+
+    def autopilot_fail(serial: str):
+        raise GraphRequestError(
+            GraphErrorDetails(400, "BadRequest", "autopilot failed")
+        )
+
+    devices.find_autopilot_by_serial = autopilot_fail  # type: ignore[method-assign]
+    batch = resolve_device_batch(
+        ("LAPTOP-M",),
+        devices,
+        _session(*_ALL),
+        tenant_id="t",
+        graph_generation=1,
+    )
+    result = batch.results[0]
+    assert result.status is DeviceResolveStatus.PARTIAL
+    assert result.candidates[0].managed_device_name == "LAPTOP-M"
+
+
+def test_primary_intune_serial_graph_error() -> None:
+    devices = MagicMock()
+    devices.find_managed_by_serial.side_effect = GraphRequestError(
+        GraphErrorDetails(500, "ServiceUnavailable", "intune down")
+    )
+    batch = resolve_device_batch(
+        ("SERIAL1",),
+        devices,
+        _session(*_ALL),
+        tenant_id="t",
+        graph_generation=1,
+    )
+    assert batch.results[0].status is DeviceResolveStatus.ERROR
+    assert batch.results[0].message
+
+
+def test_primary_error_not_not_found() -> None:
+    devices = MagicMock()
+    devices.find_managed_by_serial.side_effect = GraphNetworkError(
+        GraphErrorDetails(None, "network", "offline")
+    )
+    batch = resolve_device_batch(
+        ("SERIAL1",),
+        devices,
+        _session(*_ALL),
+        tenant_id="t",
+        graph_generation=1,
+    )
+    assert batch.results[0].status is DeviceResolveStatus.ERROR
 
 
 def test_progress_reaches_row_count() -> None:

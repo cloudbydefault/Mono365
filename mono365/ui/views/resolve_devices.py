@@ -405,6 +405,9 @@ class ResolveDevicesView(QWidget):
                 f"Model: {candidate.model or '—'}",
                 f"Ownership: {candidate.owner_type or '—'}",
             ]
+            if candidate.correlation_warnings:
+                for warning in candidate.correlation_warnings:
+                    tooltip_parts.append(warning)
             if candidate.conflict_messages:
                 tooltip_parts.append(
                     "Conflicts: " + "; ".join(candidate.conflict_messages)

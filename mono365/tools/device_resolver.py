@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 
 from mono365.graph.capabilities import GraphCapability
@@ -72,6 +72,7 @@ class DeviceResolveCandidate:
     source_autopilot: bool
     has_identity_conflict: bool
     conflict_messages: tuple[str, ...]
+    correlation_warnings: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -368,7 +369,7 @@ def resolve_device_batch(
                 row_id=row_id,
                 original_input=original,
                 status=template.status,
-                candidates=template.candidates,
+                candidates=_clone_candidates_with_new_ids(template.candidates),
                 message=template.message,
                 services_unavailable=template.services_unavailable,
             )
@@ -434,12 +435,6 @@ def _resolve_single(
             "Intune managed device results were truncated before discovery completed.",
             unavailable,
         )
-    except _IncompleteAutopilotQuery:
-        return _error_result(
-            original,
-            "Autopilot device results were truncated before discovery completed.",
-            unavailable,
-        )
 
 
 def _resolve_upn(
@@ -479,6 +474,14 @@ def _resolve_upn(
     return _finalize_result(original, candidates, unavailable)
 
 
+def _clone_candidates_with_new_ids(
+    candidates: tuple[DeviceResolveCandidate, ...],
+) -> tuple[DeviceResolveCandidate, ...]:
+    return tuple(
+        replace(candidate, candidate_id=str(uuid.uuid4())) for candidate in candidates
+    )
+
+
 def _resolve_identifier(
     original: str,
     devices: GraphDevices,
@@ -488,6 +491,7 @@ def _resolve_identifier(
     autopilot: bool,
     unavailable: list[str],
 ) -> DeviceResolveInputResult:
+    pending_warnings: list[str] = []
     managed: tuple[LiveManagedDevice, ...] = ()
     if intune:
         managed = devices.find_managed_by_serial(original)
@@ -497,12 +501,27 @@ def _resolve_identifier(
             devices,
             entra=entra,
             autopilot=autopilot,
+            pending_warnings=tuple(pending_warnings),
         )
         return _finalize_result(original, candidates, unavailable)
 
     autopilot_matches: tuple[LiveAutopilotDevice, ...] = ()
     if autopilot:
-        autopilot_matches = devices.find_autopilot_by_serial(original)
+        try:
+            autopilot_matches = devices.find_autopilot_by_serial(original)
+        except _OPTIONAL_GRAPH_FAILURES as error:
+            if intune:
+                pending_warnings.append(_autopilot_correlation_warning(error))
+            else:
+                raise
+        except _IncompleteAutopilotQuery:
+            if intune:
+                pending_warnings.append(
+                    "Autopilot correlation unavailable: results were truncated "
+                    "before discovery completed."
+                )
+            else:
+                raise
     if autopilot_matches and not intune:
         candidates = tuple(
             _candidate_from_autopilot_only(device) for device in autopilot_matches
@@ -541,6 +560,7 @@ def _resolve_identifier(
             devices,
             entra=entra,
             autopilot=autopilot,
+            pending_warnings=tuple(pending_warnings),
         )
         return _finalize_result(original, candidates, unavailable)
 
@@ -551,6 +571,7 @@ def _resolve_identifier(
             devices,
             entra=entra,
             autopilot=autopilot,
+            pending_warnings=tuple(pending_warnings),
         )
         return _finalize_result(original, candidates, unavailable)
 
@@ -564,12 +585,47 @@ def _resolve_identifier(
     )
 
 
+_OPTIONAL_GRAPH_FAILURES = (
+    GraphNotConnectedError,
+    GraphPermissionError,
+    GraphNetworkError,
+    GraphRequestError,
+)
+
+
+def _entra_correlation_warning(error: Exception) -> str:
+    if isinstance(error, GraphPermissionError):
+        return f"Entra correlation unavailable: {error.details.message}"
+    if isinstance(error, GraphRequestError):
+        return f"Entra correlation unavailable: {error.details.message}"
+    if isinstance(error, GraphNetworkError):
+        return "Entra correlation unavailable: Microsoft Graph could not be reached."
+    if isinstance(error, GraphNotConnectedError):
+        return f"Entra correlation unavailable: {error}"
+    return "Entra correlation unavailable."
+
+
+def _autopilot_correlation_warning(error: Exception) -> str:
+    if isinstance(error, GraphPermissionError):
+        return f"Autopilot correlation unavailable: {error.details.message}"
+    if isinstance(error, GraphRequestError):
+        return f"Autopilot correlation unavailable: {error.details.message}"
+    if isinstance(error, GraphNetworkError):
+        return (
+            "Autopilot correlation unavailable: Microsoft Graph could not be reached."
+        )
+    if isinstance(error, GraphNotConnectedError):
+        return f"Autopilot correlation unavailable: {error}"
+    return "Autopilot correlation unavailable."
+
+
 def _correlate_managed_candidates(
     managed_devices: tuple[LiveManagedDevice, ...],
     devices: GraphDevices,
     *,
     entra: bool,
     autopilot: bool,
+    pending_warnings: tuple[str, ...] = (),
 ) -> tuple[DeviceResolveCandidate, ...]:
     seen_intune: set[str] = set()
     candidates: list[DeviceResolveCandidate] = []
@@ -580,35 +636,53 @@ def _correlate_managed_candidates(
         directory: LiveDirectoryDevice | None = None
         autopilot_device: LiveAutopilotDevice | None = None
         conflicts: list[str] = []
+        correlation_warnings = list(pending_warnings)
 
         if entra and managed.azure_ad_device_id:
-            matches = devices.find_directory_by_device_id(managed.azure_ad_device_id)
-            if len(matches) > 1:
-                conflicts.append(
-                    "Multiple Entra directory devices share this azureADDeviceId."
+            try:
+                matches = devices.find_directory_by_device_id(
+                    managed.azure_ad_device_id
                 )
-            elif len(matches) == 1:
-                directory = matches[0]
+            except _OPTIONAL_GRAPH_FAILURES as error:
+                correlation_warnings.append(_entra_correlation_warning(error))
+            else:
+                if len(matches) > 1:
+                    conflicts.append(
+                        "Multiple Entra directory devices share this azureADDeviceId."
+                    )
+                elif len(matches) == 1:
+                    directory = matches[0]
 
         if autopilot and managed.serial_number:
-            autopilot_matches = devices.find_autopilot_by_serial(
-                managed.serial_number
-            )
-            picked, ambiguous = _pick_autopilot_for_managed(
-                managed,
-                autopilot_matches,
-            )
-            if ambiguous:
-                conflicts.append(
-                    "Autopilot serial correlation is ambiguous across multiple records."
+            try:
+                autopilot_matches = devices.find_autopilot_by_serial(
+                    managed.serial_number
                 )
-            autopilot_device = picked
+            except _OPTIONAL_GRAPH_FAILURES as error:
+                correlation_warnings.append(_autopilot_correlation_warning(error))
+            except _IncompleteAutopilotQuery:
+                correlation_warnings.append(
+                    "Autopilot correlation unavailable: results were truncated "
+                    "before discovery completed."
+                )
+            else:
+                picked, ambiguous = _pick_autopilot_for_managed(
+                    managed,
+                    autopilot_matches,
+                )
+                if ambiguous:
+                    conflicts.append(
+                        "Autopilot serial correlation is ambiguous across "
+                        "multiple records."
+                    )
+                autopilot_device = picked
 
         candidate = _candidate_from_managed(
             managed,
             directory=directory,
             autopilot=autopilot_device,
             extra_conflicts=tuple(conflicts),
+            correlation_warnings=tuple(correlation_warnings),
         )
         candidates.append(candidate)
     return tuple(candidates)
@@ -651,6 +725,7 @@ def _candidate_from_managed(
     directory: LiveDirectoryDevice | None,
     autopilot: LiveAutopilotDevice | None,
     extra_conflicts: tuple[str, ...],
+    correlation_warnings: tuple[str, ...] = (),
 ) -> DeviceResolveCandidate:
     conflicts = list(extra_conflicts)
     entra_device_id = managed.azure_ad_device_id
@@ -704,6 +779,7 @@ def _candidate_from_managed(
         source_autopilot=autopilot is not None,
         has_identity_conflict=bool(conflicts),
         conflict_messages=tuple(conflicts),
+        correlation_warnings=correlation_warnings,
     )
 
 
@@ -765,7 +841,10 @@ def _finalize_result(
     if default_partial and all(not c.source_intune for c in candidates):
         status = DeviceResolveStatus.PARTIAL
     elif len(candidates) == 1 and not conflicted:
-        status = DeviceResolveStatus.RESOLVED
+        if candidates[0].correlation_warnings:
+            status = DeviceResolveStatus.PARTIAL
+        else:
+            status = DeviceResolveStatus.RESOLVED
     elif len(candidates) > 1:
         status = DeviceResolveStatus.MULTIPLE
     else:
