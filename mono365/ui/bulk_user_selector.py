@@ -13,6 +13,7 @@ from PyQt6.QtWidgets import (
     QLabel,
     QPlainTextEdit,
     QPushButton,
+    QSizePolicy,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -59,6 +60,7 @@ _USE_MODE_COPY = "copy"
 _USE_MODE_SUGGESTION = "suggestion"
 _SOURCE_FAMILY = "access.manage_group_memberships"
 _TABLE_MAX_HEIGHT = 200
+_TABLE_EXPANDED_MIN_HEIGHT = 280
 
 
 def target_identity_from_row(row: UpnResolutionRow) -> TargetIdentity:
@@ -108,6 +110,8 @@ class BulkUserSelectorWidget(QWidget):
         self._assisted_dialog: UpnAssistedReviewDialog | None = None
         self._assisted_search_generation = 0
         self._assisted_search_tenant_id = ""
+        self._table_expanded = False
+        self._table_layout_stretch = 0
 
         self._input = QPlainTextEdit()
         self._input.setPlaceholderText(
@@ -160,9 +164,36 @@ class BulkUserSelectorWidget(QWidget):
         layout.addLayout(buttons)
         layout.addWidget(self._status)
         layout.addWidget(self._summary)
-        layout.addWidget(self._table)
+        self._layout = layout
+        layout.addWidget(self._table, self._table_layout_stretch)
         layout.addLayout(bulk_row)
         self._update_action_states()
+
+    def set_table_expanded(self, expanded: bool) -> None:
+        """Give the results table more vertical space (Users workflow page)."""
+        if expanded == self._table_expanded:
+            return
+        self._table_expanded = expanded
+        if expanded:
+            self._table.setMaximumHeight(16777215)
+            self._table.setMinimumHeight(_TABLE_EXPANDED_MIN_HEIGHT)
+            policy = QSizePolicy(
+                QSizePolicy.Policy.Expanding,
+                QSizePolicy.Policy.Expanding,
+            )
+            self._table.setSizePolicy(policy)
+            self._table_layout_stretch = 1
+        else:
+            self._table.setMaximumHeight(_TABLE_MAX_HEIGHT)
+            self._table.setMinimumHeight(0)
+            policy = QSizePolicy(
+                QSizePolicy.Policy.Expanding,
+                QSizePolicy.Policy.Preferred,
+            )
+            self._table.setSizePolicy(policy)
+            self._table_layout_stretch = 0
+        self._layout.removeWidget(self._table)
+        self._layout.insertWidget(4, self._table, self._table_layout_stretch)
 
     def bind_controller(self, controller: UpnResolverController) -> None:
         self._controller = controller

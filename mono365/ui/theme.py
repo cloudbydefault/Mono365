@@ -259,5 +259,14 @@ def apply_theme(application: QApplication) -> None:
             background: {COLORS["surface_raised"]};
             color: {COLORS["accent"]};
         }}
+        QLabel#WorkflowStepActive {{
+            color: {COLORS["text"]};
+            border-bottom: 2px solid {COLORS["accent"]};
+            padding-bottom: 4px;
+        }}
+        QLabel#WorkflowStepInactive {{
+            color: {COLORS["muted"]};
+            padding-bottom: 6px;
+        }}
         """
     )

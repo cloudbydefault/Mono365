@@ -1,4 +1,4 @@
-"""Manage direct group memberships — resolve users first, then group changes."""
+"""Manage direct group memberships — internal Users → Memberships workflow."""
 
 from __future__ import annotations
 
@@ -10,6 +10,8 @@ from PyQt6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPushButton,
+    QSizePolicy,
+    QStackedWidget,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -17,6 +19,7 @@ from PyQt6.QtWidgets import (
 )
 
 from mono365.graph.session import GraphSessionService
+from mono365.targets.models import TargetIdentity
 from mono365.tools.group_compare import GroupCopyEligibility
 from mono365.ui.bulk_user_selector import BulkUserSelectorWidget
 from mono365.ui.group_management_state import (
@@ -29,6 +32,36 @@ from mono365.ui.upn_resolver_state import UpnResolverController
 
 _GROUP_ID_ROLE = Qt.ItemDataRole.UserRole + 1
 _ELIGIBILITY_ROLE = Qt.ItemDataRole.UserRole + 2
+_MEMBERSHIP_TABLE_MIN_HEIGHT = 330
+
+WORKFLOW_PAGE_USERS = 0
+WORKFLOW_PAGE_MEMBERSHIPS = 1
+
+
+class _WorkflowStepIndicator(QWidget):
+    def __init__(self, *, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._labels: list[QLabel] = []
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(20)
+        for text in ("1 · Users", "2 · Memberships", "3 · Review"):
+            label = QLabel(text)
+            self._labels.append(label)
+            row.addWidget(label)
+        row.addStretch()
+        self.set_active(WORKFLOW_PAGE_USERS)
+
+    def set_active(self, index: int) -> None:
+        for step_index, label in enumerate(self._labels):
+            name = (
+                "WorkflowStepActive"
+                if step_index == index
+                else "WorkflowStepInactive"
+            )
+            label.setObjectName(name)
+            label.style().unpolish(label)
+            label.style().polish(label)
 
 
 class _GroupSelectionPanel(QGroupBox):
@@ -61,6 +94,7 @@ class _GroupSelectionPanel(QGroupBox):
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        self._configure_membership_table(True)
 
         search_row = QHBoxLayout()
         search_row.addWidget(self._query, 1)
@@ -71,6 +105,22 @@ class _GroupSelectionPanel(QGroupBox):
         layout.addLayout(search_row)
         layout.addWidget(self._status)
         layout.addWidget(self._table, 1)
+
+    def _configure_membership_table(self, workspace: bool) -> None:
+        if workspace:
+            self._table.setMinimumHeight(_MEMBERSHIP_TABLE_MIN_HEIGHT)
+            policy = QSizePolicy(
+                QSizePolicy.Policy.Expanding,
+                QSizePolicy.Policy.Expanding,
+            )
+            self._table.setSizePolicy(policy)
+        else:
+            self._table.setMinimumHeight(0)
+            policy = QSizePolicy(
+                QSizePolicy.Policy.Expanding,
+                QSizePolicy.Policy.Preferred,
+            )
+            self._table.setSizePolicy(policy)
 
     @property
     def search_button(self) -> QPushButton:
@@ -211,6 +261,24 @@ class _GroupSelectionPanel(QGroupBox):
         self._populating = False
 
 
+def _format_user_summary(identities: tuple[TargetIdentity, ...]) -> str:
+    names = [identity.display_label for identity in identities]
+    if not names:
+        return ""
+    if len(names) <= 3:
+        return " · ".join(names)
+    extra = len(names) - 3
+    return f"{names[0]} · {names[1]} · {names[2]} · +{extra} more"
+
+
+def _user_summary_tooltip(identities: tuple[TargetIdentity, ...]) -> str:
+    lines: list[str] = []
+    for identity in identities:
+        upn = identity.primary_identifier or identity.display_label
+        lines.append(upn)
+    return "\n".join(lines)
+
+
 class ManageGroupMembershipsView(QWidget):
     back_requested = pyqtSignal()
     review_prepare_requested = pyqtSignal(object, object, object)
@@ -234,29 +302,53 @@ class ManageGroupMembershipsView(QWidget):
         subtitle.setObjectName("Muted")
         subtitle.setWordWrap(True)
 
-        step1 = QLabel("1 · Users")
-        step1.setObjectName("Muted")
-        users_subtitle = QLabel(
-            "Paste display names, UPNs, emails or object IDs. "
-            "Mono365 resolves them against current Microsoft Graph data."
-        )
-        users_subtitle.setObjectName("Muted")
-        users_subtitle.setWordWrap(True)
+        self._step_indicator = _WorkflowStepIndicator()
+
         self._user_selector = BulkUserSelectorWidget()
+        self._user_selector.set_table_expanded(True)
         self._user_selector.selection_changed.connect(self._on_user_selection_changed)
         self._user_selector.cleared.connect(self._on_users_cleared)
 
-        step2 = QLabel("2 · Membership changes")
-        step2.setObjectName("Muted")
-        self._groups_hint = QLabel(
-            "Resolve and select at least one user to choose membership changes."
+        self._users_page = QWidget()
+        users_heading = QLabel("Users")
+        users_heading.setObjectName("PageTitle")
+        users_help = QLabel(
+            "Paste display names, UPNs, emails or object IDs. "
+            "Mono365 resolves them against current Microsoft Graph data."
         )
-        self._groups_hint.setObjectName("Muted")
-        self._groups_hint.setWordWrap(True)
+        users_help.setObjectName("Muted")
+        users_help.setWordWrap(True)
+        self._users_footer_status = QLabel("")
+        self._users_footer_status.setObjectName("Muted")
+        self._users_footer_status.setWordWrap(True)
+        self._continue_users = QPushButton("Continue with 0 users →")
+        self._continue_users.setObjectName("PrimaryAction")
+        self._continue_users.setEnabled(False)
+        self._continue_users.clicked.connect(self._continue_to_memberships)
+        users_footer = QHBoxLayout()
+        users_footer.addWidget(self._users_footer_status, 1)
+        users_footer.addWidget(self._continue_users)
+        users_layout = QVBoxLayout(self._users_page)
+        users_layout.setContentsMargins(0, 0, 0, 0)
+        users_layout.addWidget(users_heading)
+        users_layout.addWidget(users_help)
+        users_layout.addWidget(self._user_selector, 1)
+        users_layout.addLayout(users_footer)
 
-        self._groups_step = QWidget()
-        groups_layout = QVBoxLayout(self._groups_step)
-        groups_layout.setContentsMargins(0, 0, 0, 0)
+        self._memberships_page = QWidget()
+        members_heading = QLabel("Membership changes")
+        members_heading.setObjectName("PageTitle")
+        self._members_user_count = QLabel("")
+        self._members_user_count.setObjectName("Muted")
+        self._members_user_names = QLabel("")
+        self._members_user_names.setObjectName("Muted")
+        self._members_user_names.setWordWrap(True)
+        self._change_users = QPushButton("← Change users")
+        self._change_users.setFlat(True)
+        self._change_users.clicked.connect(self.show_users_page)
+        members_header = QHBoxLayout()
+        members_header.addStretch()
+        members_header.addWidget(self._change_users)
         self._add_panel = _GroupSelectionPanel("Add groups")
         self._remove_panel = _GroupSelectionPanel("Remove groups")
         self._add_panel.selection_changed.connect(self._sync_mutual_exclusion)
@@ -264,34 +356,47 @@ class ManageGroupMembershipsView(QWidget):
         panels = QHBoxLayout()
         panels.addWidget(self._add_panel, 1)
         panels.addWidget(self._remove_panel, 1)
-        groups_layout.addWidget(self._groups_hint)
-        groups_layout.addLayout(panels, 1)
-
-        step3 = QLabel("3 · Review")
-        step3.setObjectName("Muted")
-        self._review_summary = QLabel("")
-        self._review_summary.setObjectName("Muted")
+        self._members_back_users = QPushButton("← Users")
+        self._members_back_users.clicked.connect(self.show_users_page)
+        self._members_review_summary = QLabel("")
+        self._members_review_summary.setObjectName("Muted")
         self._scope_status = QLabel("")
         self._scope_status.setWordWrap(True)
         self._scope_status.setObjectName("Muted")
-        self._review = QPushButton("Review in Action Center")
+        self._review = QPushButton("Review in Action Center →")
         self._review.setEnabled(False)
         self._review.clicked.connect(self._request_review)
+        members_footer = QHBoxLayout()
+        members_footer.addWidget(self._members_back_users)
+        members_footer.addWidget(self._members_review_summary, 1)
+        members_footer.addWidget(self._review)
+        members_layout = QVBoxLayout(self._memberships_page)
+        members_layout.setContentsMargins(0, 0, 0, 0)
+        members_layout.addWidget(members_heading)
+        members_layout.addWidget(self._members_user_count)
+        members_layout.addWidget(self._members_user_names)
+        members_layout.addLayout(members_header)
+        members_layout.addLayout(panels, 1)
+        members_layout.addWidget(self._scope_status)
+        members_layout.addLayout(members_footer)
+
+        self._workflow_stack = QStackedWidget()
+        self._workflow_stack.addWidget(self._users_page)
+        self._workflow_stack.addWidget(self._memberships_page)
 
         layout = QVBoxLayout(self)
         layout.addWidget(back, alignment=Qt.AlignmentFlag.AlignLeft)
         layout.addWidget(title)
         layout.addWidget(subtitle)
-        layout.addWidget(step1)
-        layout.addWidget(users_subtitle)
-        layout.addWidget(self._user_selector)
-        layout.addWidget(step2)
-        layout.addWidget(self._groups_step, 1)
-        layout.addWidget(step3)
-        layout.addWidget(self._review_summary)
-        layout.addWidget(self._scope_status)
-        layout.addWidget(self._review, alignment=Qt.AlignmentFlag.AlignRight)
-        self._set_groups_step_enabled(False)
+        layout.addWidget(self._step_indicator)
+        layout.addWidget(self._workflow_stack, 1)
+        self._add_panel.set_search_enabled(False)
+        self._remove_panel.set_search_enabled(False)
+        self.show_users_page()
+
+    @property
+    def workflow_page(self) -> int:
+        return self._workflow_stack.currentIndex()
 
     def bind_services(
         self,
@@ -318,7 +423,20 @@ class ManageGroupMembershipsView(QWidget):
         group_search.search_failed.connect(self._search_failed)
         self._update_groups_policy()
 
+    def show_users_page(self) -> None:
+        self._workflow_stack.setCurrentIndex(WORKFLOW_PAGE_USERS)
+        self._step_indicator.set_active(WORKFLOW_PAGE_USERS)
+        self._user_selector.set_table_expanded(True)
+        self._update_users_continue_state()
+
+    def show_memberships_page(self) -> None:
+        self._workflow_stack.setCurrentIndex(WORKFLOW_PAGE_MEMBERSHIPS)
+        self._step_indicator.set_active(WORKFLOW_PAGE_MEMBERSHIPS)
+        self._update_membership_header()
+        self._update_review_state()
+
     def focus_users_input(self) -> None:
+        self.show_users_page()
         self._user_selector.focus_input()
 
     def on_page_hidden(self) -> None:
@@ -344,7 +462,12 @@ class ManageGroupMembershipsView(QWidget):
         )
         if not connected or not users_read:
             self._clear_group_selections()
+            self.show_users_page()
+        elif self._user_selector._batch_stale:
+            self.show_users_page()
         self._update_groups_policy()
+        self._update_users_continue_state()
+        self._update_review_state()
 
     def set_exchange_executable(self, executable: bool) -> None:
         if self._exchange_executable and not executable:
@@ -361,14 +484,10 @@ class ManageGroupMembershipsView(QWidget):
         self._exchange_executable = executable
         self._update_review_state()
 
-    def _set_groups_step_enabled(self, enabled: bool) -> None:
-        self._groups_step.setEnabled(enabled)
-        if not enabled:
-            self._groups_hint.setText(
-                "Resolve and select at least one user to choose membership changes."
-            )
-        else:
-            self._groups_hint.setText("")
+    def _continue_to_memberships(self) -> None:
+        if not self._user_selector.has_confirmed_selected_users():
+            return
+        self.show_memberships_page()
 
     def _clear_group_selections(self) -> None:
         self._add_panel.clear_selections()
@@ -377,17 +496,52 @@ class ManageGroupMembershipsView(QWidget):
         self._remove_panel.clear_results()
 
     def _on_user_selection_changed(self) -> None:
-        has_users = self._user_selector.has_confirmed_selected_users()
-        self._set_groups_step_enabled(has_users)
+        if (
+            self._user_selector._batch_stale
+            and self.workflow_page == WORKFLOW_PAGE_MEMBERSHIPS
+        ):
+            self.show_users_page()
         self._update_groups_policy()
+        self._update_users_continue_state()
+        if self.workflow_page == WORKFLOW_PAGE_MEMBERSHIPS:
+            self._update_membership_header()
         self._update_review_state()
         self.user_selection_changed.emit()
 
     def _on_users_cleared(self) -> None:
         self._clear_group_selections()
         self._scope_status.clear()
-        self._set_groups_step_enabled(False)
+        self.show_users_page()
+        self._update_users_continue_state()
         self._update_review_state()
+
+    def _update_users_continue_state(self) -> None:
+        count = self._user_selector.selected_action_user_count()
+        unresolved = self._user_selector.unresolved_input_count()
+        noun = "user" if count == 1 else "users"
+        self._continue_users.setText(f"Continue with {count} {noun} →")
+        self._continue_users.setEnabled(count > 0)
+        status_parts: list[str] = []
+        if count:
+            status_parts.append(f"{count} users selected")
+        if unresolved:
+            status_parts.append(f"{unresolved} unresolved inputs will be excluded")
+        self._users_footer_status.setText(" · ".join(status_parts))
+
+    def _update_membership_header(self) -> None:
+        identities = self._user_selector.build_target_identities()
+        count = len(identities)
+        self._members_user_count.setText(f"{count} users selected")
+        summary = _format_user_summary(identities)
+        self._members_user_names.setText(summary)
+        self._members_user_names.setToolTip(_user_summary_tooltip(identities))
+        unresolved = self._user_selector.unresolved_input_count()
+        if unresolved:
+            self._scope_status.setText(f"{unresolved} unresolved inputs excluded")
+        elif self._scope_status.text().startswith(
+            ("Selected users:", "Select at least")
+        ):
+            self._scope_status.clear()
 
     def _update_groups_policy(self) -> None:
         enabled = (
@@ -447,12 +601,15 @@ class ManageGroupMembershipsView(QWidget):
         add_count = len(self._add_panel.selected_group_ids)
         remove_count = len(self._remove_panel.selected_group_ids)
         unresolved = self._user_selector.unresolved_input_count()
-        parts = [f"{user_count} users", f"Add {add_count} groups", f"Remove {remove_count} groups"]
-        self._review_summary.setText(" · ".join(parts))
-        if unresolved:
-            self._scope_status.setText(
-                f"Selected users: {user_count} · Unresolved inputs excluded: {unresolved}"
-            )
+        parts = [
+            f"{user_count} users",
+            f"Add {add_count} groups",
+            f"Remove {remove_count} groups",
+        ]
+        self._members_review_summary.setText(" · ".join(parts))
+        if unresolved and self.workflow_page == WORKFLOW_PAGE_MEMBERSHIPS:
+            if not self._scope_status.text():
+                self._scope_status.setText(f"{unresolved} unresolved inputs excluded")
         has_groups = bool(add_count or remove_count)
         self._review.setEnabled(
             user_count > 0

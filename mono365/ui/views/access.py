@@ -82,6 +82,7 @@ class AccessView(QWidget):
 
     def open_manage_group_memberships(self) -> None:
         self._stack.setCurrentWidget(self.manage_group_memberships_view)
+        self.manage_group_memberships_view.show_users_page()
 
     def _leave_manage_group_memberships(self) -> None:
         self.manage_group_memberships_view.on_page_hidden()
