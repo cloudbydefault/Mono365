@@ -15,6 +15,7 @@ from mono365.actions.definitions import (
     ACTION_COPY_GROUP_MEMBERSHIPS,
     ACTION_CREATE_TAP,
     ACTION_DISABLE_USERS,
+    ACTION_MANAGE_GROUP_MEMBERSHIPS,
     ACTION_OFFBOARD_USERS,
     ACTION_RESET_PASSWORD,
     ACTION_REVOKE_SESSIONS,
@@ -25,6 +26,13 @@ from mono365.actions.group_membership_copy import (
     capabilities_for_copy_scope,
 )
 from mono365.actions.group_membership_copy_execution import execute_copy_group_memberships
+from mono365.actions.group_membership_management import (
+    GroupMembershipManagementScope,
+    capabilities_for_management_scope,
+)
+from mono365.actions.group_membership_management_execution import (
+    execute_manage_group_memberships,
+)
 from mono365.actions.offboarding_config import (
     OffboardingOptions,
     validate_offboarding_execution,
@@ -128,6 +136,41 @@ class ActionEngine:
         return (
             plan.with_targets((plan_target,))
             .with_required_capabilities(capabilities_for_copy_scope(scope))
+            .with_status(ActionStatus.DRAFT)
+        )
+
+    def create_manage_group_memberships_plan(
+        self,
+        session: GraphSession,
+        scope: GroupMembershipManagementScope,
+        live_users: dict[str, LiveUser],
+    ) -> ActionPlan:
+        plan = self.create_plan(ACTION_MANAGE_GROUP_MEMBERSHIPS, session)
+        add_count = len(scope.add_items)
+        remove_count = len(scope.remove_items)
+        preview_targets: list[ActionPlanTarget] = []
+        for user in scope.targets:
+            live = live_users.get(user.object_id.casefold())
+            target = ActionTarget(
+                target_type="user",
+                object_id=user.object_id,
+                display_name=user.display_name,
+                user_principal_name=user.user_principal_name,
+                origin=ActionTargetOrigin.SNAPSHOT,
+                live_user=live,
+            )
+            preview_targets.append(
+                ActionPlanTarget(
+                    target=target,
+                    eligibility=TargetEligibility.ELIGIBLE,
+                    live_state="Resolved" if live is not None else "Unresolved",
+                    current_state="Membership state resolved at preview",
+                    planned_change=f"Add {add_count} · Remove {remove_count} memberships",
+                )
+            )
+        return (
+            plan.with_targets(tuple(preview_targets))
+            .with_required_capabilities(capabilities_for_management_scope(scope))
             .with_status(ActionStatus.DRAFT)
         )
 
@@ -285,6 +328,7 @@ class ActionEngine:
         graph_client: GraphClient | None = None,
         exchange: ExchangeSessionService | None = None,
         group_copy_scope: GroupMembershipCopyScope | None = None,
+        group_management_scope: GroupMembershipManagementScope | None = None,
     ) -> tuple[ActionPlan, ActionExecutionResult, tuple[EphemeralCredential, ...]]:
         if plan.execution_started:
             if plan.status is not ActionStatus.EXECUTING:
@@ -398,6 +442,21 @@ class ActionEngine:
                 step_results = execute_copy_group_memberships(
                     item.target,
                     group_copy_scope,
+                    mutation,
+                    users,
+                    graph_client,
+                    session_tenant_id=session.tenant_id,
+                    exchange=exchange,
+                )
+                results.extend(step_results)
+            elif running.action_id == ACTION_MANAGE_GROUP_MEMBERSHIPS:
+                if group_management_scope is None:
+                    raise ValueError("Manage group memberships scope is missing.")
+                if graph_client is None:
+                    raise ValueError("Graph client is required for manage memberships.")
+                step_results = execute_manage_group_memberships(
+                    item.target,
+                    group_management_scope,
                     mutation,
                     users,
                     graph_client,
@@ -736,6 +795,17 @@ def _preview_targets(
                 "usable TAP for this user.",
             )
         if plan.action_id == ACTION_COPY_GROUP_MEMBERSHIPS:
+            preview.append(
+                ActionPlanTarget(
+                    target=target,
+                    eligibility=TargetEligibility.ELIGIBLE,
+                    live_state=_live_state(target),
+                    current_state=item.current_state,
+                    planned_change=item.planned_change,
+                )
+            )
+            continue
+        if plan.action_id == ACTION_MANAGE_GROUP_MEMBERSHIPS:
             preview.append(
                 ActionPlanTarget(
                     target=target,

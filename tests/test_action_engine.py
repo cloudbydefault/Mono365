@@ -84,6 +84,7 @@ def test_registry_has_unique_v05_actions() -> None:
     ids = {item.action_id for item in registry.all()}
     from mono365.actions.definitions import (
         ACTION_COPY_GROUP_MEMBERSHIPS,
+        ACTION_MANAGE_GROUP_MEMBERSHIPS,
         ACTION_OFFBOARD_USERS,
     )
 
@@ -94,6 +95,7 @@ def test_registry_has_unique_v05_actions() -> None:
         ACTION_CREATE_TAP,
         ACTION_OFFBOARD_USERS,
         ACTION_COPY_GROUP_MEMBERSHIPS,
+        ACTION_MANAGE_GROUP_MEMBERSHIPS,
     }
 
 
