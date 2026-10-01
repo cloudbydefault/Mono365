@@ -147,6 +147,15 @@ def test_review_disabled_without_selection(qapp) -> None:
     assert not view._review.isEnabled()
 
 
+def test_subtitle_mentions_action_center_not_later_pass(qapp) -> None:
+    from PyQt6.QtWidgets import QLabel
+
+    view = ManageAccessPackagesView()
+    text = " ".join(label.text() for label in view.findChildren(QLabel))
+    assert "wired in a later pass" not in text.lower()
+    assert "review the changes in Action Center" in text
+
+
 def test_assign_panel_no_search_button(qapp) -> None:
     panel = _AssignPackagesPanel()
     assert panel._show_all.text() == "Show all"

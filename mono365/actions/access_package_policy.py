@@ -26,10 +26,17 @@ def policy_expiration_summary(policy: dict[str, object]) -> str | None:
     typ = _text(expiration.get("type"))
     if not typ:
         return "Expiration configured"
+    typ_key = typ.casefold()
+    if typ_key == "noexpiration":
+        return "No expiration"
     end = expiration.get("endDateTime")
+    if typ_key == "afterdatetime" and isinstance(end, str) and end:
+        return f"Ends {end}"
+    duration = expiration.get("duration")
+    if typ_key == "afterduration" and duration is not None:
+        return f"Duration {duration}"
     if isinstance(end, str) and end:
         return f"{typ} · ends {end}"
-    duration = expiration.get("duration")
     if duration is not None:
         return f"{typ} · duration {duration}"
     return typ

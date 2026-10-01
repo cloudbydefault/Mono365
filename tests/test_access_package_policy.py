@@ -134,5 +134,23 @@ def test_expiration_summary_preserved() -> None:
     summary = policy_expiration_summary(
         {"expiration": {"type": "afterDuration", "duration": "P365D"}}
     )
-    assert summary is not None
-    assert "afterDuration" in summary
+    assert summary == "Duration P365D"
+
+
+def test_no_expiration_renders_human_readable() -> None:
+    summary = policy_expiration_summary(
+        {"expiration": {"type": "noExpiration"}}
+    )
+    assert summary == "No expiration"
+
+
+def test_after_datetime_renders_human_readable() -> None:
+    summary = policy_expiration_summary(
+        {
+            "expiration": {
+                "type": "afterDateTime",
+                "endDateTime": "2026-12-31T00:00:00Z",
+            }
+        }
+    )
+    assert summary == "Ends 2026-12-31T00:00:00Z"

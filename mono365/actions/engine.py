@@ -809,28 +809,54 @@ def _preview_targets(
     for item in plan.targets:
         target = item.target
         if missing_capabilities:
-            preview.append(
-                ActionPlanTarget(
-                    target=target,
-                    eligibility=TargetEligibility.BLOCKED_PERMISSION,
-                    live_state=_live_state(target),
-                    current_state="—",
-                    planned_change=_planned_change(plan.action_id),
-                    block_reason="Required action permissions are not available.",
+            if plan.action_id == ACTION_MANAGE_ACCESS_PACKAGES:
+                preview.append(
+                    ActionPlanTarget(
+                        target=target,
+                        eligibility=TargetEligibility.BLOCKED_PERMISSION,
+                        live_state=_live_state(target),
+                        current_state=item.current_state,
+                        planned_change=item.planned_change,
+                        block_reason="Required action permissions are not available.",
+                        warnings=item.warnings,
+                    )
                 )
-            )
+            else:
+                preview.append(
+                    ActionPlanTarget(
+                        target=target,
+                        eligibility=TargetEligibility.BLOCKED_PERMISSION,
+                        live_state=_live_state(target),
+                        current_state="—",
+                        planned_change=_planned_change(plan.action_id),
+                        block_reason="Required action permissions are not available.",
+                    )
+                )
             continue
         if not target.is_resolved:
-            preview.append(
-                ActionPlanTarget(
-                    target=target,
-                    eligibility=TargetEligibility.BLOCKED_UNRESOLVED,
-                    live_state="Unresolved",
-                    current_state="—",
-                    planned_change=_planned_change(plan.action_id),
-                    block_reason=target.resolution_error or "Target is unresolved.",
+            if plan.action_id == ACTION_MANAGE_ACCESS_PACKAGES:
+                preview.append(
+                    ActionPlanTarget(
+                        target=target,
+                        eligibility=TargetEligibility.BLOCKED_UNRESOLVED,
+                        live_state="Unresolved",
+                        current_state=item.current_state,
+                        planned_change=item.planned_change,
+                        block_reason=target.resolution_error or "Target is unresolved.",
+                        warnings=item.warnings,
+                    )
                 )
-            )
+            else:
+                preview.append(
+                    ActionPlanTarget(
+                        target=target,
+                        eligibility=TargetEligibility.BLOCKED_UNRESOLVED,
+                        live_state="Unresolved",
+                        current_state="—",
+                        planned_change=_planned_change(plan.action_id),
+                        block_reason=target.resolution_error or "Target is unresolved.",
+                    )
+                )
             continue
         if plan.action_id == ACTION_REVOKE_SESSIONS:
             external_reason = revoke_sessions_block_reason(target.live_user)
@@ -971,6 +997,19 @@ def _preview_targets(
                     live_state=_live_state(target),
                     current_state=item.current_state,
                     planned_change=item.planned_change,
+                )
+            )
+            continue
+        if plan.action_id == ACTION_MANAGE_ACCESS_PACKAGES:
+            preview.append(
+                ActionPlanTarget(
+                    target=target,
+                    eligibility=item.eligibility,
+                    live_state=_live_state(target),
+                    current_state=item.current_state,
+                    planned_change=item.planned_change,
+                    block_reason=item.block_reason,
+                    warnings=item.warnings,
                 )
             )
             continue

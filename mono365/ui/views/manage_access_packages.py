@@ -563,8 +563,8 @@ class ManageAccessPackagesView(QWidget):
         title = QLabel("Manage Access Packages")
         title.setObjectName("PageTitle")
         subtitle = QLabel(
-            "Resolve users, then choose access packages and assignment policies to "
-            "assign or remove. Review and execution are wired in a later pass."
+            "Resolve users, choose access packages and assignment policies, then "
+            "review the changes in Action Center."
         )
         subtitle.setObjectName("Muted")
         subtitle.setWordWrap(True)
