@@ -445,44 +445,24 @@ class ActionEngine:
                 raise ValueError("Manage access packages scope is missing.")
             if graph_client is None:
                 raise ValueError("Graph client is required for manage access packages.")
-            for item in running.targets:
-                if item.eligibility is TargetEligibility.NO_CHANGE:
-                    results.append(
-                        ActionTargetResult(
-                            target=item.target,
-                            outcome=TargetOutcome.NO_CHANGE,
-                            verification=VerificationState.NOT_APPLICABLE,
-                            pre_state=item.current_state,
-                            requested_change=item.planned_change,
-                        )
-                    )
-                    continue
-                if item.eligibility is not TargetEligibility.ELIGIBLE:
-                    results.append(
-                        ActionTargetResult(
-                            target=item.target,
-                            outcome=TargetOutcome.BLOCKED,
-                            verification=VerificationState.NOT_APPLICABLE,
-                            safe_error=item.block_reason,
-                        )
-                    )
-            eligible_targets = tuple(
-                item.target
+            if any(
+                item.eligibility
+                not in {TargetEligibility.ELIGIBLE, TargetEligibility.NO_CHANGE}
                 for item in running.targets
-                if item.eligibility is TargetEligibility.ELIGIBLE
-            )
-            if eligible_targets:
-                results.extend(
-                    execute_manage_access_packages_scope(
-                        eligible_targets,
-                        access_package_management_scope,
-                        mutation,
-                        users,
-                        graph_client,
-                        session_tenant_id=session.tenant_id,
-                        granted_capabilities=session.granted_capabilities,
-                    )
+            ):
+                raise ValueError("Plan is not eligible for execution.")
+            execution_targets = tuple(item.target for item in running.targets)
+            results.extend(
+                execute_manage_access_packages_scope(
+                    execution_targets,
+                    access_package_management_scope,
+                    mutation,
+                    users,
+                    graph_client,
+                    session_tenant_id=session.tenant_id,
+                    granted_capabilities=session.granted_capabilities,
                 )
+            )
         elif running.action_id == ACTION_MANAGE_GROUP_MEMBERSHIPS:
             if group_management_scope is None:
                 raise ValueError("Manage group memberships scope is missing.")
