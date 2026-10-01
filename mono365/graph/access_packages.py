@@ -4,21 +4,23 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+
 from mono365.graph.capabilities import GraphCapability
 from mono365.graph.client import GraphClient
+from mono365.graph.entitlement_management_read import (
+    DELIVERED_CANONICAL,
+    DELIVERED_FILTER_VALUE,
+    PACKAGE_DISCOVERY_NETWORK,
+    PACKAGE_DISCOVERY_NO_TOKEN,
+    PACKAGE_DISCOVERY_PERMISSION,
+    PACKAGE_DISCOVERY_UNEXPECTED,
+    fetch_entitlement_collection,
+)
 from mono365.graph.errors import (
     GraphNetworkError,
     GraphNotConnectedError,
     GraphPermissionError,
     GraphRequestError,
-)
-from mono365.graph.offboarding_advanced_read import (
-    _DELIVERED_CANONICAL,
-    _DELIVERED_FILTER_VALUE,
-    _PACKAGE_DISCOVERY_NETWORK,
-    _PACKAGE_DISCOVERY_NO_TOKEN,
-    _PACKAGE_DISCOVERY_PERMISSION,
-    _PACKAGE_DISCOVERY_UNEXPECTED,
 )
 
 logger = logging.getLogger(__name__)
@@ -26,6 +28,24 @@ logger = logging.getLogger(__name__)
 _ACCESS_PACKAGES_PATH = "/identityGovernance/entitlementManagement/accessPackages"
 _ASSIGNMENT_REQUESTS_PATH = (
     "/identityGovernance/entitlementManagement/assignmentRequests"
+)
+
+_IN_PROGRESS_REQUEST_STATES = frozenset(
+    {
+        "submitted",
+        "pendingapproval",
+        "delivering",
+        "scheduled",
+        "partiallydelivered",
+    }
+)
+_TERMINAL_REQUEST_STATES = frozenset(
+    {
+        "delivered",
+        "deliveryfailed",
+        "denied",
+        "canceled",
+    }
 )
 
 
@@ -37,10 +57,18 @@ class AccessPackageInfo:
 
 
 @dataclass(frozen=True, slots=True)
-class AccessPackagePolicyInfo:
+class AccessPackageParsedPolicy:
     policy_id: str
     display_name: str
     access_package_id: str
+    policy_record: dict[str, object]
+    expiration_summary: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class AccessPackageCatalogRow:
+    package: AccessPackageInfo
+    policies: tuple[AccessPackageParsedPolicy, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,6 +85,7 @@ class AccessPackageAssignmentInfo:
 class AccessPackageRequestInfo:
     request_id: str
     state: str
+    request_type: str
     target_id: str
     access_package_id: str
     assignment_policy_id: str
@@ -70,10 +99,64 @@ def _text(value: object) -> str:
     return value.strip() if isinstance(value, str) else ""
 
 
-def search_access_packages_by_display_name(
+def normalize_request_state(state: object) -> str:
+    return _text(state).casefold()
+
+
+def request_is_in_progress(state: object) -> bool:
+    normalized = normalize_request_state(state)
+    return normalized in _IN_PROGRESS_REQUEST_STATES
+
+
+def request_state_is_unknown(state: object) -> bool:
+    normalized = normalize_request_state(state)
+    if not normalized:
+        return True
+    if normalized in _IN_PROGRESS_REQUEST_STATES:
+        return False
+    if normalized in _TERMINAL_REQUEST_STATES:
+        return False
+    return True
+
+
+def parse_catalog_row(row: dict[str, object]) -> AccessPackageCatalogRow | None:
+    package_id = _text(row.get("id"))
+    if not package_id:
+        return None
+    from mono365.actions.access_package_policy import policy_expiration_summary
+
+    package = AccessPackageInfo(
+        access_package_id=package_id,
+        display_name=_text(row.get("displayName")) or package_id,
+        is_hidden=bool(row.get("isHidden")),
+    )
+    policies_raw = row.get("assignmentPolicies")
+    if not isinstance(policies_raw, list):
+        return AccessPackageCatalogRow(package=package, policies=())
+    parsed: list[AccessPackageParsedPolicy] = []
+    for policy in policies_raw:
+        if not isinstance(policy, dict):
+            continue
+        policy_id = _text(policy.get("id"))
+        if not policy_id:
+            continue
+        record = dict(policy)
+        parsed.append(
+            AccessPackageParsedPolicy(
+                policy_id=policy_id,
+                display_name=_text(policy.get("displayName")) or policy_id,
+                access_package_id=package_id,
+                policy_record=record,
+                expiration_summary=policy_expiration_summary(record),
+            )
+        )
+    return AccessPackageCatalogRow(package=package, policies=tuple(parsed))
+
+
+def search_access_package_catalog_rows(
     client: GraphClient,
     query: str,
-) -> tuple[tuple[AccessPackageInfo, ...], bool]:
+) -> tuple[tuple[AccessPackageCatalogRow, ...], bool]:
     needle = query.strip()
     if not needle:
         return (), True
@@ -84,85 +167,55 @@ def search_access_packages_by_display_name(
         "$top": "50",
     }
     rows, complete = _fetch_access_packages(client, params)
-    return _packages_from_rows(rows), complete
+    return _catalog_from_rows(rows), complete
+
+
+def fetch_all_access_package_catalog_rows(
+    client: GraphClient,
+) -> tuple[tuple[AccessPackageCatalogRow, ...], bool]:
+    params = {"$expand": "assignmentPolicies", "$top": "100"}
+    rows, complete = _fetch_access_packages(client, params)
+    return _catalog_from_rows(rows), complete
+
+
+def search_access_packages_by_display_name(
+    client: GraphClient,
+    query: str,
+) -> tuple[tuple[AccessPackageInfo, ...], bool]:
+    rows, complete = search_access_package_catalog_rows(client, query)
+    return tuple(row.package for row in rows), complete
 
 
 def list_all_access_packages(
     client: GraphClient,
 ) -> tuple[tuple[AccessPackageInfo, ...], bool]:
     rows, complete = fetch_all_access_package_catalog_rows(client)
-    return _packages_from_rows(rows), complete
+    return tuple(row.package for row in rows), complete
 
 
-def fetch_all_access_package_catalog_rows(
-    client: GraphClient,
-) -> tuple[tuple[dict[str, object], ...], bool]:
-    params = {"$expand": "assignmentPolicies", "$top": "100"}
-    return _fetch_access_packages(client, params)
-
-
-def policies_for_package_row(row: dict[str, object]) -> tuple[AccessPackagePolicyInfo, ...]:
-    package_id = _text(row.get("id"))
-    if not package_id:
+def policies_for_package_row(row: dict[str, object]) -> tuple[AccessPackageParsedPolicy, ...]:
+    parsed = parse_catalog_row(row)
+    if parsed is None:
         return ()
-    policies = row.get("assignmentPolicies")
-    if not isinstance(policies, list):
-        return ()
-    items: list[AccessPackagePolicyInfo] = []
-    for policy in policies:
-        if not isinstance(policy, dict):
-            continue
-        policy_id = _text(policy.get("id"))
-        if not policy_id:
-            continue
-        items.append(
-            AccessPackagePolicyInfo(
-                policy_id=policy_id,
-                display_name=_text(policy.get("displayName")) or policy_id,
-                access_package_id=package_id,
-            )
-        )
-    return tuple(items)
+    return parsed.policies
 
 
-def _packages_from_rows(
+def _catalog_from_rows(
     rows: tuple[dict[str, object], ...],
-) -> tuple[AccessPackageInfo, ...]:
-    packages: list[AccessPackageInfo] = []
+) -> tuple[AccessPackageCatalogRow, ...]:
+    catalog: list[AccessPackageCatalogRow] = []
     for row in rows:
-        package_id = _text(row.get("id"))
-        if not package_id:
-            continue
-        packages.append(
-            AccessPackageInfo(
-                access_package_id=package_id,
-                display_name=_text(row.get("displayName")) or package_id,
-                is_hidden=bool(row.get("isHidden")),
-            )
-        )
-    return tuple(packages)
+        parsed = parse_catalog_row(row)
+        if parsed is not None:
+            catalog.append(parsed)
+    return tuple(catalog)
 
 
 def _fetch_access_packages(
     client: GraphClient,
     params: dict[str, str],
 ) -> tuple[tuple[dict[str, object], ...], bool]:
-    from mono365.graph.offboarding_advanced_read import _fetch_collection_pages_with_params
-
-    try:
-        return _fetch_collection_pages_with_params(
-            client,
-            _ACCESS_PACKAGES_PATH,
-            params=params,
-            capability=GraphCapability.ENTITLEMENT_MANAGEMENT_READ,
-        )
-    except GraphNotConnectedError:
-        return _fetch_collection_pages_with_params(
-            client,
-            _ACCESS_PACKAGES_PATH,
-            params=params,
-            capability=GraphCapability.ENTITLEMENT_MANAGEMENT_READWRITE,
-        )
+    return fetch_entitlement_collection(client, _ACCESS_PACKAGES_PATH, params=params)
 
 
 def discover_delivered_assignments_for_user(
@@ -171,18 +224,20 @@ def discover_delivered_assignments_for_user(
     *,
     include_assignment_policy: bool = True,
 ) -> tuple[tuple[AccessPackageAssignmentInfo, ...], bool, str | None]:
-    from mono365.graph.offboarding_advanced_read import fetch_access_package_assignment_pages
-
     path = "/identityGovernance/entitlementManagement/assignments"
     expand = "target,accessPackage"
     if include_assignment_policy:
         expand = f"{expand},assignmentPolicy"
     params = {
         "$filter": (
-            f"target/objectId eq '{object_id}' and state eq '{_DELIVERED_FILTER_VALUE}'"
+            f"target/objectId eq '{object_id}' and state eq '{DELIVERED_FILTER_VALUE}'"
         ),
         "$expand": expand,
     }
+    from mono365.graph.offboarding_advanced_read import (
+        fetch_access_package_assignment_pages,
+    )
+
     try:
         rows, pages_complete = fetch_access_package_assignment_pages(
             client,
@@ -190,16 +245,16 @@ def discover_delivered_assignments_for_user(
             params,
         )
     except GraphNotConnectedError:
-        return (), False, _PACKAGE_DISCOVERY_NO_TOKEN
+        return (), False, PACKAGE_DISCOVERY_NO_TOKEN
     except GraphPermissionError as error:
-        return (), False, _format_error(_PACKAGE_DISCOVERY_PERMISSION, error.details.request_id)
+        return (), False, _format_error(PACKAGE_DISCOVERY_PERMISSION, error.details.request_id)
     except GraphNetworkError:
-        return (), False, _PACKAGE_DISCOVERY_NETWORK
+        return (), False, PACKAGE_DISCOVERY_NETWORK
     except GraphRequestError as error:
         return (), False, _format_error(error.details.message, error.details.request_id)
     except Exception:
         logger.exception("Unexpected Access Package assignment discovery failure")
-        return (), False, _PACKAGE_DISCOVERY_UNEXPECTED
+        return (), False, PACKAGE_DISCOVERY_UNEXPECTED
 
     items: list[AccessPackageAssignmentInfo] = []
     row_complete = True
@@ -209,11 +264,14 @@ def discover_delivered_assignments_for_user(
             row_complete = False
             continue
         package = row.get("accessPackage")
-        package_id = ""
-        package_name = assignment_id
-        if isinstance(package, dict):
-            package_id = _text(package.get("id")) or ""
-            package_name = _text(package.get("displayName")) or package_id or assignment_id
+        if not isinstance(package, dict):
+            row_complete = False
+            continue
+        package_id = _text(package.get("id"))
+        if not package_id:
+            row_complete = False
+            continue
+        package_name = _text(package.get("displayName")) or package_id
         policy = row.get("assignmentPolicy")
         policy_id: str | None = None
         policy_name: str | None = None
@@ -222,9 +280,9 @@ def discover_delivered_assignments_for_user(
             policy_name = _text(policy.get("displayName")) or policy_id
         state_raw = _text(row.get("state"))
         state = (
-            _DELIVERED_CANONICAL
-            if state_raw.casefold() == _DELIVERED_CANONICAL
-            else state_raw.casefold() or _DELIVERED_CANONICAL
+            DELIVERED_CANONICAL
+            if state_raw.casefold() == DELIVERED_CANONICAL
+            else state_raw.casefold() or DELIVERED_CANONICAL
         )
         items.append(
             AccessPackageAssignmentInfo(
@@ -239,10 +297,63 @@ def discover_delivered_assignments_for_user(
     return tuple(items), pages_complete and row_complete, None
 
 
-def _format_error(message: str, request_id: str | None) -> str:
-    if request_id:
-        return f"{message} (Request ID: {request_id})"
-    return message
+def discover_assignment_requests_for_package(
+    client: GraphClient,
+    access_package_id: str,
+) -> tuple[tuple[AccessPackageRequestInfo, ...], bool, str | None]:
+    escaped = _escape_odata_string(access_package_id)
+    params = {
+        "$filter": f"accessPackage/id eq '{escaped}'",
+        "$expand": "accessPackage,assignment",
+        "$top": "100",
+    }
+    try:
+        rows, complete = fetch_entitlement_collection(
+            client,
+            _ASSIGNMENT_REQUESTS_PATH,
+            params=params,
+        )
+    except GraphNotConnectedError:
+        return (), False, PACKAGE_DISCOVERY_NO_TOKEN
+    except GraphPermissionError as error:
+        return (), False, _format_error(PACKAGE_DISCOVERY_PERMISSION, error.details.request_id)
+    except GraphNetworkError:
+        return (), False, PACKAGE_DISCOVERY_NETWORK
+    except GraphRequestError as error:
+        return (), False, _format_error(error.details.message, error.details.request_id)
+    except Exception:
+        logger.exception("Unexpected assignment request discovery failure")
+        return (), False, PACKAGE_DISCOVERY_UNEXPECTED
+
+    requests: list[AccessPackageRequestInfo] = []
+    for row in rows:
+        parsed = _parse_request_row(row, default_package_id=access_package_id)
+        if parsed is not None:
+            requests.append(parsed)
+    return tuple(requests), complete, None
+
+
+def discover_matching_assignment_requests(
+    client: GraphClient,
+    *,
+    target_id: str,
+    access_package_id: str,
+    assignment_policy_id: str,
+) -> tuple[tuple[AccessPackageRequestInfo, ...], bool, str | None]:
+    rows, complete, error = discover_assignment_requests_for_package(
+        client,
+        access_package_id,
+    )
+    if error is not None:
+        return (), complete, error
+    matched = tuple(
+        row
+        for row in rows
+        if row.target_id.casefold() == target_id.casefold()
+        and row.access_package_id.casefold() == access_package_id.casefold()
+        and row.assignment_policy_id.casefold() == assignment_policy_id.casefold()
+    )
+    return matched, complete, None
 
 
 def active_assignment_request_exists(
@@ -252,45 +363,58 @@ def active_assignment_request_exists(
     access_package_id: str,
     assignment_policy_id: str,
 ) -> tuple[bool | None, bool]:
-    """Return (exists, complete). None means unreadable."""
-    escaped_pkg = _escape_odata_string(access_package_id)
-    escaped_policy = _escape_odata_string(assignment_policy_id)
-    escaped_target = _escape_odata_string(target_id)
-    params = {
-        "$filter": (
-            f"assignment/accessPackage/id eq '{escaped_pkg}' and "
-            f"assignment/assignmentPolicyId eq '{escaped_policy}' and "
-            f"assignment/targetId eq '{escaped_target}'"
-        ),
-        "$top": "25",
-    }
-    from mono365.graph.offboarding_advanced_read import _fetch_collection_pages_with_params
-
-    try:
-        try:
-            rows, complete = _fetch_collection_pages_with_params(
-                client,
-                _ASSIGNMENT_REQUESTS_PATH,
-                params=params,
-                capability=GraphCapability.ENTITLEMENT_MANAGEMENT_READ,
-            )
-        except GraphNotConnectedError:
-            rows, complete = _fetch_collection_pages_with_params(
-                client,
-                _ASSIGNMENT_REQUESTS_PATH,
-                params=params,
-                capability=GraphCapability.ENTITLEMENT_MANAGEMENT_READWRITE,
-            )
-    except (GraphPermissionError, GraphNotConnectedError, GraphNetworkError, GraphRequestError):
+    """Return (active exists, complete). None means unreadable."""
+    rows, complete, error = discover_matching_assignment_requests(
+        client,
+        target_id=target_id,
+        access_package_id=access_package_id,
+        assignment_policy_id=assignment_policy_id,
+    )
+    if error is not None:
         return None, False
-    active_states = {
-        "submitted",
-        "pendingapproval",
-        "delivering",
-        "scheduled",
-    }
     for row in rows:
-        state = _text(row.get("state")).casefold()
-        if state in active_states:
+        if request_is_in_progress(row.state):
             return True, complete
+        if request_state_is_unknown(row.state):
+            return None, complete
     return False, complete
+
+
+def _parse_request_row(
+    row: dict[str, object],
+    *,
+    default_package_id: str,
+) -> AccessPackageRequestInfo | None:
+    request_id = _text(row.get("id"))
+    if not request_id:
+        return None
+    state = _text(row.get("state")) or "unknown"
+    request_type = _text(row.get("requestType")) or ""
+    assignment = row.get("assignment")
+    if not isinstance(assignment, dict):
+        return None
+    target_id = _text(assignment.get("targetId"))
+    policy_id = _text(assignment.get("assignmentPolicyId"))
+    package_id = default_package_id
+    package_ref = assignment.get("accessPackage")
+    if isinstance(package_ref, dict):
+        package_id = _text(package_ref.get("id")) or package_id
+    package_top = row.get("accessPackage")
+    if isinstance(package_top, dict):
+        package_id = _text(package_top.get("id")) or package_id
+    if not target_id or not policy_id:
+        return None
+    return AccessPackageRequestInfo(
+        request_id=request_id,
+        state=state,
+        request_type=request_type,
+        target_id=target_id,
+        access_package_id=package_id,
+        assignment_policy_id=policy_id,
+    )
+
+
+def _format_error(message: str, request_id: str | None) -> str:
+    if request_id:
+        return f"{message} (Request ID: {request_id})"
+    return message

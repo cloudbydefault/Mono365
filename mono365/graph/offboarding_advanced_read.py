@@ -26,27 +26,15 @@ from mono365.graph.errors import (
 
 logger = logging.getLogger(__name__)
 
-_DELIVERED_FILTER_VALUE = "Delivered"
-_DELIVERED_CANONICAL = "delivered"
-
-_PACKAGE_DISCOVERY_PERMISSION = (
-    "Microsoft Graph denied Access Package discovery. The delegated permission "
-    "or signed-in administrator role may not permit Entitlement Management "
-    "assignment access."
+from mono365.graph.entitlement_management_read import (
+    DELIVERED_CANONICAL as _DELIVERED_CANONICAL,
+    DELIVERED_FILTER_VALUE as _DELIVERED_FILTER_VALUE,
+    PACKAGE_DISCOVERY_NETWORK as _PACKAGE_DISCOVERY_NETWORK,
+    PACKAGE_DISCOVERY_NO_TOKEN as _PACKAGE_DISCOVERY_NO_TOKEN,
+    PACKAGE_DISCOVERY_PERMISSION as _PACKAGE_DISCOVERY_PERMISSION,
+    PACKAGE_DISCOVERY_UNEXPECTED as _PACKAGE_DISCOVERY_UNEXPECTED,
+    fetch_collection_pages_with_params as _fetch_collection_pages_with_params_impl,
 )
-_PACKAGE_DISCOVERY_NETWORK = (
-    "Microsoft Graph could not be reached while discovering Access Package "
-    "assignments."
-)
-_PACKAGE_DISCOVERY_UNEXPECTED = (
-    "Access Package discovery failed due to an unexpected error."
-)
-_PACKAGE_DISCOVERY_NO_TOKEN = (
-    "Access Package discovery permission is not available in the current Mono365 "
-    "session. Sign out and reconnect after granting Entitlement Management "
-    "permissions."
-)
-
 
 def discover_manager(
     client: GraphClient,
@@ -205,7 +193,7 @@ def fetch_access_package_assignment_pages(
     path: str,
     params: dict[str, str],
 ) -> tuple[tuple[dict[str, object], ...], bool]:
-    """List Access Package assignments; fall back READ→READWRITE only on token failure."""
+    """Compatibility wrapper for Access Package assignment paging."""
     try:
         return _fetch_collection_pages_with_params(
             client,
@@ -418,9 +406,9 @@ def _fetch_collection_pages_with_params(
     params: dict[str, str],
     capability: GraphCapability,
 ) -> tuple[tuple[dict[str, object], ...], bool]:
-    query = "&".join(f"{key}={quote(value, safe='')}" for key, value in params.items())
-    return fetch_collection_pages(
+    return _fetch_collection_pages_with_params_impl(
         client,
-        f"{path}?{query}",
+        path,
+        params=params,
         capability=capability,
     )

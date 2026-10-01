@@ -28,6 +28,7 @@ class AccessPackageAssignItem:
     assignment_policy_id: str
     policy_display_name: str
     policy_kind: AccessPackagePolicyKind
+    policy_expiration_summary: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -39,9 +40,18 @@ class AccessPackageRemoveItem:
 @dataclass(frozen=True, slots=True)
 class AccessPackageRemoveAssignment:
     object_id: str
+    access_package_id: str
+    package_display_name: str
     assignment_id: str
     policy_id: str | None
     policy_display_name: str | None
+    assignment_state: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class AccessPackageTargetAssignments:
+    object_id: str
+    assignments: tuple[AccessPackageRemoveAssignment, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,8 +77,19 @@ class AccessPackageManagementScope:
     targets: tuple[AccessPackageManagementTarget, ...]
     assign_items: tuple[AccessPackageAssignItem, ...]
     remove_items: tuple[AccessPackageRemoveItem, ...]
-    remove_assignments_by_user: tuple[tuple[AccessPackageRemoveAssignment, ...], ...]
+    remove_assignments_by_target: tuple[AccessPackageTargetAssignments, ...]
     target_previews: tuple[AccessPackageTargetPreview, ...] = ()
+
+
+def remove_assignments_for_user(
+    scope: AccessPackageManagementScope,
+    object_id: str,
+) -> tuple[AccessPackageRemoveAssignment, ...]:
+    key = object_id.casefold()
+    for entry in scope.remove_assignments_by_target:
+        if entry.object_id.casefold() == key:
+            return entry.assignments
+    return ()
 
 
 def capabilities_for_access_package_scope(
