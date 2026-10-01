@@ -31,7 +31,8 @@ from mono365.actions.shared_mailbox_delegation_prepare import load_shared_mailbo
 from mono365.exchange.session import ExchangeSessionService
 from mono365.graph.session import GraphSessionService
 from mono365.targets.models import TargetIdentity
-from mono365.ui.bulk_user_selector import BulkUserSelectorWidget
+from mono365.ui.exchange_delegate_selector import ExchangeDelegateSelectorWidget
+from mono365.ui.exchange_delegate_search_state import ExchangeDelegateSearchController
 
 _PAGE_MAILBOXES = 0
 _PAGE_DELEGATES = 1
@@ -65,6 +66,7 @@ class SharedMailboxPermissionsView(QWidget):
         self._stack.addWidget(self._mailbox_page)
         self._stack.addWidget(self._delegate_page)
         self._stack.addWidget(self._permission_page)
+        self._stack.currentChanged.connect(self._on_workflow_page_changed)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(32, 30, 32, 30)
@@ -75,11 +77,39 @@ class SharedMailboxPermissionsView(QWidget):
         graph: GraphSessionService,
         exchange: ExchangeSessionService,
         user_resolver,
+        delegate_search: ExchangeDelegateSearchController,
     ) -> None:
         self._graph = graph
         self._exchange = exchange
-        self._user_selector.bind_controller(user_resolver)
-        self._user_selector.set_table_expanded(True)
+        self._delegate_selector.bind_services(delegate_search, user_resolver)
+
+    def set_graph_policy(
+        self,
+        *,
+        connected: bool,
+        users_read: bool,
+        graph_generation: int,
+        tenant_id: str | None,
+    ) -> None:
+        self._delegate_selector.set_graph_policy(
+            connected=connected,
+            users_read=users_read,
+            graph_generation=graph_generation,
+            tenant_id=tenant_id,
+        )
+
+    def set_exchange_policy(
+        self,
+        *,
+        connected: bool,
+        tenant_id: str | None,
+        exchange_epoch: int,
+    ) -> None:
+        self._delegate_selector.set_exchange_policy(
+            connected=connected,
+            tenant_id=tenant_id,
+            exchange_epoch=exchange_epoch,
+        )
 
     def set_exchange_executable(self, executable: bool) -> None:
         self._load_mailboxes_button.setEnabled(executable)
@@ -91,7 +121,7 @@ class SharedMailboxPermissionsView(QWidget):
         self._selected_mailbox_keys.clear()
         self._mailbox_table.setRowCount(0)
         self._mailbox_filter.clear()
-        self._user_selector.clear_all()
+        self._delegate_selector.clear_all()
         self._stack.setCurrentIndex(_PAGE_MAILBOXES)
 
     def _build_mailbox_page(self) -> QWidget:
@@ -137,15 +167,26 @@ class SharedMailboxPermissionsView(QWidget):
         page = QWidget()
         back = QPushButton("← Mailboxes")
         back.clicked.connect(lambda: self._stack.setCurrentIndex(_PAGE_MAILBOXES))
-        self._user_selector = BulkUserSelectorWidget()
-        continue_btn = QPushButton("Continue to permissions →")
-        continue_btn.clicked.connect(self._goto_permissions)
+        self._delegate_selector = ExchangeDelegateSelectorWidget()
+        self._delegate_continue = QPushButton("Continue to permissions →")
+        self._delegate_continue.setEnabled(False)
+        self._delegate_continue.clicked.connect(self._goto_permissions)
+        self._delegate_selector.selection_changed.connect(self._update_delegate_continue)
         layout = QVBoxLayout(page)
         layout.addWidget(back, alignment=Qt.AlignmentFlag.AlignLeft)
         layout.addWidget(QLabel("Delegates"))
-        layout.addWidget(self._user_selector, 1)
-        layout.addWidget(continue_btn, alignment=Qt.AlignmentFlag.AlignRight)
+        layout.addWidget(self._delegate_selector, 1)
+        layout.addWidget(self._delegate_continue, alignment=Qt.AlignmentFlag.AlignRight)
         return page
+
+    def _on_workflow_page_changed(self, index: int) -> None:
+        if index != _PAGE_DELEGATES:
+            self._delegate_selector.on_page_hidden()
+
+    def _update_delegate_continue(self) -> None:
+        self._delegate_continue.setEnabled(
+            self._delegate_selector.has_confirmed_delegates()
+        )
 
     def _build_permission_page(self) -> QWidget:
         page = QWidget()
@@ -283,7 +324,7 @@ class SharedMailboxPermissionsView(QWidget):
         self._stack.setCurrentIndex(_PAGE_DELEGATES)
 
     def _goto_permissions(self) -> None:
-        if not self._user_selector.has_confirmed_selected_users():
+        if not self._delegate_selector.has_confirmed_delegates():
             return
         self._stack.setCurrentIndex(_PAGE_PERMISSIONS)
         self._sync_automapping()
@@ -315,7 +356,7 @@ class SharedMailboxPermissionsView(QWidget):
 
     def _emit_review(self) -> None:
         mailboxes = self._selected_mailboxes()
-        delegates = self._user_selector.build_target_identities()
+        delegates = self._delegate_selector.build_target_identities()
         if not delegates:
             return
         changes = self._build_permission_changes()

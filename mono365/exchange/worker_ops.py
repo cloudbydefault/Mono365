@@ -21,6 +21,7 @@ _READ_OPERATIONS = frozenset(
         "get_distribution_group_members",
         "list_shared_mailboxes",
         "get_recipient",
+        "search_delegate_recipients",
         "get_mailbox_full_access_permissions",
         "get_recipient_send_as_permissions",
         "get_mailbox_send_on_behalf_permissions",

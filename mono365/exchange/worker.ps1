@@ -35,6 +35,32 @@ function Ok-Request {
     }
 }
 
+function Test-IsRecipientNotFoundError {
+    param(
+        [System.Management.Automation.ErrorRecord]$ErrorRecord
+    )
+    if ($null -eq $ErrorRecord) {
+        return $false
+    }
+    $exception = $ErrorRecord.Exception
+    while ($null -ne $exception) {
+        $typeName = $exception.GetType().FullName
+        if ($typeName -like "*ManagementObjectNotFound*") {
+            return $true
+        }
+        $exception = $exception.InnerException
+    }
+    $errorId = [string]$ErrorRecord.FullyQualifiedErrorId
+    if ($errorId -match "ManagementObjectNotFound") {
+        return $true
+    }
+    $reason = [string]$ErrorRecord.CategoryInfo.Reason
+    if ($reason -like "*ManagementObjectNotFound*") {
+        return $true
+    }
+    return $false
+}
+
 function Invoke-AllowedOperation {
     param(
         [string]$Operation,
@@ -204,6 +230,75 @@ function Invoke-AllowedOperation {
                 external_directory_object_id = $externalId
                 recipient_type_details = if ($recipient.RecipientTypeDetails) { [string]$recipient.RecipientTypeDetails } else { $null }
             }
+        }
+        "search_delegate_recipients" {
+            $query = [string]$Arguments["query"]
+            $query = $query.Trim()
+            if ([string]::IsNullOrWhiteSpace($query)) {
+                throw "query is required."
+            }
+            $limit = 25
+            if ($null -ne $Arguments["limit"]) {
+                $limit = [int]$Arguments["limit"]
+            }
+            if ($limit -lt 1) { $limit = 1 }
+            if ($limit -gt 25) { $limit = 25 }
+            $mapped = @()
+            if ($query.Contains("@")) {
+                try {
+                    $recipient = Get-EXORecipient `
+                        -Identity $query `
+                        -Properties Identity, DisplayName, ExternalDirectoryObjectId, PrimarySmtpAddress, UserPrincipalName, RecipientTypeDetails `
+                        -ErrorAction Stop
+                }
+                catch {
+                    if (Test-IsRecipientNotFoundError -ErrorRecord $_) {
+                        return @{ recipients = @() }
+                    }
+                    throw
+                }
+                if ([string]$recipient.RecipientTypeDetails -eq "UserMailbox") {
+                    $externalId = $null
+                    if ($recipient.ExternalDirectoryObjectId) {
+                        $externalId = [string]$recipient.ExternalDirectoryObjectId
+                    }
+                    $mapped += @{
+                        exchange_identity = [string]$recipient.Identity
+                        display_name = [string]$recipient.DisplayName
+                        primary_smtp_address = if ($recipient.PrimarySmtpAddress) { [string]$recipient.PrimarySmtpAddress } else { $null }
+                        user_principal_name = if ($recipient.UserPrincipalName) { [string]$recipient.UserPrincipalName } else { $null }
+                        external_directory_object_id = $externalId
+                        recipient_type_details = [string]$recipient.RecipientTypeDetails
+                    }
+                }
+                return @{ recipients = $mapped }
+            }
+            $recipients = @(
+                Get-EXORecipient `
+                    -Anr $query `
+                    -RecipientTypeDetails UserMailbox `
+                    -ResultSize $limit `
+                    -Properties Identity, DisplayName, ExternalDirectoryObjectId, PrimarySmtpAddress, UserPrincipalName, RecipientTypeDetails `
+                    -ErrorAction Stop
+            )
+            foreach ($recipient in $recipients) {
+                if ([string]$recipient.RecipientTypeDetails -ne "UserMailbox") {
+                    continue
+                }
+                $externalId = $null
+                if ($recipient.ExternalDirectoryObjectId) {
+                    $externalId = [string]$recipient.ExternalDirectoryObjectId
+                }
+                $mapped += @{
+                    exchange_identity = [string]$recipient.Identity
+                    display_name = [string]$recipient.DisplayName
+                    primary_smtp_address = if ($recipient.PrimarySmtpAddress) { [string]$recipient.PrimarySmtpAddress } else { $null }
+                    user_principal_name = if ($recipient.UserPrincipalName) { [string]$recipient.UserPrincipalName } else { $null }
+                    external_directory_object_id = $externalId
+                    recipient_type_details = [string]$recipient.RecipientTypeDetails
+                }
+            }
+            return @{ recipients = $mapped }
         }
         "get_mailbox_full_access_permissions" {
             $identity = $Arguments["identity"]

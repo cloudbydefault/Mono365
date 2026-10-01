@@ -5,12 +5,15 @@ from __future__ import annotations
 from mono365.exchange.errors import ExchangeError
 from mono365.exchange.models import (
     ExchangeDelegatePermissionIdentity,
+    ExchangeDelegateSearchResult,
     ExchangeRecipientSnapshot,
     ExchangeSharedMailboxSnapshot,
 )
 from mono365.exchange.worker import ExchangeWorkerClient
 
 _SHARED_MAILBOX = "sharedmailbox"
+_USER_MAILBOX = "usermailbox"
+_DELEGATE_SEARCH_MAX = 25
 
 
 def _parse_delegate_rows(rows: object) -> tuple[ExchangeDelegatePermissionIdentity, ...]:
@@ -92,6 +95,77 @@ def list_shared_mailboxes(
             )
         )
     return tuple(snapshots)
+
+
+def search_delegate_recipients(
+    worker: ExchangeWorkerClient,
+    query: str,
+    *,
+    limit: int = _DELEGATE_SEARCH_MAX,
+) -> tuple[ExchangeDelegateSearchResult, ...]:
+    needle = query.strip()
+    if not needle:
+        raise ValueError("Enter at least 2 characters.")
+    if len(needle) < 2:
+        raise ValueError("Enter at least 2 characters.")
+    cap = max(1, min(int(limit), _DELEGATE_SEARCH_MAX))
+    response = worker.request(
+        "search_delegate_recipients",
+        {"query": needle, "limit": cap},
+        timeout_s=60.0,
+    )
+    if not response.ok or response.result is None:
+        raise ExchangeError(
+            response.error_message or "Delegate recipients could not be searched.",
+            code=response.error_code or "delegate_search_failed",
+            ambiguity=response.ambiguity,
+        )
+    rows = response.result.get("recipients")
+    if not isinstance(rows, list):
+        return ()
+    results: list[ExchangeDelegateSearchResult] = []
+    seen: set[str] = set()
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        recipient_type = str(row.get("recipient_type_details") or "")
+        if recipient_type.casefold() != _USER_MAILBOX:
+            continue
+        exchange_identity = str(
+            row.get("exchange_identity") or row.get("identity") or ""
+        ).strip()
+        if not exchange_identity:
+            continue
+        object_id = (
+            str(row.get("external_directory_object_id")).strip()
+            if row.get("external_directory_object_id")
+            else ""
+        )
+        key = object_id.casefold() if object_id else exchange_identity.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        results.append(
+            ExchangeDelegateSearchResult(
+                exchange_identity=exchange_identity,
+                display_name=str(row.get("display_name") or exchange_identity),
+                primary_smtp_address=(
+                    str(row.get("primary_smtp_address"))
+                    if row.get("primary_smtp_address")
+                    else None
+                ),
+                user_principal_name=(
+                    str(row.get("user_principal_name"))
+                    if row.get("user_principal_name")
+                    else None
+                ),
+                external_directory_object_id=object_id or None,
+                recipient_type_details=recipient_type,
+            )
+        )
+        if len(results) >= cap:
+            break
+    return tuple(results)
 
 
 def fetch_recipient(
