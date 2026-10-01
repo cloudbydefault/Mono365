@@ -78,6 +78,7 @@ from mono365.ui.group_compare_state import GroupCompareController
 from mono365.ui.group_management_state import GroupSearchController
 from mono365.ui.role_compare_state import EntraRoleCompareController
 from mono365.ui.device_resolver_state import DeviceResolverController
+from mono365.ui.exchange_delegate_search_state import ExchangeDelegateSearchController
 from mono365.ui.upn_resolver_state import UpnResolverController
 from mono365.ui.views.tools import ToolsView
 from mono365.ui.views.devices import DevicesView
@@ -226,10 +227,12 @@ class MainWindow(QMainWindow):
         )
         self._exchange_view = ExchangeView()
         self._exchange_upn_resolver = UpnResolverController(graph_service)
+        self._exchange_delegate_search = ExchangeDelegateSearchController(graph_service)
         self._exchange_view.shared_mailbox_permissions_view.bind_services(
             graph_service,
             self._exchange_service,
             self._exchange_upn_resolver,
+            self._exchange_delegate_search,
         )
         self._exchange_view.shared_mailbox_permissions_view.review_requested.connect(
             self._review_shared_mailbox_permissions
@@ -978,6 +981,12 @@ class MainWindow(QMainWindow):
         if session is not None:
             users_read = GraphCapability.USERS_READ in session.granted_capabilities
         self._tools_view.resolve_upns_view.set_graph_policy(
+            connected=connected,
+            users_read=users_read,
+            graph_generation=self._graph_controller.service.generation,
+            tenant_id=session.tenant_id if session else None,
+        )
+        self._exchange_view.shared_mailbox_permissions_view.set_graph_policy(
             connected=connected,
             users_read=users_read,
             graph_generation=self._graph_controller.service.generation,
