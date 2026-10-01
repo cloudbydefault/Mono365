@@ -34,8 +34,13 @@ Status definitions:
   inventory; multi-device selection; exactly one target user; assign / reassign /
   no-change classification; Action Center execution and Graph assignment mutation
   intentionally pending pass 2)
-- Autopilot Cleanup — **FOUNDATION / PLANNED**
-- Intune Device Cleanup — **FOUNDATION / PLANNED**
+- Autopilot Cleanup — **PARTIAL / READ-ONLY SAFETY WORKFLOW COMPLETE** (live Autopilot
+  inventory; Intune-first dependency enforced — a live managedDevice blocks
+  Autopilot deregistration; no Autopilot DELETE yet)
+- Intune Device Cleanup — **PARTIAL / READ-ONLY SAFETY WORKFLOW COMPLETE** (live
+  managed-device inventory; delete-effect classification for Retire/Wipe; pending
+  lifecycle blocked; no Intune DELETE yet). Intune Device Action: Delete may
+  cause Retire or Wipe on the client. No Entra `/devices` deletion.
 
 ## Administrative utilities
 

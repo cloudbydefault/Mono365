@@ -66,6 +66,8 @@ from mono365.ui.report_state import ReportStateController
 from mono365.ui.targets import TargetBasketDialog
 from mono365.ui.access_package_management_state import AccessPackageManagementController
 from mono365.ui.autopilot_assignment_state import AutopilotAssignmentController
+from mono365.ui.autopilot_cleanup_state import AutopilotCleanupController
+from mono365.ui.intune_cleanup_state import IntuneCleanupController
 from mono365.ui.views.access import AccessView
 from mono365.ui.views.action_center import ActionCenterView
 from mono365.ui.views.activity import ActivityView
@@ -204,6 +206,14 @@ class MainWindow(QMainWindow):
         )
         self._devices_view.autopilot_assignment_view.bind_services(
             self._autopilot_assignment_controller
+        )
+        self._autopilot_cleanup_controller = AutopilotCleanupController(graph_service)
+        self._intune_cleanup_controller = IntuneCleanupController(graph_service)
+        self._devices_view.autopilot_cleanup_view.bind_services(
+            self._autopilot_cleanup_controller
+        )
+        self._devices_view.intune_cleanup_view.bind_services(
+            self._intune_cleanup_controller
         )
         self._settings_view = SettingsView(self._paths, self._settings)
         self._report_controller = ReportStateController(
@@ -482,6 +492,36 @@ class MainWindow(QMainWindow):
                     "assign",
                     "assigned user",
                     "intune",
+                    "serial",
+                ),
+            )
+        )
+        self._commands.register(
+            Command(
+                command_id="devices.autopilot_cleanup",
+                label="Autopilot device cleanup",
+                handler=self._open_autopilot_cleanup,
+                keywords=(
+                    "device",
+                    "autopilot",
+                    "cleanup",
+                    "deregister",
+                    "serial",
+                ),
+            )
+        )
+        self._commands.register(
+            Command(
+                command_id="devices.intune_cleanup",
+                label="Intune device cleanup",
+                handler=self._open_intune_cleanup,
+                keywords=(
+                    "device",
+                    "intune",
+                    "cleanup",
+                    "delete",
+                    "retire",
+                    "wipe",
                     "serial",
                 ),
             )
@@ -835,6 +875,7 @@ class MainWindow(QMainWindow):
         self._access_view.manage_group_memberships_view.set_graph_policy(**policy)
         self._access_view.manage_access_packages_view.set_graph_policy(**policy)
         self._refresh_autopilot_assignment_policy(session)
+        self._refresh_device_cleanup_policy(session)
 
     def _refresh_autopilot_assignment_policy(self, session=None) -> None:
         if session is None:
@@ -859,6 +900,42 @@ class MainWindow(QMainWindow):
             users_read=users_read,
             graph_generation=self._graph_controller.service.generation,
             tenant_id=session.tenant_id if session else None,
+        )
+
+    def _refresh_device_cleanup_policy(self, session=None) -> None:
+        if session is None:
+            session = self._graph_controller.service.session
+        connected = session is not None and (
+            self._graph_controller.service.connection.state
+            in {
+                GraphConnectionState.CONNECTED,
+                GraphConnectionState.PERMISSION_LIMITED,
+            }
+        )
+        autopilot_read = False
+        intune_read = False
+        if session is not None:
+            autopilot_read = (
+                GraphCapability.AUTOPILOT_DEVICES_READ in session.granted_capabilities
+            )
+            intune_read = (
+                GraphCapability.INTUNE_MANAGED_DEVICES_READ
+                in session.granted_capabilities
+            )
+        generation = self._graph_controller.service.generation
+        tenant_id = session.tenant_id if session else None
+        self._devices_view.autopilot_cleanup_view.set_graph_policy(
+            connected=connected,
+            autopilot_read=autopilot_read,
+            intune_read=intune_read,
+            graph_generation=generation,
+            tenant_id=tenant_id,
+        )
+        self._devices_view.intune_cleanup_view.set_graph_policy(
+            connected=connected,
+            intune_read=intune_read,
+            graph_generation=generation,
+            tenant_id=tenant_id,
         )
 
     def _refresh_upn_resolver_policy(self, session=None) -> None:
@@ -1040,6 +1117,14 @@ class MainWindow(QMainWindow):
         self.navigate_to("devices")
         self._devices_view.open_autopilot_assignment()
         self._devices_view.autopilot_assignment_view.focus_device_search()
+
+    def _open_autopilot_cleanup(self) -> None:
+        self.navigate_to("devices")
+        self._devices_view.open_autopilot_cleanup()
+
+    def _open_intune_cleanup(self) -> None:
+        self.navigate_to("devices")
+        self._devices_view.open_intune_cleanup()
 
     def _on_manage_membership_users_changed(self) -> None:
         plan = self._action_flow.plan

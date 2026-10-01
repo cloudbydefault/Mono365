@@ -16,7 +16,9 @@ from mono365.graph.models import (
 _MANAGED_SELECT = (
     "id,deviceName,managedDeviceName,azureADDeviceId,serialNumber,"
     "userPrincipalName,operatingSystem,osVersion,complianceState,"
-    "managedDeviceOwnerType,lastSyncDateTime,model,manufacturer"
+    "managedDeviceOwnerType,lastSyncDateTime,enrolledDateTime,"
+    "managementState,managementAgent,deviceEnrollmentType,"
+    "azureADRegistered,userId,model,manufacturer"
 )
 
 _AUTOPILOT_SELECT = (
@@ -126,6 +128,20 @@ class GraphDevices:
         )
         return _managed(payload)
 
+    def list_managed_devices(self) -> tuple[LiveManagedDevice, ...]:
+        path = (
+            "/deviceManagement/managedDevices"
+            f"?$select={_MANAGED_SELECT}&$top=100"
+        )
+        rows, complete = fetch_collection_pages(
+            self._client,
+            path,
+            capability=GraphCapability.INTUNE_MANAGED_DEVICES_READ,
+        )
+        if not complete:
+            raise IncompleteManagedQuery()
+        return tuple(_managed(row) for row in rows)
+
     def list_autopilot_devices(self) -> tuple[LiveAutopilotDevice, ...]:
         path = (
             "/deviceManagement/windowsAutopilotDeviceIdentities"
@@ -167,8 +183,11 @@ class GraphDevices:
         return devices, complete
 
 
-class _IncompleteManagedQuery(Exception):
+class IncompleteManagedQuery(Exception):
     """Managed device collection pagination did not complete."""
+
+
+_IncompleteManagedQuery = IncompleteManagedQuery
 
 
 class IncompleteAutopilotQuery(Exception):
@@ -225,6 +244,12 @@ def _managed(payload: dict[str, object]) -> LiveManagedDevice:
         model=_text(payload.get("model")),
         manufacturer=_text(payload.get("manufacturer")),
         os_version=_text(payload.get("osVersion")),
+        enrolled_date_time=_text(payload.get("enrolledDateTime")),
+        management_state=_text(payload.get("managementState")),
+        management_agent=_text(payload.get("managementAgent")),
+        device_enrollment_type=_text(payload.get("deviceEnrollmentType")),
+        azure_ad_registered=_optional_bool(payload.get("azureADRegistered")),
+        user_id=_text(payload.get("userId")),
     )
 
 
@@ -256,3 +281,7 @@ def _required_id(payload: dict[str, object]) -> str:
 
 def _text(value: object) -> str | None:
     return value if isinstance(value, str) and value else None
+
+
+def _optional_bool(value: object) -> bool | None:
+    return value if isinstance(value, bool) else None

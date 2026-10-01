@@ -17,19 +17,23 @@ from mono365.targets.selection import TargetSelectionStore
 from mono365.ui.current_data_state import CurrentDataController
 from mono365.ui.graph_state import GraphStateController
 from mono365.ui.views.autopilot_assignment import AutopilotAssignmentView
+from mono365.ui.views.autopilot_cleanup import AutopilotCleanupView
 from mono365.ui.views.device_inventory import DeviceInventoryView
+from mono365.ui.views.intune_cleanup import IntuneCleanupView
 
 
 class DevicesHubPage(QWidget):
     inventory_requested = pyqtSignal()
     autopilot_assignment_requested = pyqtSignal()
+    autopilot_cleanup_requested = pyqtSignal()
+    intune_cleanup_requested = pyqtSignal()
 
     def __init__(self) -> None:
         super().__init__()
         title = QLabel("Devices")
         title.setObjectName("PageTitle")
         description = QLabel(
-            "Device inventory, Autopilot assignment, and planned cleanup utilities."
+            "Device inventory, Autopilot assignment, and live cleanup review."
         )
         description.setObjectName("Muted")
         description.setWordWrap(True)
@@ -45,13 +49,17 @@ class DevicesHubPage(QWidget):
             self.autopilot_assignment_requested.emit,
             enabled=True,
         )
-        autopilot_cleanup_card = self._planned_card(
+        autopilot_cleanup_card = self._utility_card(
             "Autopilot device cleanup",
-            "Planned",
+            "Review Windows Autopilot registrations that may be safely deregistered.",
+            self.autopilot_cleanup_requested.emit,
+            enabled=True,
         )
-        intune_cleanup_card = self._planned_card(
+        intune_cleanup_card = self._utility_card(
             "Intune device cleanup",
-            "Planned",
+            "Review Intune managed devices. Delete can trigger Retire or Wipe.",
+            self.intune_cleanup_requested.emit,
+            enabled=True,
         )
         layout = QVBoxLayout(self)
         layout.setContentsMargins(32, 30, 32, 30)
@@ -83,24 +91,6 @@ class DevicesHubPage(QWidget):
         inner.addWidget(button, alignment=Qt.AlignmentFlag.AlignLeft)
         return frame
 
-    def _planned_card(self, title: str, detail: str) -> QFrame:
-        frame = QFrame()
-        frame.setObjectName("Panel")
-        heading = QLabel(title)
-        heading.setObjectName("PanelValue")
-        body = QLabel(detail)
-        body.setObjectName("Muted")
-        body.setWordWrap(True)
-        button = QPushButton("Planned")
-        button.setEnabled(False)
-        inner = QVBoxLayout(frame)
-        inner.setContentsMargins(16, 14, 16, 14)
-        inner.setSpacing(8)
-        inner.addWidget(heading)
-        inner.addWidget(body)
-        inner.addWidget(button, alignment=Qt.AlignmentFlag.AlignLeft)
-        return frame
-
 
 class DevicesView(QWidget):
     """Stacked Devices hub, inventory, and Autopilot assignment."""
@@ -123,15 +113,23 @@ class DevicesView(QWidget):
             graph,
         )
         self.autopilot_assignment_view = AutopilotAssignmentView()
+        self.autopilot_cleanup_view = AutopilotCleanupView()
+        self.intune_cleanup_view = IntuneCleanupView()
         self._stack.addWidget(self._hub)
         self._stack.addWidget(self.device_inventory_view)
         self._stack.addWidget(self.autopilot_assignment_view)
+        self._stack.addWidget(self.autopilot_cleanup_view)
+        self._stack.addWidget(self.intune_cleanup_view)
         self._hub.inventory_requested.connect(self.open_device_inventory)
         self._hub.autopilot_assignment_requested.connect(self.open_autopilot_assignment)
+        self._hub.autopilot_cleanup_requested.connect(self.open_autopilot_cleanup)
+        self._hub.intune_cleanup_requested.connect(self.open_intune_cleanup)
         self.device_inventory_view.back_requested.connect(self._leave_inventory)
         self.autopilot_assignment_view.back_requested.connect(
             self._leave_autopilot_assignment
         )
+        self.autopilot_cleanup_view.back_requested.connect(self._leave_autopilot_cleanup)
+        self.intune_cleanup_view.back_requested.connect(self._leave_intune_cleanup)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self._stack)
@@ -144,6 +142,14 @@ class DevicesView(QWidget):
         self.autopilot_assignment_view.show_devices_page()
         self.autopilot_assignment_view.begin_inventory_load()
 
+    def open_autopilot_cleanup(self) -> None:
+        self._stack.setCurrentWidget(self.autopilot_cleanup_view)
+        self.autopilot_cleanup_view.begin_inventory_load()
+
+    def open_intune_cleanup(self) -> None:
+        self._stack.setCurrentWidget(self.intune_cleanup_view)
+        self.intune_cleanup_view.begin_inventory_load()
+
     def _leave_inventory(self) -> None:
         self._stack.setCurrentWidget(self._hub)
 
@@ -151,6 +157,19 @@ class DevicesView(QWidget):
         self.autopilot_assignment_view.on_page_hidden()
         self._stack.setCurrentWidget(self._hub)
 
+    def _leave_autopilot_cleanup(self) -> None:
+        self.autopilot_cleanup_view.on_page_hidden()
+        self._stack.setCurrentWidget(self._hub)
+
+    def _leave_intune_cleanup(self) -> None:
+        self.intune_cleanup_view.on_page_hidden()
+        self._stack.setCurrentWidget(self._hub)
+
     def on_section_hidden(self) -> None:
-        if self._stack.currentWidget() is self.autopilot_assignment_view:
+        current = self._stack.currentWidget()
+        if current is self.autopilot_assignment_view:
             self.autopilot_assignment_view.on_page_hidden()
+        elif current is self.autopilot_cleanup_view:
+            self.autopilot_cleanup_view.on_page_hidden()
+        elif current is self.intune_cleanup_view:
+            self.intune_cleanup_view.on_page_hidden()

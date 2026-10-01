@@ -108,6 +108,12 @@ class LiveManagedDevice:
     model: str | None = None
     manufacturer: str | None = None
     os_version: str | None = None
+    enrolled_date_time: str | None = None
+    management_state: str | None = None
+    management_agent: str | None = None
+    device_enrollment_type: str | None = None
+    azure_ad_registered: bool | None = None
+    user_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

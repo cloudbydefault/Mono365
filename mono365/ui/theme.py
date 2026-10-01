@@ -17,6 +17,7 @@ COLORS = {
     "accent_muted": "#203d5c",
     "success": "#59c894",
     "warning": "#e1b35b",
+    "danger": "#d46a73",
 }
 
 
@@ -267,6 +268,23 @@ def apply_theme(application: QApplication) -> None:
         QLabel#WorkflowStepInactive {{
             color: {COLORS["muted"]};
             padding-bottom: 6px;
+        }}
+        QLabel#DestructiveWarning {{
+            color: {COLORS["text"]};
+            background: #3a1f24;
+            border: 1px solid {COLORS["danger"]};
+            border-radius: 6px;
+            padding: 10px 12px;
+        }}
+        QPushButton#DestructiveAction {{
+            background: #5c2a30;
+            color: {COLORS["text"]};
+            border: 1px solid {COLORS["danger"]};
+        }}
+        QPushButton#DestructiveAction:disabled {{
+            background: #2a1b1e;
+            color: {COLORS["muted"]};
+            border: 1px solid #5c2a30;
         }}
         """
     )
