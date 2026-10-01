@@ -38,9 +38,25 @@ tenant ID to match the active Graph tenant. A mismatch disconnects immediately.
 
 ## Supported mutations
 
-Membership only, via `Remove-DistributionGroupMember` on the allow-listed worker
-operation. Dynamic distribution groups and on-premises synchronized groups are
-preserved.
+**Distribution group membership** — add/remove via allow-listed worker operations.
+Dynamic distribution groups and on-premises synchronized groups are preserved.
+
+**Shared mailbox delegation (v0.21)** — manage per-delegate permissions on
+shared mailboxes:
+
+- Full Access (grant/remove, optional Outlook auto-mapping on grant)
+- Send As (grant/remove)
+- Send on Behalf (grant/remove via fixed `Set-Mailbox` wrapper)
+
+Discovery uses `Get-EXOMailbox` with `RecipientTypeDetails SharedMailbox`.
+Delegates are validated with Exchange `Get-Recipient` before preview. All
+mutations run through the Action Center preview and typed confirmation
+(`EXCHANGE PERMISSIONS`).
+
+Full Access does not grant Send As; Send As does not grant mailbox access.
+
+**Distribution list Send As / Send on Behalf** — planned v0.22 (Exchange hub
+card only).
 
 ## RBAC
 

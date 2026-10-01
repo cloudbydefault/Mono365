@@ -89,7 +89,10 @@ def test_registry_has_unique_v05_actions() -> None:
         ACTION_MANAGE_GROUP_MEMBERSHIPS,
         ACTION_OFFBOARD_USERS,
     )
-    from mono365.actions.definitions import ACTION_DELETE_INTUNE_DEVICES
+    from mono365.actions.definitions import (
+        ACTION_DELETE_INTUNE_DEVICES,
+        ACTION_MANAGE_SHARED_MAILBOX_PERMISSIONS,
+    )
 
     assert ids == {
         ACTION_REVOKE_SESSIONS,
@@ -102,6 +105,7 @@ def test_registry_has_unique_v05_actions() -> None:
         ACTION_MANAGE_ACCESS_PACKAGES,
         ACTION_DEREGISTER_AUTOPILOT_DEVICES,
         ACTION_DELETE_INTUNE_DEVICES,
+        ACTION_MANAGE_SHARED_MAILBOX_PERMISSIONS,
     }
 
 

@@ -32,6 +32,10 @@ class ActionTarget:
     serial_number: str | None = None
     device_name: str | None = None
     live_device: LiveAutopilotDevice | LiveManagedDevice | None = None
+    exchange_mailbox_identity: str | None = None
+    exchange_delegate_identity: str | None = None
+    exchange_delegate_display_name: str | None = None
+    exchange_permission_kind: str | None = None
 
     @property
     def is_resolved(self) -> bool:
@@ -39,4 +43,10 @@ class ActionTarget:
             return False
         if self.target_type == "device":
             return self.object_id is not None and self.live_device is not None
+        if self.target_type == "exchange_permission":
+            return (
+                self.exchange_mailbox_identity is not None
+                and self.exchange_delegate_identity is not None
+                and self.exchange_permission_kind is not None
+            )
         return self.live_user is not None and self.object_id is not None

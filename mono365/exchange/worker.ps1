@@ -161,6 +161,212 @@ function Invoke-AllowedOperation {
                 -ErrorAction Stop
             return @{ added = $true }
         }
+        "list_shared_mailboxes" {
+            $mailboxes = @(
+                Get-EXOMailbox -RecipientTypeDetails SharedMailbox `
+                    -Properties DisplayName, PrimarySmtpAddress, ExternalDirectoryObjectId, RecipientTypeDetails `
+                    -ResultSize Unlimited `
+                    -ErrorAction Stop
+            )
+            $mapped = @()
+            foreach ($mailbox in $mailboxes) {
+                if ([string]$mailbox.RecipientTypeDetails -ne "SharedMailbox") {
+                    continue
+                }
+                $externalId = $null
+                if ($mailbox.ExternalDirectoryObjectId) {
+                    $externalId = [string]$mailbox.ExternalDirectoryObjectId
+                }
+                $mapped += @{
+                    exchange_identity = [string]$mailbox.Identity
+                    display_name = [string]$mailbox.DisplayName
+                    primary_smtp_address = [string]$mailbox.PrimarySmtpAddress
+                    external_directory_object_id = $externalId
+                    recipient_type_details = [string]$mailbox.RecipientTypeDetails
+                }
+            }
+            return @{ mailboxes = $mapped }
+        }
+        "get_recipient" {
+            $identity = $Arguments["identity"]
+            if ([string]::IsNullOrWhiteSpace($identity)) {
+                throw "identity is required."
+            }
+            $recipient = Get-Recipient -Identity $identity -ErrorAction Stop
+            $externalId = $null
+            if ($recipient.ExternalDirectoryObjectId) {
+                $externalId = [string]$recipient.ExternalDirectoryObjectId
+            }
+            return @{
+                identity = [string]$recipient.Identity
+                display_name = [string]$recipient.DisplayName
+                primary_smtp_address = if ($recipient.PrimarySmtpAddress) { [string]$recipient.PrimarySmtpAddress } else { $null }
+                external_directory_object_id = $externalId
+                recipient_type_details = if ($recipient.RecipientTypeDetails) { [string]$recipient.RecipientTypeDetails } else { $null }
+            }
+        }
+        "get_mailbox_full_access_permissions" {
+            $identity = $Arguments["identity"]
+            if ([string]::IsNullOrWhiteSpace($identity)) {
+                throw "identity is required."
+            }
+            $permissions = @(Get-MailboxPermission -Identity $identity -ErrorAction Stop)
+            $delegates = @()
+            foreach ($permission in $permissions) {
+                if ($permission.IsInherited -eq $true) { continue }
+                $user = [string]$permission.User
+                if ([string]::IsNullOrWhiteSpace($user)) { continue }
+                if ($user -match "NT AUTHORITY\\SELF") { continue }
+                if ($user -match "^S-1-5-") { continue }
+                $rights = @($permission.AccessRights)
+                if ($rights -notcontains "FullAccess") { continue }
+                $delegates += @{
+                    identity = $user
+                    display_name = $null
+                    primary_smtp_address = $null
+                    external_directory_object_id = $null
+                }
+            }
+            return @{ delegates = $delegates }
+        }
+        "get_recipient_send_as_permissions" {
+            $identity = $Arguments["identity"]
+            if ([string]::IsNullOrWhiteSpace($identity)) {
+                throw "identity is required."
+            }
+            $permissions = @(Get-RecipientPermission -Identity $identity -ErrorAction Stop)
+            $trustees = @()
+            foreach ($permission in $permissions) {
+                if ($permission.AccessRights -notcontains "SendAs") { continue }
+                if ($permission.IsInherited -eq $true) { continue }
+                $trustee = [string]$permission.Trustee
+                if ([string]::IsNullOrWhiteSpace($trustee)) { continue }
+                if ($trustee -match "NT AUTHORITY\\SELF") { continue }
+                $trustees += @{
+                    identity = $trustee
+                    display_name = $null
+                    primary_smtp_address = $null
+                    external_directory_object_id = $null
+                }
+            }
+            return @{ trustees = $trustees }
+        }
+        "get_mailbox_send_on_behalf_permissions" {
+            $identity = $Arguments["identity"]
+            if ([string]::IsNullOrWhiteSpace($identity)) {
+                throw "identity is required."
+            }
+            $mailbox = Get-Mailbox -Identity $identity -ErrorAction Stop
+            $delegates = @()
+            if ($mailbox.GrantSendOnBehalfTo) {
+                foreach ($delegate in @($mailbox.GrantSendOnBehalfTo)) {
+                    if ([string]::IsNullOrWhiteSpace([string]$delegate)) { continue }
+                    $delegates += @{
+                        identity = [string]$delegate
+                        display_name = $null
+                        primary_smtp_address = $null
+                        external_directory_object_id = $null
+                    }
+                }
+            }
+            return @{ delegates = $delegates }
+        }
+        "grant_mailbox_full_access" {
+            $mailboxIdentity = $Arguments["mailbox_identity"]
+            $delegateIdentity = $Arguments["delegate_identity"]
+            $autoMapping = $Arguments["auto_mapping"]
+            if ([string]::IsNullOrWhiteSpace($mailboxIdentity) -or [string]::IsNullOrWhiteSpace($delegateIdentity)) {
+                throw "mailbox_identity and delegate_identity are required."
+            }
+            $auto = $true
+            if ($null -ne $autoMapping) {
+                $auto = [bool]$autoMapping
+            }
+            Add-MailboxPermission `
+                -Identity $mailboxIdentity `
+                -User $delegateIdentity `
+                -AccessRights FullAccess `
+                -InheritanceType All `
+                -AutoMapping:$auto `
+                -Confirm:$false `
+                -ErrorAction Stop
+            return @{ granted = $true }
+        }
+        "remove_mailbox_full_access" {
+            $mailboxIdentity = $Arguments["mailbox_identity"]
+            $delegateIdentity = $Arguments["delegate_identity"]
+            if ([string]::IsNullOrWhiteSpace($mailboxIdentity) -or [string]::IsNullOrWhiteSpace($delegateIdentity)) {
+                throw "mailbox_identity and delegate_identity are required."
+            }
+            Remove-MailboxPermission `
+                -Identity $mailboxIdentity `
+                -User $delegateIdentity `
+                -AccessRights FullAccess `
+                -InheritanceType All `
+                -Confirm:$false `
+                -ErrorAction Stop
+            return @{ removed = $true }
+        }
+        "grant_recipient_send_as" {
+            $mailboxIdentity = $Arguments["mailbox_identity"]
+            $delegateIdentity = $Arguments["delegate_identity"]
+            if ([string]::IsNullOrWhiteSpace($mailboxIdentity) -or [string]::IsNullOrWhiteSpace($delegateIdentity)) {
+                throw "mailbox_identity and delegate_identity are required."
+            }
+            Add-RecipientPermission `
+                -Identity $mailboxIdentity `
+                -Trustee $delegateIdentity `
+                -AccessRights SendAs `
+                -Confirm:$false `
+                -ErrorAction Stop
+            return @{ granted = $true }
+        }
+        "remove_recipient_send_as" {
+            $mailboxIdentity = $Arguments["mailbox_identity"]
+            $delegateIdentity = $Arguments["delegate_identity"]
+            if ([string]::IsNullOrWhiteSpace($mailboxIdentity) -or [string]::IsNullOrWhiteSpace($delegateIdentity)) {
+                throw "mailbox_identity and delegate_identity are required."
+            }
+            Remove-RecipientPermission `
+                -Identity $mailboxIdentity `
+                -Trustee $delegateIdentity `
+                -AccessRights SendAs `
+                -Confirm:$false `
+                -ErrorAction Stop
+            return @{ removed = $true }
+        }
+        "grant_mailbox_send_on_behalf" {
+            $mailboxIdentity = $Arguments["mailbox_identity"]
+            $delegateIdentity = $Arguments["delegate_identity"]
+            if ([string]::IsNullOrWhiteSpace($mailboxIdentity) -or [string]::IsNullOrWhiteSpace($delegateIdentity)) {
+                throw "mailbox_identity and delegate_identity are required."
+            }
+            $mailbox = Get-Mailbox -Identity $mailboxIdentity -ErrorAction Stop
+            $current = @()
+            if ($mailbox.GrantSendOnBehalfTo) {
+                $current = @($mailbox.GrantSendOnBehalfTo | ForEach-Object { [string]$_ })
+            }
+            if ($current -notcontains $delegateIdentity) {
+                $updated = @($current + $delegateIdentity)
+                Set-Mailbox -Identity $mailboxIdentity -GrantSendOnBehalfTo $updated -ErrorAction Stop
+            }
+            return @{ granted = $true }
+        }
+        "remove_mailbox_send_on_behalf" {
+            $mailboxIdentity = $Arguments["mailbox_identity"]
+            $delegateIdentity = $Arguments["delegate_identity"]
+            if ([string]::IsNullOrWhiteSpace($mailboxIdentity) -or [string]::IsNullOrWhiteSpace($delegateIdentity)) {
+                throw "mailbox_identity and delegate_identity are required."
+            }
+            $mailbox = Get-Mailbox -Identity $mailboxIdentity -ErrorAction Stop
+            $current = @()
+            if ($mailbox.GrantSendOnBehalfTo) {
+                $current = @($mailbox.GrantSendOnBehalfTo | ForEach-Object { [string]$_ })
+            }
+            $updated = @($current | Where-Object { $_ -ne $delegateIdentity })
+            Set-Mailbox -Identity $mailboxIdentity -GrantSendOnBehalfTo $updated -ErrorAction Stop
+            return @{ removed = $true }
+        }
         default {
             throw "Unknown operation."
         }

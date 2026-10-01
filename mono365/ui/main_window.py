@@ -47,6 +47,7 @@ from mono365.actions.definitions import (
     ACTION_DISABLE_USERS,
     ACTION_MANAGE_ACCESS_PACKAGES,
     ACTION_MANAGE_GROUP_MEMBERSHIPS,
+    ACTION_MANAGE_SHARED_MAILBOX_PERMISSIONS,
     ACTION_OFFBOARD_USERS,
     ACTION_RESET_PASSWORD,
     ACTION_REVOKE_SESSIONS,
@@ -223,6 +224,16 @@ class MainWindow(QMainWindow):
         self._devices_view.intune_cleanup_view.review_requested.connect(
             self._review_intune_device_delete
         )
+        self._exchange_view = ExchangeView()
+        self._exchange_upn_resolver = UpnResolverController(graph_service)
+        self._exchange_view.shared_mailbox_permissions_view.bind_services(
+            graph_service,
+            self._exchange_service,
+            self._exchange_upn_resolver,
+        )
+        self._exchange_view.shared_mailbox_permissions_view.review_requested.connect(
+            self._review_shared_mailbox_permissions
+        )
         self._settings_view = SettingsView(self._paths, self._settings)
         self._report_controller = ReportStateController(
             CurrentSnapshotService(self._paths, self._settings)
@@ -375,6 +386,9 @@ class MainWindow(QMainWindow):
         self._exchange_controller.state_changed.connect(self._refresh_exchange_settings)
         self._exchange_controller.state_changed.connect(
             self._sync_manage_group_exchange_binding
+        )
+        self._exchange_controller.state_changed.connect(
+            self._sync_exchange_shared_mailbox_binding
         )
         self._exchange_controller.operation_started.connect(
             self._handle_exchange_operation_started
@@ -576,7 +590,7 @@ class MainWindow(QMainWindow):
         )
         for key, label, view in (
             ("groups", "Groups", GroupsView()),
-            ("exchange", "Exchange", ExchangeView()),
+            ("exchange", "Exchange", self._exchange_view),
         ):
             index = self._stack.addWidget(view)
             self._view_indexes[key] = index
@@ -1093,6 +1107,7 @@ class MainWindow(QMainWindow):
         self._tools_view.compare_entra_roles_view.set_graph_connected(connected)
         self._refresh_manage_memberships_policy(session)
         self._sync_manage_group_exchange_binding()
+        self._sync_exchange_shared_mailbox_binding()
         self._refresh_compare_copy_policy(session)
         self._refresh_upn_resolver_policy(session)
         self._refresh_device_resolver_policy(session)
@@ -1110,6 +1125,14 @@ class MainWindow(QMainWindow):
         self._access_view.manage_group_memberships_view.set_exchange_executable(
             self._exchange_executable_for_graph_tenant()
         )
+
+    def _sync_exchange_shared_mailbox_binding(self, _state: object = None) -> None:
+        executable = self._exchange_executable_for_graph_tenant()
+        self._exchange_view.shared_mailbox_permissions_view.set_exchange_executable(
+            executable
+        )
+        if not executable:
+            self._exchange_view.shared_mailbox_permissions_view.reset_workflow()
 
     def _open_manage_group_memberships(self) -> None:
         self.navigate_to("access")
@@ -1141,6 +1164,12 @@ class MainWindow(QMainWindow):
         candidates = selected if isinstance(selected, tuple) else ()
         try:
             self._action_flow.prepare_delete_intune_devices(candidates)
+        except ValueError as error:
+            inform_action_blocked(self, str(error))
+
+    def _review_shared_mailbox_permissions(self, request: object) -> None:
+        try:
+            self._action_flow.prepare_shared_mailbox_permissions(request)
         except ValueError as error:
             inform_action_blocked(self, str(error))
 
@@ -1579,6 +1608,15 @@ class MainWindow(QMainWindow):
                 from mono365.actions.intune_cleanup import IntuneDeleteEffect
 
                 intune_device_delete_wipe = scope.effect is IntuneDeleteEffect.WIPE
+        shared_mailbox_delegation_summary = None
+        shared_mailbox_delegation_ready = True
+        if plan is not None and plan.action_id == ACTION_MANAGE_SHARED_MAILBOX_PERMISSIONS:
+            shared_mailbox_delegation_summary = (
+                self._action_flow.shared_mailbox_delegation_preview_summary
+            )
+            shared_mailbox_delegation_ready = (
+                self._action_flow.shared_mailbox_delegation_ready
+            )
         self._action_center_view.show_plan(
             self._action_flow.plan,
             self._action_flow.preflight,
@@ -1601,6 +1639,8 @@ class MainWindow(QMainWindow):
             intune_device_delete_summary=intune_device_delete_summary,
             intune_device_delete_ready=intune_device_delete_ready,
             intune_device_delete_wipe=intune_device_delete_wipe,
+            shared_mailbox_delegation_summary=shared_mailbox_delegation_summary,
+            shared_mailbox_delegation_ready=shared_mailbox_delegation_ready,
             assisted_resolution_available=self._assisted_resolution_available(),
         )
 
@@ -1791,6 +1831,17 @@ class MainWindow(QMainWindow):
                 intune_device_delete_lines = (
                     format_intune_device_delete_confirmation_lines(scope)
                 )
+        shared_mailbox_delegation_confirmation = None
+        if plan.action_id == ACTION_MANAGE_SHARED_MAILBOX_PERMISSIONS:
+            from mono365.actions.shared_mailbox_delegation_preview import (
+                shared_mailbox_confirmation_summary,
+            )
+
+            scope = self._action_flow.shared_mailbox_delegation_scope
+            if scope is not None:
+                shared_mailbox_delegation_confirmation = (
+                    shared_mailbox_confirmation_summary(scope)
+                )
         dialog = ActionConfirmDialog(
             plan,
             self,
@@ -1802,6 +1853,7 @@ class MainWindow(QMainWindow):
             intune_device_delete_confirmation=intune_device_delete_confirmation,
             intune_device_delete_wipe=intune_device_delete_wipe,
             intune_device_delete_lines=intune_device_delete_lines,
+            shared_mailbox_delegation_confirmation=shared_mailbox_delegation_confirmation,
         )
         if dialog.exec() != dialog.DialogCode.Accepted:
             return
