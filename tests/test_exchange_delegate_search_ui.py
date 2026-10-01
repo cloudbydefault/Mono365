@@ -19,6 +19,7 @@ from mono365.actions.definitions import (
     build_default_registry,
 )
 from mono365.actions.engine import ActionEngine
+from mono365.exchange.errors import ExchangeError
 from mono365.core.paths import AppPaths
 from mono365.core.settings import SettingsStore
 from mono365.exchange.models import ExchangeDelegateSearchResult, ExchangeSessionStatus
@@ -44,6 +45,7 @@ from mono365.ui.views.shared_mailbox_permissions import SharedMailboxPermissions
 TENANT = "11111111-1111-4111-8111-111111111111"
 TENANT_B = "22222222-2222-4222-8222-222222222222"
 ALEX_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+ALEX_UPN = "alex.wilber@contoso.com"
 NOW = datetime(2026, 10, 1, 12, 0)
 
 
@@ -475,6 +477,29 @@ def test_controller_ignores_stale_epoch(qapp, monkeypatch) -> None:
         QApplication.processEvents()
         QTest.qWait(10)
     assert payloads == []
+
+
+def test_selector_exchange_failure_shows_error_not_zero_found(
+    qapp, monkeypatch, selector
+) -> None:
+    def failing_search(worker, query: str, *, limit: int = 25):
+        raise ExchangeError("The user does not have sufficient permissions.")
+
+    monkeypatch.setattr(
+        "mono365.ui.exchange_delegate_search_state.search_delegate_recipients",
+        failing_search,
+    )
+    exchange = _connected_exchange()
+    controller = ExchangeDelegateSearchController(exchange, None)
+    selector.bind_services(controller, MagicMock())
+    _exchange_policy(selector)
+    selector._search.setText(ALEX_UPN)
+    selector._flush_search()
+    for _ in range(50):
+        QApplication.processEvents()
+        QTest.qWait(10)
+    assert "0 user" not in selector._status.text().casefold()
+    assert "permission" in selector._status.text().casefold()
 
 
 def test_graph_unavailable_exchange_connected_search_works(qapp, monkeypatch) -> None:

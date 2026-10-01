@@ -35,6 +35,32 @@ function Ok-Request {
     }
 }
 
+function Test-IsRecipientNotFoundError {
+    param(
+        [System.Management.Automation.ErrorRecord]$ErrorRecord
+    )
+    if ($null -eq $ErrorRecord) {
+        return $false
+    }
+    $exception = $ErrorRecord.Exception
+    while ($null -ne $exception) {
+        $typeName = $exception.GetType().FullName
+        if ($typeName -like "*ManagementObjectNotFound*") {
+            return $true
+        }
+        $exception = $exception.InnerException
+    }
+    $errorId = [string]$ErrorRecord.FullyQualifiedErrorId
+    if ($errorId -match "ManagementObjectNotFound") {
+        return $true
+    }
+    $reason = [string]$ErrorRecord.CategoryInfo.Reason
+    if ($reason -like "*ManagementObjectNotFound*") {
+        return $true
+    }
+    return $false
+}
+
 function Invoke-AllowedOperation {
     param(
         [string]$Operation,
@@ -226,7 +252,10 @@ function Invoke-AllowedOperation {
                         -ErrorAction Stop
                 }
                 catch {
-                    return @{ recipients = @() }
+                    if (Test-IsRecipientNotFoundError -ErrorRecord $_) {
+                        return @{ recipients = @() }
+                    }
+                    throw
                 }
                 if ([string]$recipient.RecipientTypeDetails -eq "UserMailbox") {
                     $externalId = $null
