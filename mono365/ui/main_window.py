@@ -43,6 +43,7 @@ from mono365.actions.definitions import (
     ACTION_COPY_GROUP_MEMBERSHIPS,
     ACTION_CREATE_TAP,
     ACTION_DISABLE_USERS,
+    ACTION_MANAGE_ACCESS_PACKAGES,
     ACTION_MANAGE_GROUP_MEMBERSHIPS,
     ACTION_OFFBOARD_USERS,
     ACTION_RESET_PASSWORD,
@@ -153,6 +154,15 @@ class MainWindow(QMainWindow):
         )
         self._access_view.manage_group_memberships_view.user_selection_changed.connect(
             self._on_manage_membership_users_changed,
+        )
+        self._access_view.manage_access_packages_view.review_prepare_requested.connect(
+            self._handle_manage_access_packages_prepare,
+        )
+        self._access_view.manage_access_packages_view.user_selection_changed.connect(
+            self._on_manage_access_packages_users_changed,
+        )
+        self._access_view.manage_access_packages_view.package_selection_changed.connect(
+            self._on_manage_access_packages_selection_changed,
         )
         self._role_compare = EntraRoleCompareController(graph_service)
         self._upn_resolver = UpnResolverController(graph_service)
@@ -976,6 +986,43 @@ class MainWindow(QMainWindow):
         self._action_flow.clear_plan()
         self._action_center_view.show_plan(None, None)
 
+    def _on_manage_access_packages_users_changed(self) -> None:
+        plan = self._action_flow.plan
+        if plan is None or plan.action_id != ACTION_MANAGE_ACCESS_PACKAGES:
+            return
+        self._action_flow.clear_plan()
+        self._action_center_view.show_plan(None, None)
+
+    def _on_manage_access_packages_selection_changed(self) -> None:
+        plan = self._action_flow.plan
+        if plan is None or plan.action_id != ACTION_MANAGE_ACCESS_PACKAGES:
+            return
+        self._action_flow.clear_plan()
+        self._action_center_view.show_plan(None, None)
+
+    def _handle_manage_access_packages_prepare(
+        self,
+        targets,
+        assign_keys: tuple[tuple[str, str], ...],
+        remove_package_ids: tuple[str, ...],
+    ) -> None:
+        session = self._graph_controller.service.session
+        if session is None or not session.allows_production_actions:
+            inform_action_blocked(
+                self,
+                "Deployment authentication is required for production actions.",
+            )
+            return
+        try:
+            self._action_flow.prepare_manage_access_packages(
+                targets,
+                assign_keys,
+                remove_package_ids,
+            )
+        except ValueError as error:
+            inform_action_blocked(self, str(error))
+            return
+
     def _handle_manage_group_memberships_prepare(
         self,
         targets: tuple[TargetIdentity, ...],
@@ -1260,6 +1307,13 @@ class MainWindow(QMainWindow):
             and preflight.ready_for_preview
         ):
             self.navigate_to("action_center")
+        if (
+            plan is not None
+            and plan.action_id == ACTION_MANAGE_ACCESS_PACKAGES
+            and preflight is not None
+            and preflight.ready_for_preview
+        ):
+            self.navigate_to("action_center")
         self._maybe_prompt_password_reset_options(preflight)
         self._maybe_prompt_tap_options(preflight)
         self._maybe_prompt_offboarding_options(preflight)
@@ -1311,6 +1365,15 @@ class MainWindow(QMainWindow):
         if plan is not None and plan.action_id == ACTION_MANAGE_GROUP_MEMBERSHIPS:
             group_management_summary = self._action_flow.group_management_preview_summary
             group_management_ready = self._action_flow.group_management_ready
+        access_package_management_summary = None
+        access_package_management_ready = True
+        if plan is not None and plan.action_id == ACTION_MANAGE_ACCESS_PACKAGES:
+            access_package_management_summary = (
+                self._action_flow.access_package_management_preview_summary
+            )
+            access_package_management_ready = (
+                self._action_flow.access_package_management_ready
+            )
         self._action_center_view.show_plan(
             self._action_flow.plan,
             self._action_flow.preflight,
@@ -1326,6 +1389,8 @@ class MainWindow(QMainWindow):
             group_copy_ready=group_copy_ready,
             group_management_summary=group_management_summary,
             group_management_ready=group_management_ready,
+            access_package_management_summary=access_package_management_summary,
+            access_package_management_ready=access_package_management_ready,
             assisted_resolution_available=self._assisted_resolution_available(),
         )
 
@@ -1488,12 +1553,18 @@ class MainWindow(QMainWindow):
                     (group_management_confirmation or "")
                     + "\n\nExchange Online membership changes are included."
                 )
+        access_package_management_confirmation = None
+        if plan.action_id == ACTION_MANAGE_ACCESS_PACKAGES:
+            access_package_management_confirmation = (
+                self._action_flow.access_package_management_preview_summary
+            )
         dialog = ActionConfirmDialog(
             plan,
             self,
             offboarding_confirmation=offboarding_confirmation,
             group_copy_confirmation=group_copy_confirmation,
             group_management_confirmation=group_management_confirmation,
+            access_package_management_confirmation=access_package_management_confirmation,
         )
         if dialog.exec() != dialog.DialogCode.Accepted:
             return

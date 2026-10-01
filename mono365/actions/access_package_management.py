@@ -111,6 +111,16 @@ def validate_mutual_exclusion(
         )
 
 
+def operation_step_label(
+    change_kind: AccessPackageChangeKind,
+    *,
+    package_name: str,
+) -> str:
+    if change_kind is AccessPackageChangeKind.ASSIGN:
+        return f"Assign package: {package_name}"
+    return f"Remove package: {package_name}"
+
+
 def requested_change_label(
     change_kind: AccessPackageChangeKind,
     *,

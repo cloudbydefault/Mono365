@@ -163,7 +163,7 @@ def test_enterprise_app_network_ambiguity_still_present_uncertain() -> None:
 
 def test_access_package_admin_remove_body_and_single_post() -> None:
     mutation = MagicMock(spec=GraphMutationClient)
-    mutation.post.return_value = GraphMutationResult(
+    mutation.admin_remove_access_package.return_value = GraphMutationResult(
         success=True,
         status=202,
         request_id="req",
@@ -184,15 +184,13 @@ def test_access_package_admin_remove_body_and_single_post() -> None:
             sleep=tick,
             clock=lambda: 0.0,
         )
-    mutation.post.assert_called_once()
-    body = mutation.post.call_args.kwargs["json_body"]
-    assert body["requestType"] == "adminRemove"
-    assert body["assignment"]["id"] == "p1"
+    mutation.admin_remove_access_package.assert_called_once()
+    assert mutation.admin_remove_access_package.call_args.kwargs["assignment_id"] == "p1"
 
 
 def test_access_package_known_success_acknowledged_delayed() -> None:
     mutation = MagicMock(spec=GraphMutationClient)
-    mutation.post.return_value = GraphMutationResult(
+    mutation.admin_remove_access_package.return_value = GraphMutationResult(
         success=True,
         status=202,
         request_id="req",
@@ -221,7 +219,7 @@ def test_access_package_known_success_acknowledged_delayed() -> None:
 
 def test_access_package_network_ambiguity_still_delivered_uncertain() -> None:
     mutation = MagicMock(spec=GraphMutationClient)
-    mutation.post.side_effect = GraphNetworkError(
+    mutation.admin_remove_access_package.side_effect = GraphNetworkError(
         GraphErrorDetails(None, "network", "ambiguous")
     )
     assignment = AccessPackageAssignmentInventory("p1", "pkg1", "Finance", "delivered")
@@ -239,7 +237,7 @@ def test_access_package_network_ambiguity_still_delivered_uncertain() -> None:
         )
     assert result.outcome is TargetOutcome.UNCERTAIN
     assert result.verification is not VerificationState.ACKNOWLEDGED_DELAYED
-    mutation.post.assert_called_once()
+    mutation.admin_remove_access_package.assert_called_once()
 
 
 def test_access_package_pre_read_absent_no_post() -> None:
@@ -257,13 +255,13 @@ def test_access_package_pre_read_absent_no_post() -> None:
             sleep=lambda _s: None,
             clock=lambda: 0.0,
         )
-    mutation.post.assert_not_called()
+    mutation.admin_remove_access_package.assert_not_called()
     assert result.outcome is TargetOutcome.NO_CHANGE
 
 
 def test_access_package_403_safe_failure() -> None:
     mutation = MagicMock(spec=GraphMutationClient)
-    mutation.post.side_effect = GraphPermissionError(
+    mutation.admin_remove_access_package.side_effect = GraphPermissionError(
         GraphErrorDetails(403, "Authorization_RequestDenied", "denied", request_id="x")
     )
     assignment = AccessPackageAssignmentInventory("p1", "pkg1", "Finance", "delivered")

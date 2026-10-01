@@ -18,6 +18,7 @@ from mono365.actions.definitions import (
     ACTION_COPY_GROUP_MEMBERSHIPS,
     ACTION_CREATE_TAP,
     ACTION_DISABLE_USERS,
+    ACTION_MANAGE_ACCESS_PACKAGES,
     ACTION_MANAGE_GROUP_MEMBERSHIPS,
     ACTION_OFFBOARD_USERS,
     ACTION_RESET_PASSWORD,
@@ -103,6 +104,7 @@ class ActionConfirmDialog(QDialog):
         offboarding_confirmation: str | None = None,
         group_copy_confirmation: str | None = None,
         group_management_confirmation: str | None = None,
+        access_package_management_confirmation: str | None = None,
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Confirm action")
@@ -120,6 +122,10 @@ class ActionConfirmDialog(QDialog):
             layout.addWidget(scope)
         elif group_management_confirmation:
             scope = QLabel(group_management_confirmation)
+            scope.setWordWrap(True)
+            layout.addWidget(scope)
+        elif access_package_management_confirmation:
+            scope = QLabel(access_package_management_confirmation)
             scope.setWordWrap(True)
             layout.addWidget(scope)
         elif plan.action_id == ACTION_COPY_GROUP_MEMBERSHIPS:
@@ -148,6 +154,7 @@ class ActionConfirmDialog(QDialog):
             ACTION_OFFBOARD_USERS: "OFFBOARD",
             ACTION_COPY_GROUP_MEMBERSHIPS: "COPY",
             ACTION_MANAGE_GROUP_MEMBERSHIPS: "GROUPS",
+            ACTION_MANAGE_ACCESS_PACKAGES: "PACKAGES",
         }
         confirm_token = typed_actions.get(plan.action_id)
         if confirm_token is not None:

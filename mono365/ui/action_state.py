@@ -12,12 +12,23 @@ from mono365.actions.audit import ActionAuditStore
 from mono365.actions.definitions import (
     ACTION_COPY_GROUP_MEMBERSHIPS,
     ACTION_CREATE_TAP,
+    ACTION_MANAGE_ACCESS_PACKAGES,
     ACTION_MANAGE_GROUP_MEMBERSHIPS,
     ACTION_OFFBOARD_USERS,
     ACTION_RESET_PASSWORD,
     build_default_registry,
 )
 from mono365.actions.group_copy_preview import format_group_copy_preview_summary
+from mono365.actions.access_package_management import (
+    AccessPackageManagementScope,
+    AccessPackageManagementTarget,
+)
+from mono365.actions.access_package_management_prepare import (
+    build_access_package_management_scope,
+)
+from mono365.actions.access_package_management_preview import (
+    format_access_package_management_preview_summary,
+)
 from mono365.actions.group_management_preview import format_group_management_preview_summary
 from mono365.actions.group_membership_management import (
     GroupMembershipManagementScope,
@@ -148,6 +159,7 @@ class PreparationResult:
     preflight: ActionPreflight
     group_copy_scope: GroupMembershipCopyScope | None = None
     group_management_scope: GroupMembershipManagementScope | None = None
+    access_package_management_scope: AccessPackageManagementScope | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -209,6 +221,7 @@ class ActionFlowController(QObject):
         self._assisted_search_token = 0
         self._group_copy_scope: GroupMembershipCopyScope | None = None
         self._group_management_scope: GroupMembershipManagementScope | None = None
+        self._access_package_management_scope: AccessPackageManagementScope | None = None
     @property
     def plan(self) -> ActionPlan | None:
         return self._plan
@@ -388,6 +401,111 @@ class ActionFlowController(QObject):
 
     def clear_group_management_configuration(self) -> None:
         self._group_management_scope = None
+
+    @property
+    def access_package_management_scope(self) -> AccessPackageManagementScope | None:
+        return self._access_package_management_scope
+
+    @property
+    def access_package_management_ready(self) -> bool:
+        plan = self._plan
+        if plan is None or plan.action_id != ACTION_MANAGE_ACCESS_PACKAGES:
+            return True
+        return self._access_package_management_scope is not None
+
+    @property
+    def access_package_management_preview_summary(self) -> str | None:
+        if self._access_package_management_scope is None:
+            return None
+        return format_access_package_management_preview_summary(
+            self._access_package_management_scope
+        )
+
+    def clear_access_package_management_configuration(self) -> None:
+        self._access_package_management_scope = None
+
+    def prepare_manage_access_packages(
+        self,
+        targets: tuple,
+        assign_keys: tuple[tuple[str, str], ...],
+        remove_package_ids: tuple[str, ...],
+    ) -> None:
+        if self._busy:
+            raise ValueError(_BUSY_ACTION_MESSAGE)
+        session = self._require_session()
+        if not session.allows_production_actions:
+            raise ValueError(
+                "Deployment authentication is required for production actions."
+            )
+        from mono365.targets.models import TargetIdentity, TargetType
+
+        non_users = [
+            item for item in targets if item.target_type is not TargetType.USER
+        ]
+        if non_users:
+            raise ValueError(
+                "Manage access packages supports user targets only."
+            )
+        if not targets:
+            raise ValueError("Select at least one user target.")
+
+        def operation() -> PreparationResult:
+            users_api = self._graph.graph_users()
+            client = self._graph.graph_client()
+            resolved: list = []
+            for item in targets:
+                object_id = None
+                if item.user_hints and item.user_hints.object_id:
+                    object_id = item.user_hints.object_id
+                if object_id is None:
+                    object_id = item.stable_identifier
+                live = users_api.get(object_id)
+                resolved.append(
+                    AccessPackageManagementTarget(
+                        object_id=live.id,
+                        display_name=live.display_name or item.display_label,
+                        user_principal_name=live.user_principal_name
+                        or item.primary_identifier,
+                    )
+                )
+            scope = build_access_package_management_scope(
+                tenant_id=session.tenant_id,
+                users=users_api,
+                client=client,
+                targets=tuple(resolved),
+                assign_keys=assign_keys,
+                remove_package_ids=remove_package_ids,
+            )
+            live_users = {
+                user.object_id.casefold(): users_api.get(user.object_id)
+                for user in scope.targets
+            }
+            plan = self._engine.create_manage_access_packages_plan(
+                session,
+                scope,
+                live_users,
+            )
+            plan, preflight = self._engine.run_preflight(plan, session, users=users_api)
+            return PreparationResult(
+                plan=plan,
+                preflight=preflight,
+                access_package_management_scope=scope,
+            )
+
+        self._preparation_token += 1
+        self._last_execution = None
+        self._ephemeral.clear()
+        self.clear_password_reset_configuration()
+        self.clear_tap_configuration()
+        self.clear_offboarding_configuration()
+        self.clear_group_copy_configuration()
+        self.clear_group_management_configuration()
+        self.clear_access_package_management_configuration()
+        self._start_preparation(
+            operation,
+            generation=self._graph.generation,
+            worker_kind="prepare",
+        )
 
     def prepare_manage_group_memberships(
         self,
@@ -772,6 +890,14 @@ class ActionFlowController(QObject):
                 "Manage group memberships scope is missing. "
                 "Return to Access and prepare the review again."
             )
+        if (
+            plan.action_id == ACTION_MANAGE_ACCESS_PACKAGES
+            and self._access_package_management_scope is None
+        ):
+            raise ValueError(
+                "Manage access packages scope is missing. "
+                "Return to Access and prepare the review again."
+            )
         session = self._require_session()
         if session.tenant_id.casefold() != plan.tenant_id.casefold():
             raise ValueError("Authenticated tenant does not match the action plan.")
@@ -800,7 +926,12 @@ class ActionFlowController(QObject):
         graph_client = (
             self._graph.graph_client()
             if plan.action_id
-            in {ACTION_OFFBOARD_USERS, ACTION_COPY_GROUP_MEMBERSHIPS, ACTION_MANAGE_GROUP_MEMBERSHIPS}
+            in {
+                ACTION_OFFBOARD_USERS,
+                ACTION_COPY_GROUP_MEMBERSHIPS,
+                ACTION_MANAGE_GROUP_MEMBERSHIPS,
+                ACTION_MANAGE_ACCESS_PACKAGES,
+            }
             else None
         )
         group_copy_scope = (
@@ -811,6 +942,11 @@ class ActionFlowController(QObject):
         group_management_scope = (
             self._group_management_scope
             if plan.action_id == ACTION_MANAGE_GROUP_MEMBERSHIPS
+            else None
+        )
+        access_package_management_scope = (
+            self._access_package_management_scope
+            if plan.action_id == ACTION_MANAGE_ACCESS_PACKAGES
             else None
         )
 
@@ -829,6 +965,7 @@ class ActionFlowController(QObject):
             exchange=self._exchange,
             group_copy_scope=group_copy_scope,
             group_management_scope=group_management_scope,
+            access_package_management_scope=access_package_management_scope,
         )
         worker = _ActionWorker(
             lambda: self._run_execution(bound),
@@ -863,6 +1000,7 @@ class ActionFlowController(QObject):
         self.clear_offboarding_configuration()
         self.clear_group_copy_configuration()
         self.clear_group_management_configuration()
+        self.clear_access_package_management_configuration()
         if self._busy:
             self._set_busy(False)
         self.plan_changed.emit(None)
@@ -990,6 +1128,7 @@ class ActionFlowController(QObject):
                 exchange=bound.exchange,
                 group_copy_scope=bound.group_copy_scope,
                 group_management_scope=bound.group_management_scope,
+                access_package_management_scope=bound.access_package_management_scope,
             )
             return self._finalize_execution(finished, execution, credentials)
         finally:
@@ -1082,6 +1221,8 @@ class ActionFlowController(QObject):
             self._group_copy_scope = value.group_copy_scope
         if value.group_management_scope is not None:
             self._group_management_scope = value.group_management_scope
+        if value.access_package_management_scope is not None:
+            self._access_package_management_scope = value.access_package_management_scope
         self._set_busy(False)
         self.plan_changed.emit(value.plan)
         self.preflight_changed.emit(value.preflight)
@@ -1128,6 +1269,7 @@ class ActionFlowController(QObject):
         self.clear_offboarding_configuration()
         self.clear_group_copy_configuration()
         self.clear_group_management_configuration()
+        self.clear_access_package_management_configuration()
         outcome = value
         if isinstance(value, ActionExecutionOutcome) and tap_copy:
             outcome = ActionExecutionOutcome(

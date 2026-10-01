@@ -84,6 +84,7 @@ def test_registry_has_unique_v05_actions() -> None:
     ids = {item.action_id for item in registry.all()}
     from mono365.actions.definitions import (
         ACTION_COPY_GROUP_MEMBERSHIPS,
+        ACTION_MANAGE_ACCESS_PACKAGES,
         ACTION_MANAGE_GROUP_MEMBERSHIPS,
         ACTION_OFFBOARD_USERS,
     )
@@ -96,7 +97,70 @@ def test_registry_has_unique_v05_actions() -> None:
         ACTION_OFFBOARD_USERS,
         ACTION_COPY_GROUP_MEMBERSHIPS,
         ACTION_MANAGE_GROUP_MEMBERSHIPS,
+        ACTION_MANAGE_ACCESS_PACKAGES,
     }
+
+
+def test_manage_access_packages_scope_missing_before_execution() -> None:
+    from mono365.actions.access_package_management import (
+        AccessPackageAssignItem,
+        AccessPackageManagementScope,
+        AccessPackageManagementTarget,
+        AccessPackagePolicyKind,
+        AccessPackageTargetAssignments,
+        AccessPackageTargetPreview,
+    )
+    engine = ActionEngine(build_default_registry(), clock=lambda: NOW)
+    session = _session(
+        capabilities=frozenset(
+            {
+                GraphCapability.USERS_READ,
+                GraphCapability.ENTITLEMENT_MANAGEMENT_READWRITE,
+            }
+        )
+    )
+    scope = AccessPackageManagementScope(
+        tenant_id=TENANT,
+        targets=(AccessPackageManagementTarget(TARGET, "User", "user@example.test"),),
+        assign_items=(
+            AccessPackageAssignItem(
+                "pkg",
+                "Package",
+                "pol",
+                "Direct",
+                AccessPackagePolicyKind.DIRECT_ASSIGNMENT,
+            ),
+        ),
+        remove_items=(),
+        remove_assignments_by_target=(
+            AccessPackageTargetAssignments(TARGET, ()),
+        ),
+        target_previews=(
+            AccessPackageTargetPreview(TARGET, "User", 1, 0, 0, 0),
+        ),
+    )
+    plan = engine.create_manage_access_packages_plan(
+        session,
+        scope,
+        {TARGET.casefold(): _live_user()},
+    )
+    plan, _ = engine.run_preflight(
+        plan,
+        session,
+        users=FakeUsers({TARGET: _live_user()}),
+    )
+    plan = engine.mark_confirmed(plan)
+    mutation = GraphMutationClient(MagicMock())
+    with pytest.raises(ValueError, match="scope is missing"):
+        engine.execute(
+            plan,
+            session,
+            mutation,
+            FakeUsers({TARGET: _live_user()}),
+            graph_client=MagicMock(),
+            access_package_management_scope=None,
+        )
+    assert plan.status is not ActionStatus.EXECUTING
 
 
 def test_powershell_session_blocked_for_plan() -> None:

@@ -541,6 +541,9 @@ class _RemovePackagesPanel(QGroupBox):
 
 class ManageAccessPackagesView(QWidget):
     back_requested = pyqtSignal()
+    review_prepare_requested = pyqtSignal(object, object, object)
+    user_selection_changed = pyqtSignal()
+    package_selection_changed = pyqtSignal()
 
     def __init__(self, *, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -614,7 +617,9 @@ class ManageAccessPackagesView(QWidget):
         self._assign_panel = _AssignPackagesPanel()
         self._remove_panel = _RemovePackagesPanel()
         self._assign_panel.selection_changed.connect(self._sync_mutual_exclusion)
+        self._assign_panel.selection_changed.connect(self._on_package_selection_changed)
         self._remove_panel.selection_changed.connect(self._sync_mutual_exclusion)
+        self._remove_panel.selection_changed.connect(self._on_package_selection_changed)
         self._assign_panel.live_search_requested.connect(self._on_live_search)
         self._assign_panel.live_search_cleared.connect(self._on_live_search_cleared)
         self._assign_panel.show_all_button.clicked.connect(self._start_show_all)
@@ -635,9 +640,7 @@ class ManageAccessPackagesView(QWidget):
         self._scope_status.setObjectName("Muted")
         self._review = QPushButton("Review in Action Center →")
         self._review.setEnabled(False)
-        self._review.setToolTip(
-            "Action Center integration will be enabled after execution safety wiring."
-        )
+        self._review.clicked.connect(self._request_review)
         packages_footer = QHBoxLayout()
         packages_footer.addWidget(self._packages_back_users)
         packages_footer.addWidget(self._packages_footer_summary, 1)
@@ -797,6 +800,7 @@ class ManageAccessPackagesView(QWidget):
         self._update_users_continue_state()
         if self.workflow_page == WORKFLOW_PAGE_PACKAGES:
             self._update_packages_header()
+        self.user_selection_changed.emit()
 
     def _update_users_continue_state(self) -> None:
         count = self._user_selector.selected_action_user_count()
@@ -948,4 +952,21 @@ class ManageAccessPackagesView(QWidget):
         self._packages_footer_summary.setText(
             f"{user_count} users · Assign {assign_count} · Remove {remove_count}"
         )
-        self._review.setEnabled(False)
+        self._review.setEnabled(self.selection_ready)
+
+    def _on_package_selection_changed(self) -> None:
+        self._sync_mutual_exclusion()
+        self.package_selection_changed.emit()
+
+    def _request_review(self) -> None:
+        if not self.selection_ready:
+            return
+        targets = self._user_selector.build_target_identities()
+        if not targets:
+            self._scope_status.setText("Select at least one confirmed user.")
+            return
+        self.review_prepare_requested.emit(
+            targets,
+            self._assign_panel.selected_assign_keys_ordered(),
+            self._remove_panel.selected_package_ids,
+        )

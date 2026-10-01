@@ -141,11 +141,10 @@ def test_continue_enabled_with_user(qapp) -> None:
     assert view._continue_users.isEnabled()
 
 
-def test_review_disabled_wip(qapp) -> None:
+def test_review_disabled_without_selection(qapp) -> None:
     view = ManageAccessPackagesView()
     _policy(view)
     assert not view._review.isEnabled()
-    assert "Action Center" in view._review.toolTip()
 
 
 def test_assign_panel_no_search_button(qapp) -> None:
