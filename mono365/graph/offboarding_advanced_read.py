@@ -129,61 +129,26 @@ def discover_access_packages(
     client: GraphClient,
     object_id: str,
 ) -> tuple[tuple[AccessPackageAssignmentInventory, ...], bool, str | None]:
-    path = "/identityGovernance/entitlementManagement/assignments"
-    params = {
-        "$filter": (
-            f"target/objectId eq '{object_id}' and state eq '{_DELIVERED_FILTER_VALUE}'"
-        ),
-        "$expand": "target,accessPackage",
-    }
-    try:
-        rows, pages_complete = fetch_access_package_assignment_pages(
-            client,
-            path,
-            params,
+    from mono365.graph.access_packages import discover_delivered_assignments_for_user
+
+    items, complete, error = discover_delivered_assignments_for_user(
+        client,
+        object_id,
+        include_assignment_policy=False,
+    )
+    if error is not None:
+        return (), complete, error
+    inventory = tuple(
+        AccessPackageAssignmentInventory(
+            assignment_id=item.assignment_id,
+            access_package_id=item.access_package_id,
+            display_name=item.package_display_name,
+            state=item.state,
+            status="",
         )
-    except GraphNotConnectedError:
-        return (), False, _PACKAGE_DISCOVERY_NO_TOKEN
-    except GraphPermissionError as error:
-        return (), False, _format_package_discovery_error(
-            _PACKAGE_DISCOVERY_PERMISSION,
-            error.details.request_id,
-        )
-    except GraphNetworkError:
-        return (), False, _PACKAGE_DISCOVERY_NETWORK
-    except GraphRequestError as error:
-        return (), False, _format_package_discovery_error(
-            error.details.message,
-            error.details.request_id,
-        )
-    except Exception:
-        logger.exception("Unexpected Access Package discovery failure")
-        return (), False, _PACKAGE_DISCOVERY_UNEXPECTED
-    items: list[AccessPackageAssignmentInventory] = []
-    row_complete = True
-    for row in rows:
-        assignment_id = row.get("id")
-        if not isinstance(assignment_id, str) or not assignment_id:
-            row_complete = False
-            continue
-        package = row.get("accessPackage")
-        package_id = ""
-        display = assignment_id
-        if isinstance(package, dict):
-            package_id = _text(package.get("id")) or ""
-            display = _text(package.get("displayName")) or package_id or assignment_id
-        state = _canonical_delivered_state(row.get("state"))
-        status = _text(row.get("status"))
-        items.append(
-            AccessPackageAssignmentInventory(
-                assignment_id=assignment_id,
-                access_package_id=package_id,
-                display_name=display,
-                state=state,
-                status=status,
-            )
-        )
-    return tuple(items), pages_complete and row_complete, None
+        for item in items
+    )
+    return inventory, complete, None
 
 
 def _canonical_delivered_state(value: object) -> str:
