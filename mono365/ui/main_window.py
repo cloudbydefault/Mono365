@@ -63,6 +63,7 @@ from mono365.exchange.session import ExchangeSessionService
 from mono365.exchange.models import ExchangeSessionStatus
 from mono365.ui.report_state import ReportStateController
 from mono365.ui.targets import TargetBasketDialog
+from mono365.ui.access_package_management_state import AccessPackageManagementController
 from mono365.ui.views.access import AccessView
 from mono365.ui.views.action_center import ActionCenterView
 from mono365.ui.views.activity import ActivityView
@@ -133,10 +134,19 @@ class MainWindow(QMainWindow):
         )
         self._access_view = AccessView()
         self._access_upn_resolver = UpnResolverController(graph_service)
+        self._access_packages_upn_resolver = UpnResolverController(graph_service)
+        self._access_packages_controller = AccessPackageManagementController(
+            graph_service
+        )
         self._access_view.manage_group_memberships_view.bind_services(
             graph_service,
             self._group_search,
             user_resolver=self._access_upn_resolver,
+        )
+        self._access_view.manage_access_packages_view.bind_services(
+            graph_service,
+            self._access_packages_controller,
+            user_resolver=self._access_packages_upn_resolver,
         )
         self._access_view.manage_group_memberships_view.review_prepare_requested.connect(
             self._handle_manage_group_memberships_prepare,
@@ -426,6 +436,22 @@ class MainWindow(QMainWindow):
                 label="Manage group memberships",
                 handler=self._open_manage_group_memberships,
                 keywords=("access", "groups", "membership", "add", "remove"),
+            )
+        )
+        self._commands.register(
+            Command(
+                command_id="access.manage_access_packages",
+                label="Manage Access Packages",
+                handler=self._open_manage_access_packages,
+                keywords=(
+                    "access",
+                    "package",
+                    "entitlement",
+                    "governance",
+                    "assign",
+                    "remove",
+                    "policy",
+                ),
             )
         )
         self._commands.register(
@@ -759,12 +785,14 @@ class MainWindow(QMainWindow):
         users_read = False
         if session is not None:
             users_read = GraphCapability.USERS_READ in session.granted_capabilities
-        self._access_view.manage_group_memberships_view.set_graph_policy(
-            connected=connected,
-            users_read=users_read,
-            graph_generation=self._graph_controller.service.generation,
-            tenant_id=session.tenant_id if session else None,
-        )
+        policy = {
+            "connected": connected,
+            "users_read": users_read,
+            "graph_generation": self._graph_controller.service.generation,
+            "tenant_id": session.tenant_id if session else None,
+        }
+        self._access_view.manage_group_memberships_view.set_graph_policy(**policy)
+        self._access_view.manage_access_packages_view.set_graph_policy(**policy)
 
     def _refresh_upn_resolver_policy(self, session=None) -> None:
         if session is None:
@@ -935,6 +963,11 @@ class MainWindow(QMainWindow):
         self.navigate_to("access")
         self._access_view.open_manage_group_memberships()
         self._access_view.manage_group_memberships_view.focus_users_input()
+
+    def _open_manage_access_packages(self) -> None:
+        self.navigate_to("access")
+        self._access_view.open_manage_access_packages()
+        self._access_view.manage_access_packages_view.focus_users_input()
 
     def _on_manage_membership_users_changed(self) -> None:
         plan = self._action_flow.plan

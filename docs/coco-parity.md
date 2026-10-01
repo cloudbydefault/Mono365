@@ -25,8 +25,7 @@ Status definitions:
 ## Access and Exchange
 
 - Manage Group Memberships — **IMPLEMENTED** (v0.15: add/remove direct memberships for basket user targets; Microsoft Graph static groups and Exchange distribution / mail-enabled security groups when Exchange is connected; preview and typed GROUPS confirmation)
-- Manage user access packages — **IN PROGRESS** (v0.16 foundation: Graph read helpers, policy classification, scope preparation; Access UI workflow and Action Center execution in progress)
-- Manage Access Packages — **PLANNED**
+- Manage user access packages — **PARTIAL / UI READ-ONLY COMPLETE** (v0.16: Users → Access Packages workflow; live package/policy catalog search; direct policies selectable; delivered-assignment union for remove; mutual exclusion and lifecycle guards; Action Center execution and admin mutations intentionally next pass)
 - Exchange Mailbox Permissions — **PLANNED**
 
 ## Device operations
