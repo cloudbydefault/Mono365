@@ -152,6 +152,34 @@ def test_search_filters_anr_results_to_user_mailbox_only() -> None:
     assert results[0].external_directory_object_id == ALEX_ID
 
 
+def test_anr_result_selectable_without_user_principal_name() -> None:
+    worker = MagicMock()
+    worker.request.return_value = ExchangeWorkerResponse(
+        "r",
+        True,
+        result={
+            "recipients": [
+                {
+                    "exchange_identity": "Alex Wilber",
+                    "display_name": "Alex Wilber",
+                    "primary_smtp_address": ALEX_SMTP,
+                    "user_principal_name": None,
+                    "external_directory_object_id": ALEX_ID,
+                    "recipient_type_details": "UserMailbox",
+                }
+            ]
+        },
+    )
+    results = search_delegate_recipients(worker, "alex w")
+    assert len(results) == 1
+    assert results[0].user_principal_name is None
+    assert results[0].primary_smtp_address == ALEX_SMTP
+    assert results[0].external_directory_object_id == ALEX_ID
+    from mono365.ui.exchange_delegate_selector import delegate_result_selectable
+
+    assert delegate_result_selectable(results[0])
+
+
 def test_fake_worker_anr_search_does_not_mutate() -> None:
     worker = FakeWorker()
     worker.recipients["alex"] = _user_mailbox_row()

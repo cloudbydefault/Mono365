@@ -7,9 +7,13 @@ from pathlib import Path
 
 from PyQt6.QtCore import Qt, QTimer, pyqtSignal
 from PyQt6.QtWidgets import (
+    QDialog,
+    QHBoxLayout,
     QHeaderView,
     QLabel,
     QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QPushButton,
     QStackedWidget,
     QTableWidget,
@@ -20,6 +24,7 @@ from PyQt6.QtWidgets import (
 
 from mono365.exchange.models import ExchangeDelegateSearchResult
 from mono365.targets.models import TargetIdentity, TargetType, UserIdentityHints
+from mono365.ui.bulk_delegate_resolver import BulkDelegateResolverDialog
 from mono365.ui.bulk_user_selector import BulkUserSelectorWidget
 from mono365.ui.exchange_delegate_search_state import (
     LIVE_EXCHANGE_DELEGATE_SEARCH_DEBOUNCE_MS,
@@ -97,6 +102,11 @@ class ExchangeDelegateSelectorWidget(QWidget):
         self._exchange_epoch: int | None = None
         self._tenant_id: str | None = None
 
+        self._bulk_resolver: UpnResolverController | None = None
+        self._paste_dialog: BulkDelegateResolverDialog | None = None
+        self._paste_identities: dict[str, TargetIdentity] = {}
+        self._open_paste_exec = True
+
         self._selected_order: list[str] = []
         self._selected_users: dict[str, ExchangeDelegateSearchResult] = {}
         self._last_candidates: dict[str, ExchangeDelegateSearchResult] = {}
@@ -115,17 +125,25 @@ class ExchangeDelegateSelectorWidget(QWidget):
 
         self._results_table = QTableWidget(0, 5)
         self._results_table.setHorizontalHeaderLabels(
-            ["Select", "User", "SMTP/UPN", "Account", "Type"]
+            ["Select", "User", "SMTP", "Account", "Type"]
         )
         header = self._results_table.horizontalHeader()
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         self._results_table.itemChanged.connect(self._on_result_item_changed)
 
-        self._selected_summary = QLabel("Selected delegates: 0")
+        self._selected_summary = QLabel("0 selected")
+        self._selected_list = QListWidget()
+        self._selected_list.setMaximumHeight(110)
+        self._remove_selected = QPushButton("Remove selected")
+        self._remove_selected.clicked.connect(self._remove_selected_delegates)
+        selected_row = QHBoxLayout()
+        selected_row.addWidget(self._selected_summary, 1)
+        selected_row.addWidget(self._remove_selected)
         self._selected_detail = QLabel("")
         self._selected_detail.setObjectName("Muted")
         self._selected_detail.setWordWrap(True)
+        self._selected_detail.hide()
 
         self._paste_toggle = QPushButton("Paste multiple users…")
         self._paste_toggle.clicked.connect(self.show_paste_mode)
@@ -139,31 +157,19 @@ class ExchangeDelegateSelectorWidget(QWidget):
         search_page = QWidget()
         search_layout = QVBoxLayout(search_page)
         search_layout.setContentsMargins(0, 0, 0, 0)
-        search_layout.addWidget(QLabel("Search users"))
         search_layout.addWidget(self._search)
         search_layout.addWidget(self._status)
-        search_layout.addWidget(QLabel("Results"))
         search_layout.addWidget(self._results_table, 1)
         search_layout.addWidget(self._paste_toggle, alignment=Qt.AlignmentFlag.AlignLeft)
 
         self._paste_back = QPushButton("← Search")
-        self._paste_back.setFlat(True)
-        self._paste_back.clicked.connect(self.show_search_mode)
-        paste_heading = QLabel("Paste users")
-        paste_help = QLabel(
-            "Paste display names, UPNs, emails or object IDs. "
-            "Mono365 resolves them against current Microsoft Graph data."
-        )
-        paste_help.setObjectName("Muted")
-        paste_help.setWordWrap(True)
+        self._paste_back.hide()
         paste_page = QWidget()
         paste_layout = QVBoxLayout(paste_page)
         paste_layout.setContentsMargins(0, 0, 0, 0)
-        paste_layout.addWidget(self._paste_back, alignment=Qt.AlignmentFlag.AlignLeft)
-        paste_layout.addWidget(paste_heading)
-        paste_layout.addWidget(paste_help)
-        paste_layout.addWidget(self._bulk_selector, 1)
+        paste_layout.addWidget(self._bulk_selector)
         self._bulk_container = paste_page
+        paste_page.hide()
 
         self._mode_stack = QStackedWidget()
         self._mode_stack.addWidget(search_page)
@@ -172,7 +178,8 @@ class ExchangeDelegateSelectorWidget(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self._mode_stack, 1)
-        layout.addWidget(self._selected_summary)
+        layout.addLayout(selected_row)
+        layout.addWidget(self._selected_list)
         layout.addWidget(self._selected_detail)
         layout.addWidget(self._bulk_unavailable)
 
@@ -184,7 +191,9 @@ class ExchangeDelegateSelectorWidget(QWidget):
 
     @property
     def delegate_mode(self) -> int:
-        return self._mode_stack.currentIndex()
+        if self._paste_dialog is not None and self._paste_dialog.isVisible():
+            return DELEGATE_MODE_PASTE
+        return DELEGATE_MODE_SEARCH
 
     @property
     def _bulk_visible(self) -> bool:
@@ -196,6 +205,7 @@ class ExchangeDelegateSelectorWidget(QWidget):
         bulk_resolver: UpnResolverController,
     ) -> None:
         self._search_controller = search_controller
+        self._bulk_resolver = bulk_resolver
         search_controller.search_completed.connect(self._search_completed)
         search_controller.search_failed.connect(self._search_failed)
         self._bulk_selector.bind_controller(bulk_resolver)
@@ -221,6 +231,7 @@ class ExchangeDelegateSelectorWidget(QWidget):
         )
         if not users_read or not connected:
             self._bulk_selector.clear_all()
+            self._paste_identities.clear()
             self.show_search_mode()
         self._update_bulk_availability()
         self._refresh_status_hint()
@@ -268,11 +279,46 @@ class ExchangeDelegateSelectorWidget(QWidget):
 
     def show_search_mode(self) -> None:
         self._mode_stack.setCurrentIndex(DELEGATE_MODE_SEARCH)
+        if self._paste_dialog is not None:
+            self._paste_dialog.hide()
+
+    def create_paste_dialog(self) -> BulkDelegateResolverDialog | None:
+        if not self._paste_available() or self._bulk_resolver is None:
+            return None
+        dialog = BulkDelegateResolverDialog(parent=self.window())
+        dialog.bind_controller(self._bulk_resolver)
+        dialog.set_graph_policy(
+            connected=self._graph_connected,
+            users_read=self._users_read,
+            graph_generation=self._graph_generation or 0,
+            tenant_id=self._graph_tenant_id,
+        )
+        return dialog
 
     def show_paste_mode(self) -> None:
-        if not self._paste_available():
+        dialog = self.create_paste_dialog()
+        if dialog is None:
             return
-        self._mode_stack.setCurrentIndex(DELEGATE_MODE_PASTE)
+        self._paste_dialog = dialog
+        if not self._open_paste_exec:
+            dialog.show()
+            return
+        accepted = dialog.exec() == QDialog.DialogCode.Accepted
+        if accepted:
+            self.apply_paste_identities(dialog.selected_identities())
+        dialog.deleteLater()
+        self._paste_dialog = None
+
+    def apply_paste_identities(
+        self, identities: tuple[TargetIdentity, ...]
+    ) -> None:
+        for identity in identities:
+            key = identity.stable_identifier.casefold()
+            if not key:
+                continue
+            self._paste_identities[key] = identity
+        self._refresh_selected_summary()
+        self.selection_changed.emit()
 
     def clear_all(self) -> None:
         self._search_debounce.stop()
@@ -282,6 +328,7 @@ class ExchangeDelegateSelectorWidget(QWidget):
         self._search.clear()
         self._results_table.setRowCount(0)
         self._bulk_selector.clear_all()
+        self._paste_identities.clear()
         self.show_search_mode()
         self._refresh_status_hint()
         self.selection_changed.emit()
@@ -303,6 +350,12 @@ class ExchangeDelegateSelectorWidget(QWidget):
             identities.append(target_identity_from_delegate(result))
         if self._users_read:
             for identity in self._bulk_selector.build_target_identities():
+                key = identity.stable_identifier.casefold()
+                if key in seen:
+                    continue
+                seen.add(key)
+                identities.append(identity)
+            for identity in self._paste_identities.values():
                 key = identity.stable_identifier.casefold()
                 if key in seen:
                     continue
@@ -442,19 +495,38 @@ class ExchangeDelegateSelectorWidget(QWidget):
         self.selection_changed.emit()
 
     def _refresh_selected_summary(self) -> None:
-        total = len(self.build_target_identities())
-        self._selected_summary.setText(f"Selected delegates: {total}")
+        identities = self.build_target_identities()
+        total = len(identities)
+        self._selected_summary.setText(f"{total} selected")
+        self._selected_list.clear()
         lines: list[str] = []
-        for object_id in self._selected_order:
-            result = self._selected_users.get(object_id)
-            if result is None:
-                continue
-            primary = result.user_principal_name or result.primary_smtp_address or "—"
-            lines.append(f"{result.display_name or primary} · {primary}")
-        if self._users_read:
-            for identity in self._bulk_selector.build_target_identities():
-                lines.append(f"{identity.display_label} · {identity.primary_identifier}")
+        for identity in identities:
+            primary = identity.primary_identifier or "—"
+            label = f"{identity.display_label} · {primary}"
+            lines.append(label)
+            item = QListWidgetItem(label)
+            item.setData(Qt.ItemDataRole.UserRole, identity.stable_identifier)
+            self._selected_list.addItem(item)
         self._selected_detail.setText("\n".join(lines))
+
+    def _remove_selected_delegates(self) -> None:
+        items = self._selected_list.selectedItems()
+        if not items:
+            current = self._selected_list.currentItem()
+            if current is not None:
+                items = [current]
+        for item in items:
+            object_id = item.data(Qt.ItemDataRole.UserRole)
+            if not isinstance(object_id, str):
+                continue
+            if object_id in self._selected_order:
+                self._selected_order.remove(object_id)
+            self._selected_users.pop(object_id, None)
+            self._paste_identities.pop(object_id.casefold(), None)
+        self._refresh_selected_summary()
+        if self._results_table.rowCount():
+            self._populate_results(tuple(self._last_candidates.values()))
+        self.selection_changed.emit()
 
     def _search_enabled(self) -> bool:
         return self._exchange_connected

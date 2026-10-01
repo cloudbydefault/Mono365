@@ -365,9 +365,14 @@ class ActionCenterView(QWidget):
             self._results.setRowCount(0)
             self._results.hide()
 
-        self.set_assisted_resolution_available(
-            assisted_resolution_available and not device_plan
-        )
+        if exchange_permission_plan:
+            self._resolve_unresolved.hide()
+            self.set_assisted_resolution_available(False)
+        else:
+            self._resolve_unresolved.show()
+            self.set_assisted_resolution_available(
+                assisted_resolution_available and not device_plan
+            )
         executing = busy or plan.status is ActionStatus.EXECUTING
         if executing:
             if plan.status is ActionStatus.EXECUTING:
