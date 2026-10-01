@@ -296,6 +296,9 @@ class MainWindow(QMainWindow):
         self._home_view.open_tools_requested.connect(
             lambda: self.navigate_to("tools")
         )
+        self._home_view.open_exchange_requested.connect(
+            lambda: self.navigate_to("exchange")
+        )
         self._commands.register(
             Command(
                 command_id="tools.resolve_upns",
@@ -581,6 +584,7 @@ class MainWindow(QMainWindow):
             ("identities", "Identity", self._identities_view),
             ("access", "Access", self._access_view),
             ("devices", "Devices", self._devices_view),
+            ("exchange", "Exchange", self._exchange_view),
             ("tools", "Tools", self._tools_view),
         )
         secondary = (
@@ -588,10 +592,7 @@ class MainWindow(QMainWindow):
             ("activity", "Activity", self._activity_view),
             ("settings", "Settings", self._settings_view),
         )
-        for key, label, view in (
-            ("groups", "Groups", GroupsView()),
-            ("exchange", "Exchange", self._exchange_view),
-        ):
+        for key, label, view in (("groups", "Groups", GroupsView()),):
             index = self._stack.addWidget(view)
             self._view_indexes[key] = index
             self._commands.register(
