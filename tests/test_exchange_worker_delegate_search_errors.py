@@ -52,6 +52,7 @@ def test_worker_exact_lookup_uses_not_found_classifier() -> None:
     assert "-Anr $query" in body
     assert "-Filter" not in body
     assert "Invoke-Expression" not in source
+    assert "UserPrincipalName" not in body
 
 
 def test_exact_user_mailbox_found() -> None:

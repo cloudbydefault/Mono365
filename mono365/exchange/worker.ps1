@@ -35,6 +35,22 @@ function Ok-Request {
     }
 }
 
+function ConvertTo-DelegateSearchRow {
+    param($Recipient)
+    $externalId = $null
+    if ($Recipient.ExternalDirectoryObjectId) {
+        $externalId = [string]$Recipient.ExternalDirectoryObjectId
+    }
+    return @{
+        exchange_identity = [string]$Recipient.Identity
+        display_name = [string]$Recipient.DisplayName
+        primary_smtp_address = if ($Recipient.PrimarySmtpAddress) { [string]$Recipient.PrimarySmtpAddress } else { $null }
+        user_principal_name = $null
+        external_directory_object_id = $externalId
+        recipient_type_details = [string]$Recipient.RecipientTypeDetails
+    }
+}
+
 function Test-IsRecipientNotFoundError {
     param(
         [System.Management.Automation.ErrorRecord]$ErrorRecord
@@ -244,11 +260,19 @@ function Invoke-AllowedOperation {
             if ($limit -lt 1) { $limit = 1 }
             if ($limit -gt 25) { $limit = 25 }
             $mapped = @()
+            $recipientProperties = @(
+                "Identity",
+                "DisplayName",
+                "Alias",
+                "PrimarySmtpAddress",
+                "ExternalDirectoryObjectId",
+                "RecipientTypeDetails"
+            )
             if ($query.Contains("@")) {
                 try {
                     $recipient = Get-EXORecipient `
                         -Identity $query `
-                        -Properties Identity, DisplayName, ExternalDirectoryObjectId, PrimarySmtpAddress, UserPrincipalName, RecipientTypeDetails `
+                        -Properties $recipientProperties `
                         -ErrorAction Stop
                 }
                 catch {
@@ -258,18 +282,7 @@ function Invoke-AllowedOperation {
                     throw
                 }
                 if ([string]$recipient.RecipientTypeDetails -eq "UserMailbox") {
-                    $externalId = $null
-                    if ($recipient.ExternalDirectoryObjectId) {
-                        $externalId = [string]$recipient.ExternalDirectoryObjectId
-                    }
-                    $mapped += @{
-                        exchange_identity = [string]$recipient.Identity
-                        display_name = [string]$recipient.DisplayName
-                        primary_smtp_address = if ($recipient.PrimarySmtpAddress) { [string]$recipient.PrimarySmtpAddress } else { $null }
-                        user_principal_name = if ($recipient.UserPrincipalName) { [string]$recipient.UserPrincipalName } else { $null }
-                        external_directory_object_id = $externalId
-                        recipient_type_details = [string]$recipient.RecipientTypeDetails
-                    }
+                    $mapped += ConvertTo-DelegateSearchRow -Recipient $recipient
                 }
                 return @{ recipients = $mapped }
             }
@@ -278,25 +291,14 @@ function Invoke-AllowedOperation {
                     -Anr $query `
                     -RecipientTypeDetails UserMailbox `
                     -ResultSize $limit `
-                    -Properties Identity, DisplayName, ExternalDirectoryObjectId, PrimarySmtpAddress, UserPrincipalName, RecipientTypeDetails `
+                    -Properties $recipientProperties `
                     -ErrorAction Stop
             )
             foreach ($recipient in $recipients) {
                 if ([string]$recipient.RecipientTypeDetails -ne "UserMailbox") {
                     continue
                 }
-                $externalId = $null
-                if ($recipient.ExternalDirectoryObjectId) {
-                    $externalId = [string]$recipient.ExternalDirectoryObjectId
-                }
-                $mapped += @{
-                    exchange_identity = [string]$recipient.Identity
-                    display_name = [string]$recipient.DisplayName
-                    primary_smtp_address = if ($recipient.PrimarySmtpAddress) { [string]$recipient.PrimarySmtpAddress } else { $null }
-                    user_principal_name = if ($recipient.UserPrincipalName) { [string]$recipient.UserPrincipalName } else { $null }
-                    external_directory_object_id = $externalId
-                    recipient_type_details = [string]$recipient.RecipientTypeDetails
-                }
+                $mapped += ConvertTo-DelegateSearchRow -Recipient $recipient
             }
             return @{ recipients = $mapped }
         }

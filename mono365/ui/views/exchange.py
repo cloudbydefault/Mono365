@@ -79,6 +79,8 @@ class ExchangeHubPage(QWidget):
 
 
 class ExchangeView(QWidget):
+    studio_requested = pyqtSignal()
+
     def __init__(self) -> None:
         super().__init__()
         self._stack = QStackedWidget()
@@ -86,16 +88,14 @@ class ExchangeView(QWidget):
         self.shared_mailbox_permissions_view = SharedMailboxPermissionsView()
         self._stack.addWidget(self._hub)
         self._stack.addWidget(self.shared_mailbox_permissions_view)
-        self._hub.shared_mailbox_permissions_requested.connect(
-            self.open_shared_mailbox_permissions
-        )
+        self._hub.shared_mailbox_permissions_requested.connect(self.studio_requested.emit)
         self.shared_mailbox_permissions_view.back_requested.connect(self._show_hub)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self._stack)
 
     def open_shared_mailbox_permissions(self) -> None:
-        self._stack.setCurrentWidget(self.shared_mailbox_permissions_view)
+        self.studio_requested.emit()
 
     def _show_hub(self) -> None:
         self._stack.setCurrentWidget(self._hub)

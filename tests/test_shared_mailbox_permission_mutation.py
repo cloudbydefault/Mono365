@@ -231,5 +231,6 @@ def test_worker_ps1_search_delegate_recipients_fixed_lookup_modes() -> None:
     assert "-ResultSize $limit" in body
     assert "-Filter" not in body
     assert "Invoke-Expression" not in body
+    assert "UserPrincipalName" not in body
     assert is_known_worker_operation("search_delegate_recipients")
 

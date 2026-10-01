@@ -154,22 +154,24 @@ def test_paste_mode_opens_on_demand(qapp) -> None:
     _graph_policy(widget, users_read=True)
     assert widget.delegate_mode == DELEGATE_MODE_SEARCH
     assert not widget._paste_toggle.isHidden()
-    widget._paste_toggle.click()
-    assert widget.delegate_mode == DELEGATE_MODE_PASTE
-    widget._paste_back.click()
+    dialog = widget.create_paste_dialog()
+    assert dialog is not None
+    assert dialog.windowTitle() == "Paste multiple users"
+    assert "Apply selected delegates" in dialog._apply.text()
+    dialog.close()
     assert widget.delegate_mode == DELEGATE_MODE_SEARCH
 
 
-def test_losing_users_read_closes_paste_mode(qapp) -> None:
+def test_losing_users_read_hides_paste(qapp) -> None:
     widget = ExchangeDelegateSelectorWidget()
     widget.bind_services(MagicMock(), MagicMock())
     _exchange_policy(widget)
     _graph_policy(widget, users_read=True)
-    widget.show_paste_mode()
-    assert widget.delegate_mode == DELEGATE_MODE_PASTE
+    assert widget.create_paste_dialog() is not None
     _graph_policy(widget, users_read=False)
     assert widget.delegate_mode == DELEGATE_MODE_SEARCH
     assert widget._paste_toggle.isHidden()
+    assert widget.create_paste_dialog() is None
 
 
 def test_exchange_epoch_change_clears_selection(selector) -> None:

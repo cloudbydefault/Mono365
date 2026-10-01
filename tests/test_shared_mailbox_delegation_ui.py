@@ -302,6 +302,7 @@ def test_action_center_shared_mailbox_columns(qapp) -> None:
     assert view._table.item(0, 0).text() == "Support"
     assert view._table.item(0, 1).text() == "Alex Wilber"
     assert view._table.item(0, 2).text() == "Full Access"
+    assert view._resolve_unresolved.isHidden()
 
 
 def test_user_action_columns_unchanged(qapp) -> None:
