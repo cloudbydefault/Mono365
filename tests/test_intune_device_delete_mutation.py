@@ -14,7 +14,8 @@ from mono365.actions.operations_intune_device_delete import execute_delete_manag
 from mono365.actions.plan import TargetOutcome, VerificationState
 from mono365.actions.targets import ActionTarget, ActionTargetOrigin
 from mono365.graph.capabilities import GraphCapability
-from mono365.graph.errors import GraphRequestError
+from mono365.graph.errors import GraphErrorDetails, GraphRequestError
+from mono365.actions.operations_intune_device_delete import MutationStopKind
 from mono365.graph.mutation import GraphMutationClient
 from tests.intune_device_delete_fakes import (
     FakeDevices,
@@ -144,16 +145,80 @@ def test_204_still_visible_acknowledged_delayed() -> None:
 
 def test_network_error_get_404_verified_success() -> None:
     api = FakeDevices(missing={"md-1"})
+    mutation = FakeMutation(delete_error=network_error())
     outcome = execute_delete_managed_device(
         _target(),
         frozen_device(),
-        FakeMutation(delete_error=network_error()),
+        mutation,
         api,
     )
     assert outcome.result.outcome is TargetOutcome.SUCCEEDED
     assert outcome.result.verification is VerificationState.VERIFIED_SUCCESS
     assert NETWORK_VERIFIED_DETAIL in (outcome.result.safe_error or "")
-    assert FakeMutation(delete_error=network_error()).delete_calls == []
+    assert mutation.delete_calls == ["md-1"]
+    assert outcome.stop_kind is MutationStopKind.SYSTEMIC
+
+
+def _request_error(status: int) -> GraphRequestError:
+    return GraphRequestError(
+        GraphErrorDetails(status=status, code="ServiceError", message=f"status {status}")
+    )
+
+
+def test_systemic_429_single_delete_no_retry() -> None:
+    api = FakeDevices(managed={"md-1": live_managed()})
+    mutation = FakeMutation(delete_error=_request_error(429))
+    outcome = execute_delete_managed_device(
+        _target(),
+        frozen_device(),
+        mutation,
+        api,
+    )
+    assert mutation.delete_calls == ["md-1"]
+    assert outcome.stop_kind is MutationStopKind.SYSTEMIC
+    assert outcome.result.outcome is TargetOutcome.FAILED
+
+
+def test_systemic_500_single_delete_no_retry() -> None:
+    api = FakeDevices(managed={"md-1": live_managed()})
+    mutation = FakeMutation(delete_error=_request_error(500))
+    outcome = execute_delete_managed_device(
+        _target(),
+        frozen_device(),
+        mutation,
+        api,
+    )
+    assert mutation.delete_calls == ["md-1"]
+    assert outcome.stop_kind is MutationStopKind.SYSTEMIC
+    assert outcome.result.outcome is TargetOutcome.UNCERTAIN
+
+
+def test_systemic_503_single_delete_no_retry() -> None:
+    api = FakeDevices(managed={"md-1": live_managed()})
+    mutation = FakeMutation(delete_error=_request_error(503))
+    outcome = execute_delete_managed_device(
+        _target(),
+        frozen_device(),
+        mutation,
+        api,
+    )
+    assert mutation.delete_calls == ["md-1"]
+    assert outcome.stop_kind is MutationStopKind.SYSTEMIC
+
+
+def test_systemic_503_get_404_verified_success_still_systemic_stop() -> None:
+    api = FakeDevices(missing={"md-1"})
+    mutation = FakeMutation(delete_error=_request_error(503))
+    outcome = execute_delete_managed_device(
+        _target(),
+        frozen_device(),
+        mutation,
+        api,
+    )
+    assert mutation.delete_calls == ["md-1"]
+    assert outcome.result.outcome is TargetOutcome.SUCCEEDED
+    assert outcome.result.verification is VerificationState.VERIFIED_SUCCESS
+    assert outcome.stop_kind is MutationStopKind.SYSTEMIC
 
 
 def test_network_error_get_200_uncertain() -> None:

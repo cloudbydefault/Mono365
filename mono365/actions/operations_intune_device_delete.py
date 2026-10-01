@@ -99,6 +99,15 @@ def execute_delete_managed_device(
             stop_kind=MutationStopKind.SYSTEMIC,
         )
     except GraphRequestError as error:
+        if _is_systemic_request_error(error):
+            return _delete_after_systemic_request_error(
+                target,
+                device,
+                devices_api,
+                request_id=_request_id(error),
+                pre_state=pre_state,
+                error=error,
+            )
         clarified = _managed_present(devices_api, device.managed_device_id)
         if clarified is False:
             logger.info(
@@ -255,6 +264,74 @@ def _verify_delete(
             pre_state=pre_state,
             safe_error="Intune managed-device deletion could not be verified.",
         )
+    )
+
+
+def _is_systemic_request_error(error: GraphRequestError) -> bool:
+    status = error.details.status
+    return status == 429 or (status is not None and 500 <= status <= 599)
+
+
+def _delete_after_systemic_request_error(
+    target: ActionTarget,
+    device: IntuneDeviceDeleteTarget,
+    devices_api: GraphDevices,
+    *,
+    request_id: str | None,
+    pre_state: str | None,
+    error: GraphRequestError,
+) -> DeviceMutationOutcome:
+    present = _managed_present(devices_api, device.managed_device_id)
+    if present is False:
+        return DeviceMutationOutcome(
+            _delete_result(
+                target,
+                device,
+                outcome=TargetOutcome.SUCCEEDED,
+                verification=VerificationState.VERIFIED_SUCCESS,
+                request_id=request_id,
+                pre_state=pre_state,
+                safe_error=success_detail(device.effect),
+            ),
+            stop_kind=MutationStopKind.SYSTEMIC,
+        )
+    if present is True:
+        if error.details.status == 429:
+            return DeviceMutationOutcome(
+                _delete_result(
+                    target,
+                    device,
+                    outcome=TargetOutcome.FAILED,
+                    verification=VerificationState.NOT_APPLICABLE,
+                    request_id=request_id,
+                    pre_state=pre_state,
+                    safe_error=_safe_error(error),
+                ),
+                stop_kind=MutationStopKind.SYSTEMIC,
+            )
+        return DeviceMutationOutcome(
+            _delete_result(
+                target,
+                device,
+                outcome=TargetOutcome.UNCERTAIN,
+                verification=VerificationState.UNCERTAIN,
+                request_id=request_id,
+                pre_state=pre_state,
+                safe_error=_safe_error(error),
+            ),
+            stop_kind=MutationStopKind.SYSTEMIC,
+        )
+    return DeviceMutationOutcome(
+        _delete_result(
+            target,
+            device,
+            outcome=TargetOutcome.UNCERTAIN,
+            verification=VerificationState.UNCERTAIN,
+            request_id=request_id,
+            pre_state=pre_state,
+            safe_error="Intune managed-device deletion could not be verified.",
+        ),
+        stop_kind=MutationStopKind.SYSTEMIC,
     )
 
 
