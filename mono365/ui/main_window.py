@@ -42,6 +42,7 @@ from mono365.actions.audit import ActionAuditStore
 from mono365.actions.definitions import (
     ACTION_COPY_GROUP_MEMBERSHIPS,
     ACTION_CREATE_TAP,
+    ACTION_DELETE_INTUNE_DEVICES,
     ACTION_DEREGISTER_AUTOPILOT_DEVICES,
     ACTION_DISABLE_USERS,
     ACTION_MANAGE_ACCESS_PACKAGES,
@@ -218,6 +219,9 @@ class MainWindow(QMainWindow):
         )
         self._devices_view.intune_cleanup_view.bind_services(
             self._intune_cleanup_controller
+        )
+        self._devices_view.intune_cleanup_view.review_requested.connect(
+            self._review_intune_device_delete
         )
         self._settings_view = SettingsView(self._paths, self._settings)
         self._report_controller = ReportStateController(
@@ -1133,6 +1137,13 @@ class MainWindow(QMainWindow):
         except ValueError as error:
             inform_action_blocked(self, str(error))
 
+    def _review_intune_device_delete(self, selected: object) -> None:
+        candidates = selected if isinstance(selected, tuple) else ()
+        try:
+            self._action_flow.prepare_delete_intune_devices(candidates)
+        except ValueError as error:
+            inform_action_blocked(self, str(error))
+
     def _open_intune_cleanup(self) -> None:
         self.navigate_to("devices")
         self._devices_view.open_intune_cleanup()
@@ -1479,6 +1490,13 @@ class MainWindow(QMainWindow):
             and preflight.ready_for_preview
         ):
             self.navigate_to("action_center")
+        if (
+            plan is not None
+            and plan.action_id == ACTION_DELETE_INTUNE_DEVICES
+            and preflight is not None
+            and preflight.ready_for_preview
+        ):
+            self.navigate_to("action_center")
         self._maybe_prompt_password_reset_options(preflight)
         self._maybe_prompt_tap_options(preflight)
         self._maybe_prompt_offboarding_options(preflight)
@@ -1548,6 +1566,19 @@ class MainWindow(QMainWindow):
             autopilot_deregistration_ready = (
                 self._action_flow.autopilot_deregistration_ready
             )
+        intune_device_delete_summary = None
+        intune_device_delete_ready = True
+        intune_device_delete_wipe = False
+        if plan is not None and plan.action_id == ACTION_DELETE_INTUNE_DEVICES:
+            intune_device_delete_summary = (
+                self._action_flow.intune_device_delete_preview_summary
+            )
+            intune_device_delete_ready = self._action_flow.intune_device_delete_ready
+            scope = self._action_flow.intune_device_delete_scope
+            if scope is not None:
+                from mono365.actions.intune_cleanup import IntuneDeleteEffect
+
+                intune_device_delete_wipe = scope.effect is IntuneDeleteEffect.WIPE
         self._action_center_view.show_plan(
             self._action_flow.plan,
             self._action_flow.preflight,
@@ -1567,6 +1598,9 @@ class MainWindow(QMainWindow):
             access_package_management_ready=access_package_management_ready,
             autopilot_deregistration_summary=autopilot_deregistration_summary,
             autopilot_deregistration_ready=autopilot_deregistration_ready,
+            intune_device_delete_summary=intune_device_delete_summary,
+            intune_device_delete_ready=intune_device_delete_ready,
+            intune_device_delete_wipe=intune_device_delete_wipe,
             assisted_resolution_available=self._assisted_resolution_available(),
         )
 
@@ -1739,6 +1773,24 @@ class MainWindow(QMainWindow):
             autopilot_deregistration_confirmation = (
                 self._action_flow.autopilot_deregistration_preview_summary
             )
+        intune_device_delete_confirmation = None
+        intune_device_delete_wipe = False
+        intune_device_delete_lines: tuple[str, ...] = ()
+        if plan.action_id == ACTION_DELETE_INTUNE_DEVICES:
+            from mono365.actions.intune_cleanup import IntuneDeleteEffect
+            from mono365.actions.intune_device_delete_preview import (
+                format_intune_device_delete_confirmation_lines,
+            )
+
+            intune_device_delete_confirmation = (
+                self._action_flow.intune_device_delete_preview_summary
+            )
+            scope = self._action_flow.intune_device_delete_scope
+            if scope is not None:
+                intune_device_delete_wipe = scope.effect is IntuneDeleteEffect.WIPE
+                intune_device_delete_lines = (
+                    format_intune_device_delete_confirmation_lines(scope)
+                )
         dialog = ActionConfirmDialog(
             plan,
             self,
@@ -1747,6 +1799,9 @@ class MainWindow(QMainWindow):
             group_management_confirmation=group_management_confirmation,
             access_package_management_confirmation=access_package_management_confirmation,
             autopilot_deregistration_confirmation=autopilot_deregistration_confirmation,
+            intune_device_delete_confirmation=intune_device_delete_confirmation,
+            intune_device_delete_wipe=intune_device_delete_wipe,
+            intune_device_delete_lines=intune_device_delete_lines,
         )
         if dialog.exec() != dialog.DialogCode.Accepted:
             return

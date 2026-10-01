@@ -17,6 +17,7 @@ from PyQt6.QtWidgets import (
 from mono365.actions.definitions import (
     ACTION_COPY_GROUP_MEMBERSHIPS,
     ACTION_CREATE_TAP,
+    ACTION_DELETE_INTUNE_DEVICES,
     ACTION_DEREGISTER_AUTOPILOT_DEVICES,
     ACTION_DISABLE_USERS,
     ACTION_MANAGE_ACCESS_PACKAGES,
@@ -107,6 +108,9 @@ class ActionConfirmDialog(QDialog):
         group_management_confirmation: str | None = None,
         access_package_management_confirmation: str | None = None,
         autopilot_deregistration_confirmation: str | None = None,
+        intune_device_delete_confirmation: str | None = None,
+        intune_device_delete_wipe: bool = False,
+        intune_device_delete_lines: tuple[str, ...] = (),
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Confirm action")
@@ -133,6 +137,24 @@ class ActionConfirmDialog(QDialog):
             layout.addWidget(rechecked)
             if autopilot_deregistration_confirmation:
                 scope = QLabel(autopilot_deregistration_confirmation)
+                scope.setWordWrap(True)
+                layout.addWidget(scope)
+        elif plan.action_id == ACTION_DELETE_INTUNE_DEVICES:
+            heading = QLabel(
+                "INTUNE DEVICE DELETE — WIPE EFFECT"
+                if intune_device_delete_wipe
+                else "INTUNE DEVICE DELETE"
+            )
+            heading.setWordWrap(True)
+            layout.addWidget(heading)
+            for line in intune_device_delete_lines:
+                label = QLabel(line)
+                label.setWordWrap(True)
+                if intune_device_delete_wipe and "FACTORY RESET" in line:
+                    label.setObjectName("DestructiveWarning")
+                layout.addWidget(label)
+            if intune_device_delete_confirmation:
+                scope = QLabel(intune_device_delete_confirmation)
                 scope.setWordWrap(True)
                 layout.addWidget(scope)
         elif offboarding_confirmation:
@@ -183,6 +205,13 @@ class ActionConfirmDialog(QDialog):
         case_sensitive = False
         if plan.action_id == ACTION_DEREGISTER_AUTOPILOT_DEVICES:
             confirm_token = "DELETE AUTOPILOT"
+            case_sensitive = True
+        elif plan.action_id == ACTION_DELETE_INTUNE_DEVICES:
+            confirm_token = (
+                "WIPE AND DELETE INTUNE"
+                if intune_device_delete_wipe
+                else "DELETE INTUNE"
+            )
             case_sensitive = True
         if confirm_token is not None:
             layout.addWidget(QLabel(f"Type {confirm_token} to confirm:"))

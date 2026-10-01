@@ -7,7 +7,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
 
-from mono365.actions.definitions import ACTION_DEREGISTER_AUTOPILOT_DEVICES
+from mono365.actions.definitions import ACTION_DELETE_INTUNE_DEVICES, ACTION_DEREGISTER_AUTOPILOT_DEVICES
 from mono365.actions.plan import ActionExecutionResult, ActionPlan, ActionTargetResult
 
 
@@ -80,7 +80,9 @@ class ActionAuditStore:
                 target_type=target.target_type,
                 target_serial_number=target.serial_number,
                 service=(
-                    "windows_autopilot"
+                    "intune_managed_device"
+                    if plan.action_id == ACTION_DELETE_INTUNE_DEVICES
+                    else "windows_autopilot"
                     if plan.action_id == ACTION_DEREGISTER_AUTOPILOT_DEVICES
                     else None
                 ),

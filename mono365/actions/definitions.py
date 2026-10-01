@@ -16,6 +16,14 @@ ACTION_COPY_GROUP_MEMBERSHIPS = "access.copy_group_memberships"
 ACTION_MANAGE_GROUP_MEMBERSHIPS = "access.manage_group_memberships"
 ACTION_MANAGE_ACCESS_PACKAGES = "access.manage_access_packages"
 ACTION_DEREGISTER_AUTOPILOT_DEVICES = "devices.autopilot_deregister"
+ACTION_DELETE_INTUNE_DEVICES = "devices.intune_delete"
+
+DEVICE_ACTION_IDS = frozenset(
+    {
+        ACTION_DEREGISTER_AUTOPILOT_DEVICES,
+        ACTION_DELETE_INTUNE_DEVICES,
+    }
+)
 
 
 def required_scopes(*capabilities: GraphCapability) -> tuple[str, ...]:
@@ -69,6 +77,13 @@ def capabilities_for_action(action_id: str) -> frozenset[GraphCapability]:
                 GraphCapability.AUTOPILOT_DEVICES_READ,
                 GraphCapability.AUTOPILOT_DEVICES_READWRITE,
                 GraphCapability.INTUNE_MANAGED_DEVICES_READ,
+            }
+        )
+    if action_id == ACTION_DELETE_INTUNE_DEVICES:
+        return frozenset(
+            {
+                GraphCapability.INTUNE_MANAGED_DEVICES_READ,
+                GraphCapability.MANAGED_DEVICES_READWRITE,
             }
         )
     raise KeyError(f"Unknown action: {action_id}")
@@ -185,6 +200,21 @@ def build_default_registry() -> ActionRegistry:
                 GraphCapability.AUTOPILOT_DEVICES_READ,
                 GraphCapability.AUTOPILOT_DEVICES_READWRITE,
                 GraphCapability.INTUNE_MANAGED_DEVICES_READ,
+            ),
+            risk_level=RiskLevel.DESTRUCTIVE,
+            supports_bulk=True,
+            preview_required=True,
+            supports_verification=True,
+        )
+    )
+    registry.register(
+        ActionDefinition(
+            action_id=ACTION_DELETE_INTUNE_DEVICES,
+            label="Delete Intune managed devices",
+            target_type="device",
+            required_graph_scopes=required_scopes(
+                GraphCapability.INTUNE_MANAGED_DEVICES_READ,
+                GraphCapability.MANAGED_DEVICES_READWRITE,
             ),
             risk_level=RiskLevel.DESTRUCTIVE,
             supports_bulk=True,

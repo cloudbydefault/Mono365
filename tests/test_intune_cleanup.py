@@ -118,6 +118,17 @@ def test_stale_windows_is_eligible() -> None:
     assert candidate.managed_device_id == "md-1"
 
 
+def test_missing_serial_blocks_deletion() -> None:
+    candidate = classify_intune_cleanup(_managed(serial_number=None), now=NOW)
+    assert candidate.eligibility is IntuneCleanupEligibility.BLOCKED_MISSING_SERIAL
+    assert intune_cleanup_status_label(candidate) == "Serial unavailable — deletion blocked"
+
+
+def test_blank_serial_blocks_deletion() -> None:
+    candidate = classify_intune_cleanup(_managed(serial_number="  "), now=NOW)
+    assert candidate.eligibility is IntuneCleanupEligibility.BLOCKED_MISSING_SERIAL
+
+
 def test_recently_active_is_warning_not_eligible() -> None:
     candidate = classify_intune_cleanup(_managed(last_sync=RECENT_SYNC), now=NOW)
     assert candidate.eligibility is IntuneCleanupEligibility.WARNING_RECENT

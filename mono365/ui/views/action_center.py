@@ -17,6 +17,7 @@ from PyQt6.QtWidgets import (
 
 from mono365.actions.definitions import (
     ACTION_COPY_GROUP_MEMBERSHIPS,
+    ACTION_DELETE_INTUNE_DEVICES,
     ACTION_DEREGISTER_AUTOPILOT_DEVICES,
     ACTION_MANAGE_ACCESS_PACKAGES,
     ACTION_MANAGE_GROUP_MEMBERSHIPS,
@@ -180,6 +181,9 @@ class ActionCenterView(QWidget):
         access_package_management_ready: bool = True,
         autopilot_deregistration_summary: str | None = None,
         autopilot_deregistration_ready: bool = True,
+        intune_device_delete_summary: str | None = None,
+        intune_device_delete_ready: bool = True,
+        intune_device_delete_wipe: bool = False,
         assisted_resolution_available: bool = False,
     ) -> None:
         self._busy = busy
@@ -214,9 +218,11 @@ class ActionCenterView(QWidget):
             scope_parts.append(access_package_management_summary)
         if autopilot_deregistration_summary:
             scope_parts.append(autopilot_deregistration_summary)
+        if intune_device_delete_summary:
+            scope_parts.append(intune_device_delete_summary)
         self._set_scope_preview("\n\n".join(scope_parts) if scope_parts else None)
 
-        device_plan = plan.action_id == ACTION_DEREGISTER_AUTOPILOT_DEVICES
+        device_plan = _is_device_plan(plan)
         if device_plan:
             self._table.setHorizontalHeaderLabels(
                 (
@@ -243,6 +249,12 @@ class ActionCenterView(QWidget):
             self._note.setText(
                 "This removes Windows Autopilot registrations only. "
                 "Intune and Entra device records are not deleted."
+            )
+        elif plan.action_id == ACTION_DELETE_INTUNE_DEVICES:
+            self._note.setText(
+                "This deletes Intune managed-device records only. "
+                "Microsoft Entra and Autopilot records are not deleted. "
+                "Client Retire/Wipe completion is not verified."
             )
         elif plan.action_id == "identity.revoke_sessions":
             self._note.setText(
@@ -282,7 +294,7 @@ class ActionCenterView(QWidget):
             for column, value in enumerate(values):
                 cell = QTableWidgetItem(value)
                 if device_plan and target.object_id:
-                    cell.setToolTip(f"Autopilot object ID: {target.object_id}")
+                    cell.setToolTip(_device_id_tooltip(plan.action_id, target.object_id))
                 self._table.setItem(row, column, cell)
 
         if execution is not None:
@@ -295,8 +307,10 @@ class ActionCenterView(QWidget):
                     ACTION_MANAGE_GROUP_MEMBERSHIPS,
                     ACTION_MANAGE_ACCESS_PACKAGES,
                     ACTION_DEREGISTER_AUTOPILOT_DEVICES,
+                    ACTION_DELETE_INTUNE_DEVICES,
                 },
                 device_plan=device_plan,
+                action_id=plan.action_id,
             )
             self._results.show()
         else:
@@ -309,9 +323,7 @@ class ActionCenterView(QWidget):
         executing = busy or plan.status is ActionStatus.EXECUTING
         if executing:
             if plan.status is ActionStatus.EXECUTING:
-                self._status.setText(
-                    "Deregistering…" if device_plan else "Executing action…"
-                )
+                self._status.setText(_execute_busy_label(plan.action_id))
             elif busy and not self._status.text():
                 self._status.setText("Preparing preview… resolving live targets.")
         else:
@@ -331,6 +343,7 @@ class ActionCenterView(QWidget):
             and group_management_ready
             and access_package_management_ready
             and autopilot_deregistration_ready
+            and intune_device_delete_ready
             and not executing
             and not finished
         )
@@ -341,16 +354,17 @@ class ActionCenterView(QWidget):
         self._execute.style().unpolish(self._execute)
         self._execute.style().polish(self._execute)
         if executing:
-            self._execute.setText(
-                "Deregistering…" if device_plan else "Executing…"
-            )
+            self._execute.setText(_execute_busy_label(plan.action_id))
             self._execute.setEnabled(False)
         elif finished:
             self._execute.setText(f"Finished · {plan.status.value}")
             self._execute.setEnabled(False)
         else:
             self._execute.setText(
-                "Deregister Autopilot devices" if device_plan else "Execute action"
+                _execute_idle_label(
+                    plan.action_id,
+                    wipe=intune_device_delete_wipe,
+                )
             )
 
     def _populate_results(
@@ -359,6 +373,7 @@ class ActionCenterView(QWidget):
         *,
         show_step_column: bool = False,
         device_plan: bool = False,
+        action_id: str | None = None,
     ) -> None:
         if device_plan:
             self._results.setColumnCount(7)
@@ -416,8 +431,41 @@ class ActionCenterView(QWidget):
             for column, value in enumerate(values):
                 cell = QTableWidgetItem(str(value))
                 if device_plan and target.object_id:
-                    cell.setToolTip(f"Autopilot object ID: {target.object_id}")
+                    cell.setToolTip(_device_id_tooltip(action_id, target.object_id))
                 self._results.setItem(row, column, cell)
+
+
+def _is_device_plan(plan: ActionPlan) -> bool:
+    if plan.targets:
+        return plan.targets[0].target.target_type == "device"
+    return plan.action_id in {
+        ACTION_DEREGISTER_AUTOPILOT_DEVICES,
+        ACTION_DELETE_INTUNE_DEVICES,
+    }
+
+
+def _device_id_tooltip(action_id: str | None, object_id: str) -> str:
+    if action_id == ACTION_DELETE_INTUNE_DEVICES:
+        return f"Managed device ID: {object_id}"
+    return f"Autopilot object ID: {object_id}"
+
+
+def _execute_idle_label(action_id: str, *, wipe: bool) -> str:
+    if action_id == ACTION_DELETE_INTUNE_DEVICES:
+        if wipe:
+            return "Delete Intune device · WIPE"
+        return "Delete Intune devices"
+    if action_id == ACTION_DEREGISTER_AUTOPILOT_DEVICES:
+        return "Deregister Autopilot devices"
+    return "Execute action"
+
+
+def _execute_busy_label(action_id: str) -> str:
+    if action_id == ACTION_DELETE_INTUNE_DEVICES:
+        return "Deleting from Intune…"
+    if action_id == ACTION_DEREGISTER_AUTOPILOT_DEVICES:
+        return "Deregistering…"
+    return "Executing…"
 
 
 def _verification_label(result: ActionTargetResult) -> str:
