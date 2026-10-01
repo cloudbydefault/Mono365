@@ -1,3 +1,3 @@
 """Mono365 administration console."""
 
-__version__ = "0.18.0-dev"
+__version__ = "0.19.0-dev"

@@ -17,6 +17,7 @@ from PyQt6.QtWidgets import (
 
 from mono365.actions.definitions import (
     ACTION_COPY_GROUP_MEMBERSHIPS,
+    ACTION_DEREGISTER_AUTOPILOT_DEVICES,
     ACTION_MANAGE_ACCESS_PACKAGES,
     ACTION_MANAGE_GROUP_MEMBERSHIPS,
     ACTION_OFFBOARD_USERS,
@@ -177,6 +178,8 @@ class ActionCenterView(QWidget):
         group_management_ready: bool = True,
         access_package_management_summary: str | None = None,
         access_package_management_ready: bool = True,
+        autopilot_deregistration_summary: str | None = None,
+        autopilot_deregistration_ready: bool = True,
         assisted_resolution_available: bool = False,
     ) -> None:
         self._busy = busy
@@ -209,12 +212,37 @@ class ActionCenterView(QWidget):
             scope_parts.append(group_management_summary)
         if access_package_management_summary:
             scope_parts.append(access_package_management_summary)
+        if autopilot_deregistration_summary:
+            scope_parts.append(autopilot_deregistration_summary)
         self._set_scope_preview("\n\n".join(scope_parts) if scope_parts else None)
+
+        device_plan = plan.action_id == ACTION_DEREGISTER_AUTOPILOT_DEVICES
+        if device_plan:
+            self._table.setHorizontalHeaderLabels(
+                (
+                    "Device",
+                    "Serial",
+                    "Live",
+                    "Current",
+                    "Planned",
+                    "Eligibility",
+                    "Warnings",
+                )
+            )
+        else:
+            self._table.setHorizontalHeaderLabels(
+                ("User", "UPN", "Live", "Current", "Planned", "Eligibility", "Warnings")
+            )
 
         if plan.action_id == ACTION_MANAGE_ACCESS_PACKAGES:
             self._note.setText(
                 "Access Package requests are processed asynchronously by Microsoft Entra. "
                 "A successful request may remain in delivery for some time."
+            )
+        elif plan.action_id == ACTION_DEREGISTER_AUTOPILOT_DEVICES:
+            self._note.setText(
+                "This removes Windows Autopilot registrations only. "
+                "Intune and Entra device records are not deleted."
             )
         elif plan.action_id == "identity.revoke_sessions":
             self._note.setText(
@@ -228,7 +256,11 @@ class ActionCenterView(QWidget):
         for row, item in enumerate(plan.targets):
             target = item.target
             name = target.display_name or target.input_token or "—"
-            upn = target.user_principal_name or "—"
+            secondary = (
+                target.serial_number or "—"
+                if device_plan
+                else (target.user_principal_name or "—")
+            )
             live_state = item.live_state
             if target.origin is ActionTargetOrigin.ASSISTED_LIVE:
                 live_state = f"{live_state} · assisted"
@@ -240,7 +272,7 @@ class ActionCenterView(QWidget):
             )
             values = (
                 name,
-                upn,
+                secondary,
                 live_state,
                 item.current_state,
                 item.planned_change,
@@ -248,7 +280,10 @@ class ActionCenterView(QWidget):
                 warning_text,
             )
             for column, value in enumerate(values):
-                self._table.setItem(row, column, QTableWidgetItem(value))
+                cell = QTableWidgetItem(value)
+                if device_plan and target.object_id:
+                    cell.setToolTip(f"Autopilot object ID: {target.object_id}")
+                self._table.setItem(row, column, cell)
 
         if execution is not None:
             self._populate_results(
@@ -259,18 +294,24 @@ class ActionCenterView(QWidget):
                     ACTION_COPY_GROUP_MEMBERSHIPS,
                     ACTION_MANAGE_GROUP_MEMBERSHIPS,
                     ACTION_MANAGE_ACCESS_PACKAGES,
+                    ACTION_DEREGISTER_AUTOPILOT_DEVICES,
                 },
+                device_plan=device_plan,
             )
             self._results.show()
         else:
             self._results.setRowCount(0)
             self._results.hide()
 
-        self.set_assisted_resolution_available(assisted_resolution_available)
+        self.set_assisted_resolution_available(
+            assisted_resolution_available and not device_plan
+        )
         executing = busy or plan.status is ActionStatus.EXECUTING
         if executing:
             if plan.status is ActionStatus.EXECUTING:
-                self._status.setText("Executing action…")
+                self._status.setText(
+                    "Deregistering…" if device_plan else "Executing action…"
+                )
             elif busy and not self._status.text():
                 self._status.setText("Preparing preview… resolving live targets.")
         else:
@@ -289,25 +330,50 @@ class ActionCenterView(QWidget):
             and group_copy_ready
             and group_management_ready
             and access_package_management_ready
+            and autopilot_deregistration_ready
             and not executing
             and not finished
         )
+        if device_plan:
+            self._execute.setObjectName("DestructiveAction")
+        else:
+            self._execute.setObjectName("")
+        self._execute.style().unpolish(self._execute)
+        self._execute.style().polish(self._execute)
         if executing:
-            self._execute.setText("Executing…")
+            self._execute.setText(
+                "Deregistering…" if device_plan else "Executing…"
+            )
             self._execute.setEnabled(False)
         elif finished:
             self._execute.setText(f"Finished · {plan.status.value}")
             self._execute.setEnabled(False)
         else:
-            self._execute.setText("Execute action")
+            self._execute.setText(
+                "Deregister Autopilot devices" if device_plan else "Execute action"
+            )
 
     def _populate_results(
         self,
         results: tuple[ActionTargetResult, ...],
         *,
         show_step_column: bool = False,
+        device_plan: bool = False,
     ) -> None:
-        if show_step_column:
+        if device_plan:
+            self._results.setColumnCount(7)
+            self._results.setHorizontalHeaderLabels(
+                (
+                    "Device",
+                    "Serial",
+                    "Step",
+                    "Outcome",
+                    "Verification",
+                    "Detail",
+                    "Request ID",
+                )
+            )
+        elif show_step_column:
             self._results.setColumnCount(7)
             self._results.setHorizontalHeaderLabels(
                 ("User", "UPN", "Step", "Outcome", "Verification", "Detail", "Request ID")
@@ -321,13 +387,17 @@ class ActionCenterView(QWidget):
         for row, result in enumerate(results):
             target = result.target
             name = target.display_name or target.input_token or "—"
-            upn = target.user_principal_name or "—"
+            secondary = (
+                target.serial_number or "—"
+                if device_plan
+                else (target.user_principal_name or "—")
+            )
             detail = result.safe_error or "—"
             step = result.step_label or result.requested_change or "—"
-            if show_step_column:
+            if device_plan or show_step_column:
                 values = (
                     name,
-                    upn,
+                    secondary,
                     step,
                     result.outcome.value,
                     _verification_label(result),
@@ -337,14 +407,17 @@ class ActionCenterView(QWidget):
             else:
                 values = (
                     name,
-                    upn,
+                    secondary,
                     result.outcome.value,
                     _verification_label(result),
                     detail,
                     result.request_id or "—",
                 )
             for column, value in enumerate(values):
-                self._results.setItem(row, column, QTableWidgetItem(str(value)))
+                cell = QTableWidgetItem(str(value))
+                if device_plan and target.object_id:
+                    cell.setToolTip(f"Autopilot object ID: {target.object_id}")
+                self._results.setItem(row, column, cell)
 
 
 def _verification_label(result: ActionTargetResult) -> str:

@@ -15,6 +15,7 @@ ACTION_OFFBOARD_USERS = "identity.offboard_users"
 ACTION_COPY_GROUP_MEMBERSHIPS = "access.copy_group_memberships"
 ACTION_MANAGE_GROUP_MEMBERSHIPS = "access.manage_group_memberships"
 ACTION_MANAGE_ACCESS_PACKAGES = "access.manage_access_packages"
+ACTION_DEREGISTER_AUTOPILOT_DEVICES = "devices.autopilot_deregister"
 
 
 def required_scopes(*capabilities: GraphCapability) -> tuple[str, ...]:
@@ -60,6 +61,14 @@ def capabilities_for_action(action_id: str) -> frozenset[GraphCapability]:
             {
                 GraphCapability.USERS_READ,
                 GraphCapability.ENTITLEMENT_MANAGEMENT_READWRITE,
+            }
+        )
+    if action_id == ACTION_DEREGISTER_AUTOPILOT_DEVICES:
+        return frozenset(
+            {
+                GraphCapability.AUTOPILOT_DEVICES_READ,
+                GraphCapability.AUTOPILOT_DEVICES_READWRITE,
+                GraphCapability.INTUNE_MANAGED_DEVICES_READ,
             }
         )
     raise KeyError(f"Unknown action: {action_id}")
@@ -162,6 +171,22 @@ def build_default_registry() -> ActionRegistry:
                 GraphCapability.ENTITLEMENT_MANAGEMENT_READWRITE,
             ),
             risk_level=RiskLevel.SENSITIVE,
+            supports_bulk=True,
+            preview_required=True,
+            supports_verification=True,
+        )
+    )
+    registry.register(
+        ActionDefinition(
+            action_id=ACTION_DEREGISTER_AUTOPILOT_DEVICES,
+            label="Deregister Autopilot devices",
+            target_type="device",
+            required_graph_scopes=required_scopes(
+                GraphCapability.AUTOPILOT_DEVICES_READ,
+                GraphCapability.AUTOPILOT_DEVICES_READWRITE,
+                GraphCapability.INTUNE_MANAGED_DEVICES_READ,
+            ),
+            risk_level=RiskLevel.DESTRUCTIVE,
             supports_bulk=True,
             preview_required=True,
             supports_verification=True,

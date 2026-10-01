@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import Enum
 
-from mono365.graph.models import LiveUser
+from mono365.graph.models import LiveAutopilotDevice, LiveUser
 from mono365.targets.models import TargetIdentity
 
 
@@ -18,7 +18,7 @@ class ActionTargetOrigin(str, Enum):
 
 @dataclass(frozen=True, slots=True)
 class ActionTarget:
-    """Resolved or unresolved user target for an operational action."""
+    """Resolved or unresolved user or device target for an operational action."""
 
     target_type: str
     object_id: str | None
@@ -29,11 +29,14 @@ class ActionTarget:
     live_user: LiveUser | None = None
     input_token: str | None = None
     resolution_error: str | None = None
+    serial_number: str | None = None
+    device_name: str | None = None
+    live_device: LiveAutopilotDevice | None = None
 
     @property
     def is_resolved(self) -> bool:
-        return (
-            self.live_user is not None
-            and self.object_id is not None
-            and self.resolution_error is None
-        )
+        if self.resolution_error is not None:
+            return False
+        if self.target_type == "device":
+            return self.object_id is not None and self.live_device is not None
+        return self.live_user is not None and self.object_id is not None

@@ -14,6 +14,7 @@ from mono365.actions.credential_policy import (
 from mono365.actions.definitions import (
     ACTION_COPY_GROUP_MEMBERSHIPS,
     ACTION_CREATE_TAP,
+    ACTION_DEREGISTER_AUTOPILOT_DEVICES,
     ACTION_DISABLE_USERS,
     ACTION_MANAGE_ACCESS_PACKAGES,
     ACTION_MANAGE_GROUP_MEMBERSHIPS,
@@ -38,6 +39,15 @@ from mono365.actions.access_package_management import (
 )
 from mono365.actions.access_package_management_execution import (
     execute_manage_access_packages_scope,
+)
+from mono365.actions.autopilot_deregistration import (
+    AutopilotDeregistrationScope,
+    current_state_label,
+    device_display_name,
+    planned_change_label,
+)
+from mono365.actions.autopilot_deregistration_execution import (
+    execute_deregister_autopilot_scope,
 )
 from mono365.actions.access_package_management_preview import (
     format_target_preview_current as format_access_package_target_preview_current,
@@ -82,7 +92,8 @@ from mono365.actions.resolution import resolve_manual_users
 from mono365.actions.user_policy import revoke_sessions_block_reason
 from mono365.actions.targets import ActionTarget, ActionTargetOrigin
 from mono365.graph.capabilities import GraphCapability
-from mono365.graph.models import GraphSession, LiveTargetResolution, LiveUser, ResolutionStatus
+from mono365.graph.devices import GraphDevices
+from mono365.graph.models import GraphSession, LiveAutopilotDevice, LiveTargetResolution, LiveUser, ResolutionStatus
 from mono365.graph.mutation import GraphMutationClient
 from mono365.graph.resolver import LiveTargetResolver
 from mono365.graph.users import GraphUsers
@@ -249,6 +260,57 @@ class ActionEngine:
             .with_status(ActionStatus.DRAFT)
         )
 
+    def create_deregister_autopilot_plan(
+        self,
+        session: GraphSession,
+        scope: AutopilotDeregistrationScope,
+        live_devices: dict[str, LiveAutopilotDevice],
+    ) -> ActionPlan:
+        plan = self.create_plan(ACTION_DEREGISTER_AUTOPILOT_DEVICES, session)
+        preview_targets: list[ActionPlanTarget] = []
+        for device in scope.devices:
+            live = live_devices.get(device.autopilot_id.casefold())
+            target = ActionTarget(
+                target_type="device",
+                object_id=device.autopilot_id,
+                display_name=device_display_name(device),
+                user_principal_name=None,
+                origin=ActionTargetOrigin.TOOL_LIVE,
+                serial_number=device.serial_number,
+                device_name=device.model or device.serial_number,
+                live_device=live,
+            )
+            preview_targets.append(
+                ActionPlanTarget(
+                    target=target,
+                    eligibility=TargetEligibility.ELIGIBLE,
+                    live_state="Resolved" if live is not None else "Unresolved",
+                    current_state=current_state_label(device),
+                    planned_change=planned_change_label(device),
+                )
+            )
+        for gone in scope.already_deregistered:
+            target = ActionTarget(
+                target_type="device",
+                object_id=gone.autopilot_id,
+                display_name=gone.serial_number or "Autopilot device",
+                user_principal_name=None,
+                origin=ActionTargetOrigin.TOOL_LIVE,
+                serial_number=gone.serial_number or None,
+                device_name=gone.serial_number or None,
+                live_device=None,
+            )
+            preview_targets.append(
+                ActionPlanTarget(
+                    target=target,
+                    eligibility=TargetEligibility.NO_CHANGE,
+                    live_state="Already deregistered",
+                    current_state="Already deregistered",
+                    planned_change="No change",
+                )
+            )
+        return plan.with_targets(tuple(preview_targets)).with_status(ActionStatus.DRAFT)
+
     def add_manual_targets(
         self,
         plan: ActionPlan,
@@ -405,6 +467,8 @@ class ActionEngine:
         group_copy_scope: GroupMembershipCopyScope | None = None,
         group_management_scope: GroupMembershipManagementScope | None = None,
         access_package_management_scope: AccessPackageManagementScope | None = None,
+        autopilot_deregistration_scope: AutopilotDeregistrationScope | None = None,
+        graph_generation: int = 0,
     ) -> tuple[ActionPlan, ActionExecutionResult, tuple[EphemeralCredential, ...]]:
         if plan.execution_started:
             if plan.status is not ActionStatus.EXECUTING:
@@ -422,6 +486,11 @@ class ActionEngine:
             and access_package_management_scope is None
         ):
             raise ValueError("Manage access packages scope is missing for execution.")
+        elif (
+            plan.action_id == ACTION_DEREGISTER_AUTOPILOT_DEVICES
+            and autopilot_deregistration_scope is None
+        ):
+            raise ValueError("Autopilot deregistration scope is missing for execution.")
         else:
             running = plan.with_execution_started()
         if session.tenant_id.casefold() != plan.tenant_id.casefold():
@@ -461,6 +530,28 @@ class ActionEngine:
                     graph_client,
                     session_tenant_id=session.tenant_id,
                     granted_capabilities=session.granted_capabilities,
+                )
+            )
+        elif running.action_id == ACTION_DEREGISTER_AUTOPILOT_DEVICES:
+            if autopilot_deregistration_scope is None:
+                raise ValueError("Autopilot deregistration scope is missing.")
+            if graph_client is None:
+                raise ValueError("Graph client is required for Autopilot deregistration.")
+            if any(
+                item.eligibility
+                not in {TargetEligibility.ELIGIBLE, TargetEligibility.NO_CHANGE}
+                for item in running.targets
+            ):
+                raise ValueError("Plan is not eligible for execution.")
+            execution_targets = tuple(item.target for item in running.targets)
+            results.extend(
+                execute_deregister_autopilot_scope(
+                    execution_targets,
+                    autopilot_deregistration_scope,
+                    mutation,
+                    GraphDevices(graph_client),
+                    session_tenant_id=session.tenant_id,
+                    graph_generation=graph_generation,
                 )
             )
         elif running.action_id == ACTION_MANAGE_GROUP_MEMBERSHIPS:
@@ -788,6 +879,58 @@ def _preview_targets(
     operator_id = session.operator.object_id if session.operator else ""
     for item in plan.targets:
         target = item.target
+        if plan.action_id == ACTION_DEREGISTER_AUTOPILOT_DEVICES:
+            if missing_capabilities:
+                preview.append(
+                    ActionPlanTarget(
+                        target=target,
+                        eligibility=TargetEligibility.BLOCKED_PERMISSION,
+                        live_state=_live_state(target),
+                        current_state=item.current_state,
+                        planned_change=item.planned_change,
+                        block_reason="Required action permissions are not available.",
+                        warnings=item.warnings,
+                    )
+                )
+                continue
+            if not target.is_resolved:
+                if item.eligibility is TargetEligibility.NO_CHANGE:
+                    preview.append(
+                        ActionPlanTarget(
+                            target=target,
+                            eligibility=TargetEligibility.NO_CHANGE,
+                            live_state=item.live_state,
+                            current_state=item.current_state,
+                            planned_change=item.planned_change,
+                            block_reason=item.block_reason,
+                            warnings=item.warnings,
+                        )
+                    )
+                    continue
+                preview.append(
+                    ActionPlanTarget(
+                        target=target,
+                        eligibility=TargetEligibility.BLOCKED_UNRESOLVED,
+                        live_state=_live_state(target),
+                        current_state=item.current_state,
+                        planned_change=item.planned_change,
+                        block_reason=target.resolution_error or "Device is unresolved.",
+                        warnings=item.warnings,
+                    )
+                )
+                continue
+            preview.append(
+                ActionPlanTarget(
+                    target=target,
+                    eligibility=item.eligibility,
+                    live_state=_live_state(target),
+                    current_state=item.current_state,
+                    planned_change=item.planned_change,
+                    block_reason=item.block_reason,
+                    warnings=item.warnings,
+                )
+            )
+            continue
         if missing_capabilities:
             if plan.action_id == ACTION_MANAGE_ACCESS_PACKAGES:
                 preview.append(

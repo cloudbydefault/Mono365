@@ -12,6 +12,7 @@ from mono365.actions.audit import ActionAuditStore
 from mono365.actions.definitions import (
     ACTION_COPY_GROUP_MEMBERSHIPS,
     ACTION_CREATE_TAP,
+    ACTION_DEREGISTER_AUTOPILOT_DEVICES,
     ACTION_MANAGE_ACCESS_PACKAGES,
     ACTION_MANAGE_GROUP_MEMBERSHIPS,
     ACTION_OFFBOARD_USERS,
@@ -28,6 +29,14 @@ from mono365.actions.access_package_management_prepare import (
 )
 from mono365.actions.access_package_management_preview import (
     format_access_package_management_preview_summary,
+)
+from mono365.actions.autopilot_cleanup import AutopilotCleanupCandidate
+from mono365.actions.autopilot_deregistration import AutopilotDeregistrationScope
+from mono365.actions.autopilot_deregistration_prepare import (
+    build_autopilot_deregistration_scope,
+)
+from mono365.actions.autopilot_deregistration_preview import (
+    format_autopilot_deregistration_preview_summary,
 )
 from mono365.actions.group_management_preview import format_group_management_preview_summary
 from mono365.actions.group_membership_management import (
@@ -160,6 +169,7 @@ class PreparationResult:
     group_copy_scope: GroupMembershipCopyScope | None = None
     group_management_scope: GroupMembershipManagementScope | None = None
     access_package_management_scope: AccessPackageManagementScope | None = None
+    autopilot_deregistration_scope: AutopilotDeregistrationScope | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -222,6 +232,7 @@ class ActionFlowController(QObject):
         self._group_copy_scope: GroupMembershipCopyScope | None = None
         self._group_management_scope: GroupMembershipManagementScope | None = None
         self._access_package_management_scope: AccessPackageManagementScope | None = None
+        self._autopilot_deregistration_scope: AutopilotDeregistrationScope | None = None
     @property
     def plan(self) -> ActionPlan | None:
         return self._plan
@@ -424,6 +435,81 @@ class ActionFlowController(QObject):
     def clear_access_package_management_configuration(self) -> None:
         self._access_package_management_scope = None
 
+    @property
+    def autopilot_deregistration_scope(self) -> AutopilotDeregistrationScope | None:
+        return self._autopilot_deregistration_scope
+
+    @property
+    def autopilot_deregistration_ready(self) -> bool:
+        plan = self._plan
+        if plan is None or plan.action_id != ACTION_DEREGISTER_AUTOPILOT_DEVICES:
+            return True
+        return self._autopilot_deregistration_scope is not None
+
+    @property
+    def autopilot_deregistration_preview_summary(self) -> str | None:
+        if self._autopilot_deregistration_scope is None:
+            return None
+        return format_autopilot_deregistration_preview_summary(
+            self._autopilot_deregistration_scope
+        )
+
+    def clear_autopilot_deregistration_configuration(self) -> None:
+        self._autopilot_deregistration_scope = None
+
+    def prepare_deregister_autopilot_devices(
+        self,
+        selected: tuple[AutopilotCleanupCandidate, ...],
+    ) -> None:
+        if self._busy:
+            raise ValueError(_BUSY_ACTION_MESSAGE)
+        session = self._require_session()
+        if not session.allows_production_actions:
+            raise ValueError(
+                "Deployment authentication is required for production actions."
+            )
+        if not selected:
+            raise ValueError("Select at least one Autopilot registration.")
+
+        def operation() -> PreparationResult:
+            from mono365.graph.devices import GraphDevices
+
+            client = self._graph.graph_client()
+            devices_api = GraphDevices(client)
+            prepared = build_autopilot_deregistration_scope(
+                tenant_id=session.tenant_id,
+                devices_api=devices_api,
+                selected=selected,
+                graph_generation=self._graph.generation,
+            )
+            plan = self._engine.create_deregister_autopilot_plan(
+                session,
+                prepared.scope,
+                prepared.live_devices,
+            )
+            plan, preflight = self._engine.run_preflight(plan, session)
+            return PreparationResult(
+                plan=plan,
+                preflight=preflight,
+                autopilot_deregistration_scope=prepared.scope,
+            )
+
+        self._preparation_token += 1
+        self._last_execution = None
+        self._ephemeral.clear()
+        self.clear_password_reset_configuration()
+        self.clear_tap_configuration()
+        self.clear_offboarding_configuration()
+        self.clear_group_copy_configuration()
+        self.clear_group_management_configuration()
+        self.clear_access_package_management_configuration()
+        self.clear_autopilot_deregistration_configuration()
+        self._start_preparation(
+            operation,
+            generation=self._graph.generation,
+            worker_kind="prepare",
+        )
+
     def prepare_manage_access_packages(
         self,
         targets: tuple,
@@ -501,6 +587,7 @@ class ActionFlowController(QObject):
         self.clear_group_copy_configuration()
         self.clear_group_management_configuration()
         self.clear_access_package_management_configuration()
+        self.clear_autopilot_deregistration_configuration()
         self._start_preparation(
             operation,
             generation=self._graph.generation,
@@ -898,6 +985,14 @@ class ActionFlowController(QObject):
                 "Manage access packages scope is missing. "
                 "Return to Access and prepare the review again."
             )
+        if (
+            plan.action_id == ACTION_DEREGISTER_AUTOPILOT_DEVICES
+            and self._autopilot_deregistration_scope is None
+        ):
+            raise ValueError(
+                "Autopilot deregistration scope is missing. "
+                "Return to Autopilot device cleanup and review again."
+            )
         session = self._require_session()
         if session.tenant_id.casefold() != plan.tenant_id.casefold():
             raise ValueError("Authenticated tenant does not match the action plan.")
@@ -931,6 +1026,7 @@ class ActionFlowController(QObject):
                 ACTION_COPY_GROUP_MEMBERSHIPS,
                 ACTION_MANAGE_GROUP_MEMBERSHIPS,
                 ACTION_MANAGE_ACCESS_PACKAGES,
+                ACTION_DEREGISTER_AUTOPILOT_DEVICES,
             }
             else None
         )
@@ -947,6 +1043,11 @@ class ActionFlowController(QObject):
         access_package_management_scope = (
             self._access_package_management_scope
             if plan.action_id == ACTION_MANAGE_ACCESS_PACKAGES
+            else None
+        )
+        autopilot_deregistration_scope = (
+            self._autopilot_deregistration_scope
+            if plan.action_id == ACTION_DEREGISTER_AUTOPILOT_DEVICES
             else None
         )
 
@@ -966,6 +1067,7 @@ class ActionFlowController(QObject):
             group_copy_scope=group_copy_scope,
             group_management_scope=group_management_scope,
             access_package_management_scope=access_package_management_scope,
+            autopilot_deregistration_scope=autopilot_deregistration_scope,
         )
         worker = _ActionWorker(
             lambda: self._run_execution(bound),
@@ -1001,6 +1103,7 @@ class ActionFlowController(QObject):
         self.clear_group_copy_configuration()
         self.clear_group_management_configuration()
         self.clear_access_package_management_configuration()
+        self.clear_autopilot_deregistration_configuration()
         if self._busy:
             self._set_busy(False)
         self.plan_changed.emit(None)
@@ -1129,6 +1232,8 @@ class ActionFlowController(QObject):
                 group_copy_scope=bound.group_copy_scope,
                 group_management_scope=bound.group_management_scope,
                 access_package_management_scope=bound.access_package_management_scope,
+                autopilot_deregistration_scope=bound.autopilot_deregistration_scope,
+                graph_generation=bound.graph_generation,
             )
             return self._finalize_execution(finished, execution, credentials)
         finally:
@@ -1223,6 +1328,8 @@ class ActionFlowController(QObject):
             self._group_management_scope = value.group_management_scope
         if value.access_package_management_scope is not None:
             self._access_package_management_scope = value.access_package_management_scope
+        if value.autopilot_deregistration_scope is not None:
+            self._autopilot_deregistration_scope = value.autopilot_deregistration_scope
         self._set_busy(False)
         self.plan_changed.emit(value.plan)
         self.preflight_changed.emit(value.preflight)
@@ -1270,6 +1377,7 @@ class ActionFlowController(QObject):
         self.clear_group_copy_configuration()
         self.clear_group_management_configuration()
         self.clear_access_package_management_configuration()
+        self.clear_autopilot_deregistration_configuration()
         outcome = value
         if isinstance(value, ActionExecutionOutcome) and tap_copy:
             outcome = ActionExecutionOutcome(
