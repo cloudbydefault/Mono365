@@ -282,3 +282,71 @@ def test_device_audit_fields_serialize(tmp_path: Path) -> None:
     payload = json.loads(path.read_text(encoding="utf-8").splitlines()[0])
     assert payload["target_serial_number"] == "SN001"
     assert isinstance(rows[0], AuditRecord)
+
+
+def test_intune_delete_audit_fields_serialize(tmp_path: Path) -> None:
+    from mono365.actions.definitions import ACTION_DELETE_INTUNE_DEVICES
+    from tests.intune_device_delete_fakes import live_managed
+
+    path = tmp_path / "audit.jsonl"
+    store = ActionAuditStore(path)
+    live = live_managed()
+    target = ActionTarget(
+        target_type="device",
+        object_id=live.id,
+        display_name=live.device_name,
+        user_principal_name=None,
+        origin=ActionTargetOrigin.TOOL_LIVE,
+        serial_number=live.serial_number,
+        device_name=live.device_name,
+        live_device=live,
+    )
+    plan = ActionPlan(
+        operation_id="op-intune",
+        action_id=ACTION_DELETE_INTUNE_DEVICES,
+        action_label="Delete Intune managed devices",
+        tenant_id=TENANT,
+        operator=OperatorIdentity(
+            object_id=OPERATOR,
+            display_name="Admin",
+            user_principal_name="admin@example.test",
+            mail=None,
+        ),
+        created_at=NOW,
+        targets=(
+            ActionPlanTarget(
+                target=target,
+                eligibility=TargetEligibility.ELIGIBLE,
+                live_state="Resolved",
+                current_state="Managed in Intune",
+                planned_change="Delete Intune managed-device record",
+            ),
+        ),
+        risk_level=RiskLevel.DESTRUCTIVE,
+        status=ActionStatus.SUCCEEDED,
+        required_capabilities=frozenset(),
+    )
+    execution = ActionExecutionResult(
+        operation_id="op-intune",
+        action_id=ACTION_DELETE_INTUNE_DEVICES,
+        status=ActionStatus.SUCCEEDED,
+        target_results=(
+            ActionTargetResult(
+                target=target,
+                outcome=TargetOutcome.SUCCEEDED,
+                verification=VerificationState.VERIFIED_SUCCESS,
+                pre_state="device=LAPTOP; serial=SN001; OS=Windows; enrollment=windowsAzureADJoin; last_sync=2020-01-01T00:00:00Z; management_state=managed; expected_effect=retire; autopilot=No Autopilot match",
+                requested_change="Delete Intune managed-device record · expected effect RETIRE",
+                request_id="req-del",
+            ),
+        ),
+        completed_at=NOW,
+    )
+    store.append_execution(plan, execution)
+    rows = store.recent()
+    assert rows[0].target_type == "device"
+    assert rows[0].target_serial_number == "SN001"
+    assert rows[0].service == "intune_managed_device"
+    assert rows[0].target_object_id == "md-1"
+    assert "expected effect RETIRE" in (rows[0].requested_change or "")
+    assert rows[0].target_upn is None

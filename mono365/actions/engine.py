@@ -14,6 +14,7 @@ from mono365.actions.credential_policy import (
 from mono365.actions.definitions import (
     ACTION_COPY_GROUP_MEMBERSHIPS,
     ACTION_CREATE_TAP,
+    ACTION_DELETE_INTUNE_DEVICES,
     ACTION_DEREGISTER_AUTOPILOT_DEVICES,
     ACTION_DISABLE_USERS,
     ACTION_MANAGE_ACCESS_PACKAGES,
@@ -48,6 +49,17 @@ from mono365.actions.autopilot_deregistration import (
 )
 from mono365.actions.autopilot_deregistration_execution import (
     execute_deregister_autopilot_scope,
+)
+from mono365.actions.intune_device_delete import (
+    IntuneDeviceDeleteScope,
+    current_state_label as intune_current_state_label,
+    device_display_name as intune_device_display_name,
+    planned_change_label as intune_planned_change_label,
+    target_warnings as intune_target_warnings,
+)
+from mono365.actions.intune_device_delete_execution import (
+    execute_delete_intune_devices_scope,
+    no_change_already_removed as intune_no_change_already_removed,
 )
 from mono365.actions.access_package_management_preview import (
     format_target_preview_current as format_access_package_target_preview_current,
@@ -93,7 +105,14 @@ from mono365.actions.user_policy import revoke_sessions_block_reason
 from mono365.actions.targets import ActionTarget, ActionTargetOrigin
 from mono365.graph.capabilities import GraphCapability
 from mono365.graph.devices import GraphDevices
-from mono365.graph.models import GraphSession, LiveAutopilotDevice, LiveTargetResolution, LiveUser, ResolutionStatus
+from mono365.graph.models import (
+    GraphSession,
+    LiveAutopilotDevice,
+    LiveManagedDevice,
+    LiveTargetResolution,
+    LiveUser,
+    ResolutionStatus,
+)
 from mono365.graph.mutation import GraphMutationClient
 from mono365.graph.resolver import LiveTargetResolver
 from mono365.graph.users import GraphUsers
@@ -311,6 +330,58 @@ class ActionEngine:
             )
         return plan.with_targets(tuple(preview_targets)).with_status(ActionStatus.DRAFT)
 
+    def create_delete_intune_devices_plan(
+        self,
+        session: GraphSession,
+        scope: IntuneDeviceDeleteScope,
+        live_devices: dict[str, LiveManagedDevice],
+    ) -> ActionPlan:
+        plan = self.create_plan(ACTION_DELETE_INTUNE_DEVICES, session)
+        preview_targets: list[ActionPlanTarget] = []
+        for device in scope.devices:
+            live = live_devices.get(device.managed_device_id.casefold())
+            target = ActionTarget(
+                target_type="device",
+                object_id=device.managed_device_id,
+                display_name=intune_device_display_name(device),
+                user_principal_name=None,
+                origin=ActionTargetOrigin.TOOL_LIVE,
+                serial_number=device.serial_number,
+                device_name=device.device_name,
+                live_device=live,
+            )
+            preview_targets.append(
+                ActionPlanTarget(
+                    target=target,
+                    eligibility=TargetEligibility.ELIGIBLE,
+                    live_state="Resolved" if live is not None else "Unresolved",
+                    current_state=intune_current_state_label(device),
+                    planned_change=intune_planned_change_label(device),
+                    warnings=intune_target_warnings(device),
+                )
+            )
+        for gone in scope.already_removed:
+            target = ActionTarget(
+                target_type="device",
+                object_id=gone.managed_device_id,
+                display_name=gone.device_name or gone.serial_number or "Intune device",
+                user_principal_name=None,
+                origin=ActionTargetOrigin.TOOL_LIVE,
+                serial_number=gone.serial_number or None,
+                device_name=gone.device_name,
+                live_device=None,
+            )
+            preview_targets.append(
+                ActionPlanTarget(
+                    target=target,
+                    eligibility=TargetEligibility.NO_CHANGE,
+                    live_state="Already removed from Intune",
+                    current_state="Already removed from Intune",
+                    planned_change="No change",
+                )
+            )
+        return plan.with_targets(tuple(preview_targets)).with_status(ActionStatus.DRAFT)
+
     def add_manual_targets(
         self,
         plan: ActionPlan,
@@ -468,6 +539,7 @@ class ActionEngine:
         group_management_scope: GroupMembershipManagementScope | None = None,
         access_package_management_scope: AccessPackageManagementScope | None = None,
         autopilot_deregistration_scope: AutopilotDeregistrationScope | None = None,
+        intune_device_delete_scope: IntuneDeviceDeleteScope | None = None,
         graph_generation: int = 0,
     ) -> tuple[ActionPlan, ActionExecutionResult, tuple[EphemeralCredential, ...]]:
         if plan.execution_started:
@@ -491,6 +563,11 @@ class ActionEngine:
             and autopilot_deregistration_scope is None
         ):
             raise ValueError("Autopilot deregistration scope is missing for execution.")
+        elif (
+            plan.action_id == ACTION_DELETE_INTUNE_DEVICES
+            and intune_device_delete_scope is None
+        ):
+            raise ValueError("Intune device delete scope is missing for execution.")
         else:
             running = plan.with_execution_started()
         if session.tenant_id.casefold() != plan.tenant_id.casefold():
@@ -554,6 +631,36 @@ class ActionEngine:
                     graph_generation=graph_generation,
                 )
             )
+        elif running.action_id == ACTION_DELETE_INTUNE_DEVICES:
+            if intune_device_delete_scope is None:
+                raise ValueError("Intune device delete scope is missing.")
+            if graph_client is None:
+                raise ValueError("Graph client is required for Intune device delete.")
+            if any(
+                item.eligibility
+                not in {TargetEligibility.ELIGIBLE, TargetEligibility.NO_CHANGE}
+                for item in running.targets
+            ):
+                raise ValueError("Plan is not eligible for execution.")
+            for item in running.targets:
+                if item.eligibility is TargetEligibility.NO_CHANGE:
+                    results.append(intune_no_change_already_removed(item.target))
+            execution_targets = tuple(
+                item.target
+                for item in running.targets
+                if item.eligibility is TargetEligibility.ELIGIBLE
+            )
+            if execution_targets:
+                results.extend(
+                    execute_delete_intune_devices_scope(
+                        execution_targets,
+                        intune_device_delete_scope,
+                        mutation,
+                        GraphDevices(graph_client),
+                        session_tenant_id=session.tenant_id,
+                        graph_generation=graph_generation,
+                    )
+                )
         elif running.action_id == ACTION_MANAGE_GROUP_MEMBERSHIPS:
             if group_management_scope is None:
                 raise ValueError("Manage group memberships scope is missing.")
@@ -879,7 +986,10 @@ def _preview_targets(
     operator_id = session.operator.object_id if session.operator else ""
     for item in plan.targets:
         target = item.target
-        if plan.action_id == ACTION_DEREGISTER_AUTOPILOT_DEVICES:
+        if plan.action_id in {
+            ACTION_DEREGISTER_AUTOPILOT_DEVICES,
+            ACTION_DELETE_INTUNE_DEVICES,
+        }:
             if missing_capabilities:
                 preview.append(
                     ActionPlanTarget(

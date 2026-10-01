@@ -60,6 +60,7 @@ class IntuneCleanupEligibility(str, Enum):
     BLOCKED_UNKNOWN_EFFECT = "blocked_unknown_effect"
     BLOCKED_EVIDENCE_INCOMPLETE = "blocked_evidence_incomplete"
     BLOCKED_UNSUPPORTED_PLATFORM = "blocked_unsupported_platform"
+    BLOCKED_MISSING_SERIAL = "blocked_missing_serial"
 
 
 class AutopilotMatchEvidence(str, Enum):
@@ -130,6 +131,8 @@ def classify_intune_cleanup(
         eligibility = IntuneCleanupEligibility.BLOCKED_EVIDENCE_INCOMPLETE
     elif not management:
         eligibility = IntuneCleanupEligibility.BLOCKED_EVIDENCE_INCOMPLETE
+    elif not (device.serial_number or "").strip():
+        eligibility = IntuneCleanupEligibility.BLOCKED_MISSING_SERIAL
     elif _is_recent(last_sync, now=now, days=RECENT_SYNC_DAYS):
         eligibility = IntuneCleanupEligibility.WARNING_RECENT
         warnings.append("Recently active")
@@ -184,6 +187,7 @@ def intune_cleanup_status_label(candidate: IntuneCleanupCandidate) -> str:
         IntuneCleanupEligibility.BLOCKED_UNKNOWN_EFFECT: "Unknown — blocked",
         IntuneCleanupEligibility.BLOCKED_EVIDENCE_INCOMPLETE: "Evidence incomplete",
         IntuneCleanupEligibility.BLOCKED_UNSUPPORTED_PLATFORM: "Unsupported platform",
+        IntuneCleanupEligibility.BLOCKED_MISSING_SERIAL: "Serial unavailable — deletion blocked",
     }
     return labels[candidate.eligibility]
 
@@ -341,6 +345,10 @@ def _is_recent(parsed: datetime, *, now: datetime | None, days: int) -> bool:
     if current.tzinfo is None:
         current = current.replace(tzinfo=timezone.utc)
     return current - parsed < timedelta(days=days)
+
+
+def os_family(operating_system: str | None) -> str | None:
+    return _os_family(operating_system)
 
 
 def _os_family(operating_system: str | None) -> str | None:

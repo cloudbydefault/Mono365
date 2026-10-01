@@ -41,10 +41,18 @@ Status definitions:
   Autopilot users are unassigned before DELETE. No bulk serial
   `deleteDevices`, no mutation retries, verification is exact-ID 404.
   Intune managedDevice and Entra `/devices` records are not deleted.)
-- Intune Device Cleanup — **READ-ONLY SAFETY FOUNDATION** (live managed-device
-  inventory; delete-effect classification for Retire/Wipe; pending lifecycle
-  blocked; no Intune DELETE). Intune Device Action: Delete may cause Retire or
-  Wipe on the client. No Entra `/devices` deletion.
+- Intune Device Cleanup — **IMPLEMENTED / DESTRUCTIVE WITH VERIFIED SERVER-SIDE SAFETY GATE**
+  (v0.20: Intune device cleanup selects eligible stale devices, reviews them in
+  Action Center, then deletes by exact `managedDevice` ID using Microsoft Graph
+  v1.0 `DELETE /deviceManagement/managedDevices/{id}`. Mutation never retries.
+  Verification is exact-ID 404 of the Intune managed-device record only — client
+  Retire/Wipe completion is not verified. Windows/Apple/macOS Delete is expected
+  to Retire; corporate Android enrollments are expected to Wipe; unknown Android
+  enrollment is blocked. Wipe-effect Delete is limited to one device per
+  operation; Retire-effect Delete is limited to 25. Mixed Retire+Wipe scopes are
+  blocked. Entra `/devices` records are not deleted. Autopilot registrations are
+  not deregistered and are optional evidence only. Explicit `/wipe` and `/retire`
+  endpoints are not called.)
 
 ## Administrative utilities
 

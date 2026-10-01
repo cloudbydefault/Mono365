@@ -22,10 +22,18 @@ from mono365.actions.intune_cleanup import (
     DEFAULT_STALE_DAYS,
     IntuneCleanupCandidate,
     IntuneCleanupEligibility,
+    IntuneDeleteEffect,
     autopilot_match_label,
     intune_cleanup_status_label,
     intune_effect_label,
     matches_stale_filter,
+)
+from mono365.actions.intune_device_delete import (
+    BITLOCKER_WARNING,
+    MIXED_EFFECT_MESSAGE,
+    RETIRE_LIMIT_MESSAGE,
+    WIPE_LIMIT_MESSAGE,
+    validate_intune_delete_selection,
 )
 from mono365.ui.intune_cleanup_state import (
     IntuneCleanupController,
@@ -42,7 +50,19 @@ BANNER_TEXT = (
     "This is not a passive inventory cleanup."
 )
 REVIEW_TOOLTIP = (
-    "Deletion execution will be enabled after destructive-action safety wiring."
+    "Select eligible Intune devices with the same delete effect to review deletion."
+)
+REVIEW_READY_TOOLTIP = "Prepare Intune managed-device deletion in Action Center."
+WIPE_WARNING_TEXT = (
+    "WARNING — FACTORY RESET EFFECT\n\n"
+    "Deleting this Intune device is expected to trigger a Wipe "
+    "for this Android enrollment type.\n\n"
+    "This can erase the device."
+)
+RETIRE_WARNING_TEXT = (
+    "Deleting these Intune records is expected to trigger Retire. "
+    "Company-managed data/settings can be removed from the devices. "
+    "This does not delete the Microsoft Entra device record."
 )
 
 
@@ -68,6 +88,7 @@ def _is_selectable(candidate: IntuneCleanupCandidate) -> bool:
 
 class IntuneCleanupView(QWidget):
     back_requested = pyqtSignal()
+    review_requested = pyqtSignal(object)
 
     def __init__(self) -> None:
         super().__init__()
@@ -153,10 +174,14 @@ class IntuneCleanupView(QWidget):
 
         self._footer_counts = QLabel("0 selected · 0 eligible · 0 blocked")
         self._footer_counts.setObjectName("Muted")
+        self._selection_warning = QLabel()
+        self._selection_warning.setWordWrap(True)
+        self._selection_warning.hide()
         self._review = QPushButton("Review in Action Center →")
         self._review.setObjectName("DestructiveAction")
         self._review.setEnabled(False)
         self._review.setToolTip(REVIEW_TOOLTIP)
+        self._review.clicked.connect(self._review_clicked)
         footer = QHBoxLayout()
         footer.addWidget(self._footer_counts)
         footer.addStretch()
@@ -170,6 +195,7 @@ class IntuneCleanupView(QWidget):
         layout.addLayout(filter_row)
         layout.addWidget(self._status)
         layout.addWidget(self._table, 1)
+        layout.addWidget(self._selection_warning)
         layout.addLayout(footer)
 
     def bind_services(self, controller: IntuneCleanupController) -> None:
@@ -220,6 +246,8 @@ class IntuneCleanupView(QWidget):
         self._search.clear()
         self._table.setRowCount(0)
         self._status.setText("Connect to Microsoft Graph to load Intune devices.")
+        self._selection_warning.hide()
+        self._selection_warning.clear()
         self._update_footer()
 
     def _inventory_completed(self, payload: object) -> None:
@@ -328,3 +356,64 @@ class IntuneCleanupView(QWidget):
         self._footer_counts.setText(
             f"{selected} selected · {eligible} eligible · {blocked} blocked"
         )
+        selected_rows = tuple(
+            self._by_id[device_id]
+            for device_id in self._selected_order
+            if device_id in self._by_id
+        )
+        policy = validate_intune_delete_selection(selected_rows)
+        ready = policy is None
+        self._review.setEnabled(ready)
+        self._review.setToolTip(REVIEW_READY_TOOLTIP if ready else (policy or REVIEW_TOOLTIP))
+        self._update_selection_warning(selected_rows, policy)
+
+    def _update_selection_warning(
+        self,
+        selected: tuple[IntuneCleanupCandidate, ...],
+        policy: str | None,
+    ) -> None:
+        if policy in {
+            MIXED_EFFECT_MESSAGE,
+            RETIRE_LIMIT_MESSAGE,
+            WIPE_LIMIT_MESSAGE,
+        }:
+            self._selection_warning.setObjectName("DestructiveWarning")
+            self._selection_warning.setText(policy)
+            self._selection_warning.show()
+            self._selection_warning.style().unpolish(self._selection_warning)
+            self._selection_warning.style().polish(self._selection_warning)
+            return
+        if not selected:
+            self._selection_warning.hide()
+            self._selection_warning.clear()
+            return
+        effect = selected[0].effect
+        if effect is IntuneDeleteEffect.WIPE:
+            self._selection_warning.setObjectName("DestructiveWarning")
+            self._selection_warning.setText(WIPE_WARNING_TEXT)
+            self._selection_warning.show()
+        elif effect is IntuneDeleteEffect.RETIRE:
+            self._selection_warning.setObjectName("Muted")
+            text = RETIRE_WARNING_TEXT
+            if any(
+                (row.operating_system or "").casefold().startswith("win")
+                for row in selected
+            ):
+                text = f"{text}\n\n{BITLOCKER_WARNING}"
+            self._selection_warning.setText(text)
+            self._selection_warning.show()
+        else:
+            self._selection_warning.hide()
+            self._selection_warning.clear()
+        self._selection_warning.style().unpolish(self._selection_warning)
+        self._selection_warning.style().polish(self._selection_warning)
+
+    def _review_clicked(self) -> None:
+        candidates = tuple(
+            self._by_id[device_id]
+            for device_id in self._selected_order
+            if device_id in self._by_id
+        )
+        if validate_intune_delete_selection(candidates) is not None:
+            return
+        self.review_requested.emit(candidates)

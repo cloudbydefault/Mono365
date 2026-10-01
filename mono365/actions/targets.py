@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import Enum
 
-from mono365.graph.models import LiveAutopilotDevice, LiveUser
+from mono365.graph.models import LiveAutopilotDevice, LiveManagedDevice, LiveUser
 from mono365.targets.models import TargetIdentity
 
 
@@ -31,7 +31,7 @@ class ActionTarget:
     resolution_error: str | None = None
     serial_number: str | None = None
     device_name: str | None = None
-    live_device: LiveAutopilotDevice | None = None
+    live_device: LiveAutopilotDevice | LiveManagedDevice | None = None
 
     @property
     def is_resolved(self) -> bool:

@@ -56,6 +56,10 @@ _AUTOPILOT_DELETE_PATTERN = re.compile(
     r"^/deviceManagement/windowsAutopilotDeviceIdentities/[^/]+$",
     re.IGNORECASE,
 )
+_MANAGED_DEVICE_DELETE_PATTERN = re.compile(
+    r"^/deviceManagement/managedDevices/[^/]+$",
+    re.IGNORECASE,
+)
 
 
 class HttpMutationSession(Protocol):
@@ -302,6 +306,24 @@ class GraphMutationClient:
             "DELETE",
             path,
             capability=GraphCapability.AUTOPILOT_DEVICES_READWRITE,
+            json_body=None,
+        )
+
+    def delete_managed_device(self, managed_device_id: str) -> GraphMutationResult:
+        device_id = managed_device_id.strip()
+        if not device_id:
+            raise ValueError("Intune managed-device ID is required.")
+        if "/" in device_id:
+            raise ValueError("Intune managed-device ID must not contain a path.")
+        from urllib.parse import quote
+
+        path = f"/deviceManagement/managedDevices/{quote(device_id, safe='')}"
+        if _MANAGED_DEVICE_DELETE_PATTERN.fullmatch(path) is None:
+            raise ValueError("Only exact Intune managed-device deletion is permitted.")
+        return self._request(
+            "DELETE",
+            path,
+            capability=GraphCapability.MANAGED_DEVICES_READWRITE,
             json_body=None,
         )
 

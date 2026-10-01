@@ -12,6 +12,7 @@ from mono365.actions.audit import ActionAuditStore
 from mono365.actions.definitions import (
     ACTION_COPY_GROUP_MEMBERSHIPS,
     ACTION_CREATE_TAP,
+    ACTION_DELETE_INTUNE_DEVICES,
     ACTION_DEREGISTER_AUTOPILOT_DEVICES,
     ACTION_MANAGE_ACCESS_PACKAGES,
     ACTION_MANAGE_GROUP_MEMBERSHIPS,
@@ -37,6 +38,14 @@ from mono365.actions.autopilot_deregistration_prepare import (
 )
 from mono365.actions.autopilot_deregistration_preview import (
     format_autopilot_deregistration_preview_summary,
+)
+from mono365.actions.intune_cleanup import IntuneCleanupCandidate
+from mono365.actions.intune_device_delete import IntuneDeviceDeleteScope
+from mono365.actions.intune_device_delete_prepare import (
+    build_intune_device_delete_scope,
+)
+from mono365.actions.intune_device_delete_preview import (
+    format_intune_device_delete_preview_summary,
 )
 from mono365.actions.group_management_preview import format_group_management_preview_summary
 from mono365.actions.group_membership_management import (
@@ -170,6 +179,7 @@ class PreparationResult:
     group_management_scope: GroupMembershipManagementScope | None = None
     access_package_management_scope: AccessPackageManagementScope | None = None
     autopilot_deregistration_scope: AutopilotDeregistrationScope | None = None
+    intune_device_delete_scope: IntuneDeviceDeleteScope | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -233,6 +243,8 @@ class ActionFlowController(QObject):
         self._group_management_scope: GroupMembershipManagementScope | None = None
         self._access_package_management_scope: AccessPackageManagementScope | None = None
         self._autopilot_deregistration_scope: AutopilotDeregistrationScope | None = None
+        self._intune_device_delete_scope: IntuneDeviceDeleteScope | None = None
+
     @property
     def plan(self) -> ActionPlan | None:
         return self._plan
@@ -457,6 +469,83 @@ class ActionFlowController(QObject):
     def clear_autopilot_deregistration_configuration(self) -> None:
         self._autopilot_deregistration_scope = None
 
+    @property
+    def intune_device_delete_scope(self) -> IntuneDeviceDeleteScope | None:
+        return self._intune_device_delete_scope
+
+    @property
+    def intune_device_delete_ready(self) -> bool:
+        plan = self._plan
+        if plan is None or plan.action_id != ACTION_DELETE_INTUNE_DEVICES:
+            return True
+        return self._intune_device_delete_scope is not None
+
+    @property
+    def intune_device_delete_preview_summary(self) -> str | None:
+        if self._intune_device_delete_scope is None:
+            return None
+        return format_intune_device_delete_preview_summary(
+            self._intune_device_delete_scope
+        )
+
+    def clear_intune_device_delete_configuration(self) -> None:
+        self._intune_device_delete_scope = None
+
+    def prepare_delete_intune_devices(
+        self,
+        selected: tuple[IntuneCleanupCandidate, ...],
+    ) -> None:
+        if self._busy:
+            raise ValueError(_BUSY_ACTION_MESSAGE)
+        session = self._require_session()
+        if not session.allows_production_actions:
+            raise ValueError(
+                "Deployment authentication is required for production actions."
+            )
+        if not selected:
+            raise ValueError("Select at least one eligible Intune device.")
+
+        def operation() -> PreparationResult:
+            from mono365.graph.devices import GraphDevices
+
+            client = self._graph.graph_client()
+            devices_api = GraphDevices(client)
+            prepared = build_intune_device_delete_scope(
+                tenant_id=session.tenant_id,
+                devices_api=devices_api,
+                selected=selected,
+                graph_generation=self._graph.generation,
+                granted_capabilities=session.granted_capabilities,
+            )
+            plan = self._engine.create_delete_intune_devices_plan(
+                session,
+                prepared.scope,
+                prepared.live_devices,
+            )
+            plan, preflight = self._engine.run_preflight(plan, session)
+            return PreparationResult(
+                plan=plan,
+                preflight=preflight,
+                intune_device_delete_scope=prepared.scope,
+            )
+
+        self._preparation_token += 1
+        self._last_execution = None
+        self._ephemeral.clear()
+        self.clear_password_reset_configuration()
+        self.clear_tap_configuration()
+        self.clear_offboarding_configuration()
+        self.clear_group_copy_configuration()
+        self.clear_group_management_configuration()
+        self.clear_access_package_management_configuration()
+        self.clear_autopilot_deregistration_configuration()
+        self.clear_intune_device_delete_configuration()
+        self._start_preparation(
+            operation,
+            generation=self._graph.generation,
+            worker_kind="prepare",
+        )
+
     def prepare_deregister_autopilot_devices(
         self,
         selected: tuple[AutopilotCleanupCandidate, ...],
@@ -504,6 +593,7 @@ class ActionFlowController(QObject):
         self.clear_group_management_configuration()
         self.clear_access_package_management_configuration()
         self.clear_autopilot_deregistration_configuration()
+        self.clear_intune_device_delete_configuration()
         self._start_preparation(
             operation,
             generation=self._graph.generation,
@@ -588,6 +678,7 @@ class ActionFlowController(QObject):
         self.clear_group_management_configuration()
         self.clear_access_package_management_configuration()
         self.clear_autopilot_deregistration_configuration()
+        self.clear_intune_device_delete_configuration()
         self._start_preparation(
             operation,
             generation=self._graph.generation,
@@ -993,6 +1084,14 @@ class ActionFlowController(QObject):
                 "Autopilot deregistration scope is missing. "
                 "Return to Autopilot device cleanup and review again."
             )
+        if (
+            plan.action_id == ACTION_DELETE_INTUNE_DEVICES
+            and self._intune_device_delete_scope is None
+        ):
+            raise ValueError(
+                "Intune device delete scope is missing. "
+                "Return to Intune device cleanup and review again."
+            )
         session = self._require_session()
         if session.tenant_id.casefold() != plan.tenant_id.casefold():
             raise ValueError("Authenticated tenant does not match the action plan.")
@@ -1027,6 +1126,7 @@ class ActionFlowController(QObject):
                 ACTION_MANAGE_GROUP_MEMBERSHIPS,
                 ACTION_MANAGE_ACCESS_PACKAGES,
                 ACTION_DEREGISTER_AUTOPILOT_DEVICES,
+                ACTION_DELETE_INTUNE_DEVICES,
             }
             else None
         )
@@ -1050,6 +1150,11 @@ class ActionFlowController(QObject):
             if plan.action_id == ACTION_DEREGISTER_AUTOPILOT_DEVICES
             else None
         )
+        intune_device_delete_scope = (
+            self._intune_device_delete_scope
+            if plan.action_id == ACTION_DELETE_INTUNE_DEVICES
+            else None
+        )
 
         bound = BoundActionExecution(
             plan=executing,
@@ -1068,6 +1173,7 @@ class ActionFlowController(QObject):
             group_management_scope=group_management_scope,
             access_package_management_scope=access_package_management_scope,
             autopilot_deregistration_scope=autopilot_deregistration_scope,
+            intune_device_delete_scope=intune_device_delete_scope,
         )
         worker = _ActionWorker(
             lambda: self._run_execution(bound),
@@ -1104,6 +1210,7 @@ class ActionFlowController(QObject):
         self.clear_group_management_configuration()
         self.clear_access_package_management_configuration()
         self.clear_autopilot_deregistration_configuration()
+        self.clear_intune_device_delete_configuration()
         if self._busy:
             self._set_busy(False)
         self.plan_changed.emit(None)
@@ -1233,6 +1340,7 @@ class ActionFlowController(QObject):
                 group_management_scope=bound.group_management_scope,
                 access_package_management_scope=bound.access_package_management_scope,
                 autopilot_deregistration_scope=bound.autopilot_deregistration_scope,
+                intune_device_delete_scope=bound.intune_device_delete_scope,
                 graph_generation=bound.graph_generation,
             )
             return self._finalize_execution(finished, execution, credentials)
@@ -1330,6 +1438,8 @@ class ActionFlowController(QObject):
             self._access_package_management_scope = value.access_package_management_scope
         if value.autopilot_deregistration_scope is not None:
             self._autopilot_deregistration_scope = value.autopilot_deregistration_scope
+        if value.intune_device_delete_scope is not None:
+            self._intune_device_delete_scope = value.intune_device_delete_scope
         self._set_busy(False)
         self.plan_changed.emit(value.plan)
         self.preflight_changed.emit(value.preflight)
@@ -1378,6 +1488,7 @@ class ActionFlowController(QObject):
         self.clear_group_management_configuration()
         self.clear_access_package_management_configuration()
         self.clear_autopilot_deregistration_configuration()
+        self.clear_intune_device_delete_configuration()
         outcome = value
         if isinstance(value, ActionExecutionOutcome) and tap_copy:
             outcome = ActionExecutionOutcome(
