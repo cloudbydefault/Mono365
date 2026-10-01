@@ -1,0 +1,141 @@
+"""Intune cleanup effect and eligibility safety."""
+
+from datetime import datetime, timezone
+
+from mono365.actions.intune_cleanup import (
+    IntuneCleanupEligibility,
+    IntuneDeleteEffect,
+    classify_intune_cleanup,
+    classify_intune_delete_effect,
+    intune_cleanup_status_label,
+    intune_effect_label,
+    matches_stale_filter,
+)
+from mono365.graph.models import LiveManagedDevice
+
+NOW = datetime(2026, 10, 1, tzinfo=timezone.utc)
+STALE_SYNC = "2026-05-01T00:00:00Z"
+RECENT_SYNC = "2026-09-20T00:00:00Z"
+
+
+def _managed(**kwargs) -> LiveManagedDevice:
+    defaults = {
+        "id": "md-1",
+        "device_name": "LAPTOP",
+        "azure_ad_device_id": "entra-1",
+        "serial_number": "SN1",
+        "user_principal_name": "u@x.com",
+        "operating_system": "Windows",
+        "compliance_state": "compliant",
+        "owner_type": "company",
+        "last_sync": STALE_SYNC,
+        "management_state": "managed",
+        "device_enrollment_type": "windowsAzureADJoin",
+    }
+    defaults.update(kwargs)
+    return LiveManagedDevice(**defaults)
+
+
+def test_windows_delete_effect_is_retire() -> None:
+    assert classify_intune_delete_effect(_managed()) is IntuneDeleteEffect.RETIRE
+    assert intune_effect_label(IntuneDeleteEffect.RETIRE) == "Retire"
+
+
+def test_ios_delete_effect_is_retire() -> None:
+    assert (
+        classify_intune_delete_effect(_managed(operating_system="iOS"))
+        is IntuneDeleteEffect.RETIRE
+    )
+
+
+def test_macos_delete_effect_is_retire() -> None:
+    assert (
+        classify_intune_delete_effect(_managed(operating_system="macOS"))
+        is IntuneDeleteEffect.RETIRE
+    )
+
+
+def test_corporate_android_wipe() -> None:
+    device = _managed(
+        operating_system="Android",
+        device_enrollment_type="androidEnterpriseFullyManaged",
+    )
+    assert classify_intune_delete_effect(device) is IntuneDeleteEffect.WIPE
+    assert intune_effect_label(IntuneDeleteEffect.WIPE) == "Wipe"
+
+
+def test_android_insufficient_evidence_unknown() -> None:
+    device = _managed(operating_system="Android", device_enrollment_type=None)
+    assert classify_intune_delete_effect(device) is IntuneDeleteEffect.UNKNOWN
+    candidate = classify_intune_cleanup(device, now=NOW)
+    assert candidate.eligibility is IntuneCleanupEligibility.BLOCKED_UNKNOWN_EFFECT
+    assert intune_effect_label(candidate.effect) == "Unknown — blocked"
+
+
+def test_missing_last_sync_evidence_incomplete() -> None:
+    candidate = classify_intune_cleanup(_managed(last_sync=None), now=NOW)
+    assert candidate.eligibility is IntuneCleanupEligibility.BLOCKED_EVIDENCE_INCOMPLETE
+    assert intune_cleanup_status_label(candidate) == "Last sync unknown"
+
+
+def test_unparseable_last_sync_evidence_incomplete() -> None:
+    candidate = classify_intune_cleanup(_managed(last_sync="not-a-date"), now=NOW)
+    assert candidate.eligibility is IntuneCleanupEligibility.BLOCKED_EVIDENCE_INCOMPLETE
+    assert intune_cleanup_status_label(candidate) == "Last sync unknown"
+
+
+def test_pending_retire_blocked() -> None:
+    candidate = classify_intune_cleanup(
+        _managed(management_state="retirePending"),
+        now=NOW,
+    )
+    assert candidate.eligibility is IntuneCleanupEligibility.BLOCKED_PENDING_ACTION
+
+
+def test_pending_wipe_blocked() -> None:
+    candidate = classify_intune_cleanup(
+        _managed(management_state="wipeIssued"),
+        now=NOW,
+    )
+    assert candidate.eligibility is IntuneCleanupEligibility.BLOCKED_PENDING_ACTION
+
+
+def test_pending_delete_blocked() -> None:
+    candidate = classify_intune_cleanup(
+        _managed(management_state="deletePending"),
+        now=NOW,
+    )
+    assert candidate.eligibility is IntuneCleanupEligibility.BLOCKED_PENDING_ACTION
+
+
+def test_stale_windows_is_eligible() -> None:
+    candidate = classify_intune_cleanup(_managed(), now=NOW)
+    assert candidate.eligibility is IntuneCleanupEligibility.ELIGIBLE
+    assert candidate.managed_device_id == "md-1"
+
+
+def test_recently_active_is_warning_not_eligible() -> None:
+    candidate = classify_intune_cleanup(_managed(last_sync=RECENT_SYNC), now=NOW)
+    assert candidate.eligibility is IntuneCleanupEligibility.WARNING_RECENT
+
+
+def test_stale_filter_hides_recent_never_selects() -> None:
+    recent = classify_intune_cleanup(_managed(last_sync=RECENT_SYNC), now=NOW)
+    stale = classify_intune_cleanup(_managed(), now=NOW)
+    assert not matches_stale_filter(
+        recent, stale_days=90, show_all=False, now=NOW
+    )
+    assert matches_stale_filter(stale, stale_days=90, show_all=False, now=NOW)
+    assert matches_stale_filter(recent, stale_days=90, show_all=True, now=NOW)
+
+
+def test_unknown_last_sync_is_not_stale() -> None:
+    unknown = classify_intune_cleanup(_managed(last_sync=None), now=NOW)
+    assert not matches_stale_filter(
+        unknown, stale_days=90, show_all=False, now=NOW
+    )
+
+
+def test_personally_owned_android_device_admin_is_retire() -> None:
+    device = _managed(operating_system="Android", device_enrollment_type="android")
+    assert classify_intune_delete_effect(device) is IntuneDeleteEffect.RETIRE

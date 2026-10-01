@@ -50,15 +50,19 @@ def test_autopilot_card_opens_workflow(qapp) -> None:
     assert view._stack.currentWidget() is view.autopilot_assignment_view
 
 
-def test_cleanup_cards_disabled(qapp) -> None:
+def test_cleanup_cards_enabled(qapp) -> None:
     hub = DevicesHubPage()
     planned = [
         button
         for button in hub.findChildren(QPushButton)
         if button.text() == "Planned"
     ]
-    assert len(planned) == 2
-    assert all(not button.isEnabled() for button in planned)
+    assert planned == []
+    open_buttons = [
+        button for button in hub.findChildren(QPushButton) if button.text() == "Open"
+    ]
+    assert len(open_buttons) == 4
+    assert all(button.isEnabled() for button in open_buttons)
 
 
 def test_back_returns_to_hub(qapp) -> None:

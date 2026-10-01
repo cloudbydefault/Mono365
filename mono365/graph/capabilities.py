@@ -12,6 +12,7 @@ class GraphCapability(str, Enum):
     INTUNE_MANAGED_DEVICES_READ = "intune_managed_devices_read"
     AUTOPILOT_DEVICES_READ = "autopilot_devices_read"
     AUTOPILOT_DEVICES_READWRITE = "autopilot_devices_readwrite"
+    MANAGED_DEVICES_READWRITE = "managed_devices_readwrite"
     USER_REVOKE_SESSIONS = "user_revoke_sessions"
     USER_ENABLE_DISABLE_ACCOUNT = "user_enable_disable_account"
     USER_RESET_PASSWORD = "user_reset_password"
@@ -42,6 +43,9 @@ _SCOPES: dict[GraphCapability, str] = {
     ),
     GraphCapability.AUTOPILOT_DEVICES_READWRITE: (
         "DeviceManagementServiceConfig.ReadWrite.All"
+    ),
+    GraphCapability.MANAGED_DEVICES_READWRITE: (
+        "DeviceManagementManagedDevices.ReadWrite.All"
     ),
     GraphCapability.USER_REVOKE_SESSIONS: "User.RevokeSessions.All",
     GraphCapability.USER_ENABLE_DISABLE_ACCOUNT: "User.EnableDisableAccount.All",
@@ -87,6 +91,7 @@ OPTIONAL_ACTION_CAPABILITIES = frozenset(
         GraphCapability.USER_RESET_PASSWORD,
         GraphCapability.USER_TAP_READWRITE,
         GraphCapability.AUTOPILOT_DEVICES_READWRITE,
+        GraphCapability.MANAGED_DEVICES_READWRITE,
     }
 )
 OPTIONAL_OFFBOARDING_CAPABILITIES = frozenset(

@@ -215,6 +215,48 @@ def test_list_autopilot_incomplete_raises() -> None:
             raise AssertionError("expected incomplete query")
 
 
+def test_list_managed_devices_endpoint_and_new_fields() -> None:
+    client = RecordingClient({})
+    devices = GraphDevices(client)
+    row = _managed_row(
+        enrolledDateTime="2026-01-01T00:00:00Z",
+        managementState="managed",
+        managementAgent="mdm",
+        deviceEnrollmentType="windowsAzureADJoin",
+        azureADRegistered=True,
+        userId="user-1",
+    )
+    with patch(
+        "mono365.graph.devices.fetch_collection_pages",
+        return_value=((row,), True),
+    ) as fetch:
+        result = devices.list_managed_devices()
+    path = fetch.call_args[0][1]
+    assert path.startswith("/deviceManagement/managedDevices")
+    assert "$top=100" in path
+    assert fetch.call_args[1]["capability"] is GraphCapability.INTUNE_MANAGED_DEVICES_READ
+    assert result[0].enrolled_date_time == "2026-01-01T00:00:00Z"
+    assert result[0].management_state == "managed"
+    assert result[0].device_enrollment_type == "windowsAzureADJoin"
+    assert result[0].azure_ad_registered is True
+    assert result[0].user_id == "user-1"
+
+
+def test_list_managed_incomplete_raises() -> None:
+    client = RecordingClient({})
+    devices = GraphDevices(client)
+    with patch(
+        "mono365.graph.devices.fetch_collection_pages",
+        return_value=((), False),
+    ):
+        try:
+            devices.list_managed_devices()
+        except Exception as exc:
+            assert "Incomplete" in type(exc).__name__
+        else:
+            raise AssertionError("expected incomplete query")
+
+
 def test_get_managed_and_autopilot_still_work() -> None:
     managed_client = RecordingClient(_managed_row(id="managed-1"))
     autopilot_client = RecordingClient(
