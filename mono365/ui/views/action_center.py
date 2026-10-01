@@ -21,8 +21,11 @@ from mono365.actions.definitions import (
     ACTION_DEREGISTER_AUTOPILOT_DEVICES,
     ACTION_MANAGE_ACCESS_PACKAGES,
     ACTION_MANAGE_GROUP_MEMBERSHIPS,
+    ACTION_MANAGE_SHARED_MAILBOX_PERMISSIONS,
     ACTION_OFFBOARD_USERS,
 )
+from mono365.actions.shared_mailbox_delegation import permission_label
+from mono365.actions.shared_mailbox_delegation import ExchangePermissionKind
 from mono365.actions.targets import ActionTargetOrigin
 from mono365.actions.plan import (
     ActionExecutionResult,
@@ -184,6 +187,8 @@ class ActionCenterView(QWidget):
         intune_device_delete_summary: str | None = None,
         intune_device_delete_ready: bool = True,
         intune_device_delete_wipe: bool = False,
+        shared_mailbox_delegation_summary: str | None = None,
+        shared_mailbox_delegation_ready: bool = True,
         assisted_resolution_available: bool = False,
     ) -> None:
         self._busy = busy
@@ -220,15 +225,30 @@ class ActionCenterView(QWidget):
             scope_parts.append(autopilot_deregistration_summary)
         if intune_device_delete_summary:
             scope_parts.append(intune_device_delete_summary)
+        if shared_mailbox_delegation_summary:
+            scope_parts.append(shared_mailbox_delegation_summary)
         self._set_scope_preview("\n\n".join(scope_parts) if scope_parts else None)
 
         device_plan = _is_device_plan(plan)
+        exchange_permission_plan = _is_exchange_permission_plan(plan)
         if device_plan:
             self._table.setHorizontalHeaderLabels(
                 (
                     "Device",
                     "Serial",
                     "Live",
+                    "Current",
+                    "Planned",
+                    "Eligibility",
+                    "Warnings",
+                )
+            )
+        elif exchange_permission_plan:
+            self._table.setHorizontalHeaderLabels(
+                (
+                    "Shared mailbox",
+                    "Delegate",
+                    "Permission",
                     "Current",
                     "Planned",
                     "Eligibility",
@@ -256,6 +276,11 @@ class ActionCenterView(QWidget):
                 "Microsoft Entra and Autopilot records are not deleted. "
                 "Client Retire/Wipe completion is not verified."
             )
+        elif plan.action_id == ACTION_MANAGE_SHARED_MAILBOX_PERMISSIONS:
+            self._note.setText(
+                "Changes apply in Exchange Online only. Full Access does not grant "
+                "Send As; Send As does not grant mailbox access."
+            )
         elif plan.action_id == "identity.revoke_sessions":
             self._note.setText(
                 "Microsoft Graph session revocation may take several minutes to take effect."
@@ -268,29 +293,50 @@ class ActionCenterView(QWidget):
         for row, item in enumerate(plan.targets):
             target = item.target
             name = target.display_name or target.input_token or "—"
-            secondary = (
-                target.serial_number or "—"
-                if device_plan
-                else (target.user_principal_name or "—")
-            )
-            live_state = item.live_state
-            if target.origin is ActionTargetOrigin.ASSISTED_LIVE:
-                live_state = f"{live_state} · assisted"
-            warning_parts = list(item.warnings)
-            if target.origin is ActionTargetOrigin.ASSISTED_LIVE and target.input_token:
-                warning_parts.append(f"Original input: {target.input_token}")
-            warning_text = " · ".join(warning_parts) if warning_parts else (
-                item.block_reason or "—"
-            )
-            values = (
-                name,
-                secondary,
-                live_state,
-                item.current_state,
-                item.planned_change,
-                item.eligibility.value,
-                warning_text,
-            )
+            if exchange_permission_plan:
+                permission_key = target.exchange_permission_kind or ""
+                try:
+                    permission_name = permission_label(
+                        ExchangePermissionKind(permission_key)
+                    )
+                except ValueError:
+                    permission_name = permission_key or "—"
+                secondary = target.exchange_delegate_display_name or (
+                    target.user_principal_name or "—"
+                )
+                values = (
+                    name,
+                    secondary,
+                    permission_name,
+                    item.current_state,
+                    item.planned_change,
+                    item.eligibility.value,
+                    item.block_reason or "—",
+                )
+            else:
+                secondary = (
+                    target.serial_number or "—"
+                    if device_plan
+                    else (target.user_principal_name or "—")
+                )
+                live_state = item.live_state
+                if target.origin is ActionTargetOrigin.ASSISTED_LIVE:
+                    live_state = f"{live_state} · assisted"
+                warning_parts = list(item.warnings)
+                if target.origin is ActionTargetOrigin.ASSISTED_LIVE and target.input_token:
+                    warning_parts.append(f"Original input: {target.input_token}")
+                warning_text = " · ".join(warning_parts) if warning_parts else (
+                    item.block_reason or "—"
+                )
+                values = (
+                    name,
+                    secondary,
+                    live_state,
+                    item.current_state,
+                    item.planned_change,
+                    item.eligibility.value,
+                    warning_text,
+                )
             for column, value in enumerate(values):
                 cell = QTableWidgetItem(value)
                 if device_plan and target.object_id:
@@ -308,8 +354,10 @@ class ActionCenterView(QWidget):
                     ACTION_MANAGE_ACCESS_PACKAGES,
                     ACTION_DEREGISTER_AUTOPILOT_DEVICES,
                     ACTION_DELETE_INTUNE_DEVICES,
+                    ACTION_MANAGE_SHARED_MAILBOX_PERMISSIONS,
                 },
                 device_plan=device_plan,
+                exchange_permission_plan=exchange_permission_plan,
                 action_id=plan.action_id,
             )
             self._results.show()
@@ -344,6 +392,7 @@ class ActionCenterView(QWidget):
             and access_package_management_ready
             and autopilot_deregistration_ready
             and intune_device_delete_ready
+            and shared_mailbox_delegation_ready
             and not executing
             and not finished
         )
@@ -373,9 +422,23 @@ class ActionCenterView(QWidget):
         *,
         show_step_column: bool = False,
         device_plan: bool = False,
+        exchange_permission_plan: bool = False,
         action_id: str | None = None,
     ) -> None:
-        if device_plan:
+        if exchange_permission_plan:
+            self._results.setColumnCount(7)
+            self._results.setHorizontalHeaderLabels(
+                (
+                    "Shared mailbox",
+                    "Delegate",
+                    "Permission",
+                    "Outcome",
+                    "Verification",
+                    "Detail",
+                    "Request ID",
+                )
+            )
+        elif device_plan:
             self._results.setColumnCount(7)
             self._results.setHorizontalHeaderLabels(
                 (
@@ -402,37 +465,63 @@ class ActionCenterView(QWidget):
         for row, result in enumerate(results):
             target = result.target
             name = target.display_name or target.input_token or "—"
-            secondary = (
-                target.serial_number or "—"
-                if device_plan
-                else (target.user_principal_name or "—")
-            )
             detail = result.safe_error or "—"
             step = result.step_label or result.requested_change or "—"
-            if device_plan or show_step_column:
+            if exchange_permission_plan:
+                permission_key = target.exchange_permission_kind or ""
+                try:
+                    permission_name = permission_label(
+                        ExchangePermissionKind(permission_key)
+                    )
+                except ValueError:
+                    permission_name = permission_key or "—"
                 values = (
                     name,
-                    secondary,
-                    step,
+                    target.exchange_delegate_display_name
+                    or target.user_principal_name
+                    or "—",
+                    permission_name,
                     result.outcome.value,
                     _verification_label(result),
                     detail,
                     result.request_id or "—",
                 )
             else:
-                values = (
-                    name,
-                    secondary,
-                    result.outcome.value,
-                    _verification_label(result),
-                    detail,
-                    result.request_id or "—",
+                secondary = (
+                    target.serial_number or "—"
+                    if device_plan
+                    else (target.user_principal_name or "—")
                 )
+                if device_plan or show_step_column:
+                    values = (
+                        name,
+                        secondary,
+                        step,
+                        result.outcome.value,
+                        _verification_label(result),
+                        detail,
+                        result.request_id or "—",
+                    )
+                else:
+                    values = (
+                        name,
+                        secondary,
+                        result.outcome.value,
+                        _verification_label(result),
+                        detail,
+                        result.request_id or "—",
+                    )
             for column, value in enumerate(values):
                 cell = QTableWidgetItem(str(value))
                 if device_plan and target.object_id:
                     cell.setToolTip(_device_id_tooltip(action_id, target.object_id))
                 self._results.setItem(row, column, cell)
+
+
+def _is_exchange_permission_plan(plan: ActionPlan) -> bool:
+    if plan.targets:
+        return plan.targets[0].target.target_type == "exchange_permission"
+    return plan.action_id == ACTION_MANAGE_SHARED_MAILBOX_PERMISSIONS
 
 
 def _is_device_plan(plan: ActionPlan) -> bool:

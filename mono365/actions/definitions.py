@@ -17,6 +17,7 @@ ACTION_MANAGE_GROUP_MEMBERSHIPS = "access.manage_group_memberships"
 ACTION_MANAGE_ACCESS_PACKAGES = "access.manage_access_packages"
 ACTION_DEREGISTER_AUTOPILOT_DEVICES = "devices.autopilot_deregister"
 ACTION_DELETE_INTUNE_DEVICES = "devices.intune_delete"
+ACTION_MANAGE_SHARED_MAILBOX_PERMISSIONS = "exchange.shared_mailbox_permissions"
 
 DEVICE_ACTION_IDS = frozenset(
     {
@@ -86,6 +87,8 @@ def capabilities_for_action(action_id: str) -> frozenset[GraphCapability]:
                 GraphCapability.MANAGED_DEVICES_READWRITE,
             }
         )
+    if action_id == ACTION_MANAGE_SHARED_MAILBOX_PERMISSIONS:
+        return frozenset({GraphCapability.USERS_READ})
     raise KeyError(f"Unknown action: {action_id}")
 
 
@@ -217,6 +220,18 @@ def build_default_registry() -> ActionRegistry:
                 GraphCapability.MANAGED_DEVICES_READWRITE,
             ),
             risk_level=RiskLevel.DESTRUCTIVE,
+            supports_bulk=True,
+            preview_required=True,
+            supports_verification=True,
+        )
+    )
+    registry.register(
+        ActionDefinition(
+            action_id=ACTION_MANAGE_SHARED_MAILBOX_PERMISSIONS,
+            label="Manage shared mailbox permissions",
+            target_type="exchange_permission",
+            required_graph_scopes=required_scopes(GraphCapability.USERS_READ),
+            risk_level=RiskLevel.SENSITIVE,
             supports_bulk=True,
             preview_required=True,
             supports_verification=True,

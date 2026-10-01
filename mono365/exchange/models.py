@@ -55,6 +55,32 @@ class ExchangeGroupSnapshot:
 
 
 @dataclass(frozen=True, slots=True)
+class ExchangeSharedMailboxSnapshot:
+    exchange_identity: str
+    display_name: str
+    primary_smtp_address: str | None
+    external_directory_object_id: str | None
+    recipient_type_details: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class ExchangeRecipientSnapshot:
+    identity: str
+    display_name: str
+    primary_smtp_address: str | None
+    external_directory_object_id: str | None
+    recipient_type_details: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class ExchangeDelegatePermissionIdentity:
+    identity: str
+    display_name: str | None = None
+    primary_smtp_address: str | None = None
+    external_directory_object_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class ExchangeWorkerResponse:
     request_id: str
     ok: bool

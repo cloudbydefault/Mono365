@@ -19,6 +19,11 @@ _READ_OPERATIONS = frozenset(
         "disconnect_exchange",
         "get_distribution_group",
         "get_distribution_group_members",
+        "list_shared_mailboxes",
+        "get_recipient",
+        "get_mailbox_full_access_permissions",
+        "get_recipient_send_as_permissions",
+        "get_mailbox_send_on_behalf_permissions",
     }
 )
 
@@ -26,6 +31,12 @@ _MUTATION_OPERATIONS = frozenset(
     {
         "remove_distribution_group_member",
         "add_distribution_group_member",
+        "grant_mailbox_full_access",
+        "remove_mailbox_full_access",
+        "grant_recipient_send_as",
+        "remove_recipient_send_as",
+        "grant_mailbox_send_on_behalf",
+        "remove_mailbox_send_on_behalf",
     }
 )
 

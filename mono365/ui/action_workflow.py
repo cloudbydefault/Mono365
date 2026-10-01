@@ -22,6 +22,7 @@ from mono365.actions.definitions import (
     ACTION_DISABLE_USERS,
     ACTION_MANAGE_ACCESS_PACKAGES,
     ACTION_MANAGE_GROUP_MEMBERSHIPS,
+    ACTION_MANAGE_SHARED_MAILBOX_PERMISSIONS,
     ACTION_OFFBOARD_USERS,
     ACTION_RESET_PASSWORD,
     ACTION_REVOKE_SESSIONS,
@@ -111,6 +112,7 @@ class ActionConfirmDialog(QDialog):
         intune_device_delete_confirmation: str | None = None,
         intune_device_delete_wipe: bool = False,
         intune_device_delete_lines: tuple[str, ...] = (),
+        shared_mailbox_delegation_confirmation: str | None = None,
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Confirm action")
@@ -155,6 +157,11 @@ class ActionConfirmDialog(QDialog):
                 layout.addWidget(label)
             if intune_device_delete_confirmation:
                 scope = QLabel(intune_device_delete_confirmation)
+                scope.setWordWrap(True)
+                layout.addWidget(scope)
+        elif plan.action_id == ACTION_MANAGE_SHARED_MAILBOX_PERMISSIONS:
+            if shared_mailbox_delegation_confirmation:
+                scope = QLabel(shared_mailbox_delegation_confirmation)
                 scope.setWordWrap(True)
                 layout.addWidget(scope)
         elif offboarding_confirmation:
@@ -212,6 +219,9 @@ class ActionConfirmDialog(QDialog):
                 if intune_device_delete_wipe
                 else "DELETE INTUNE"
             )
+            case_sensitive = True
+        elif plan.action_id == ACTION_MANAGE_SHARED_MAILBOX_PERMISSIONS:
+            confirm_token = "EXCHANGE PERMISSIONS"
             case_sensitive = True
         if confirm_token is not None:
             layout.addWidget(QLabel(f"Type {confirm_token} to confirm:"))

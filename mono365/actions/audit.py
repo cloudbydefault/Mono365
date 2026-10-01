@@ -7,7 +7,11 @@ from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
 
-from mono365.actions.definitions import ACTION_DELETE_INTUNE_DEVICES, ACTION_DEREGISTER_AUTOPILOT_DEVICES
+from mono365.actions.definitions import (
+    ACTION_DELETE_INTUNE_DEVICES,
+    ACTION_DEREGISTER_AUTOPILOT_DEVICES,
+    ACTION_MANAGE_SHARED_MAILBOX_PERMISSIONS,
+)
 from mono365.actions.plan import ActionExecutionResult, ActionPlan, ActionTargetResult
 
 
@@ -35,6 +39,10 @@ class AuditRecord:
     target_type: str | None = None
     target_serial_number: str | None = None
     service: str | None = None
+    exchange_resource_type: str | None = None
+    exchange_resource_identity: str | None = None
+    delegate_identity: str | None = None
+    permission_type: str | None = None
 
 
 class ActionAuditStore:
@@ -84,8 +92,18 @@ class ActionAuditStore:
                     if plan.action_id == ACTION_DELETE_INTUNE_DEVICES
                     else "windows_autopilot"
                     if plan.action_id == ACTION_DEREGISTER_AUTOPILOT_DEVICES
+                    else "exchange_online"
+                    if plan.action_id == ACTION_MANAGE_SHARED_MAILBOX_PERMISSIONS
                     else None
                 ),
+                exchange_resource_type=(
+                    "shared_mailbox"
+                    if plan.action_id == ACTION_MANAGE_SHARED_MAILBOX_PERMISSIONS
+                    else None
+                ),
+                exchange_resource_identity=target.exchange_mailbox_identity,
+                delegate_identity=target.exchange_delegate_identity,
+                permission_type=target.exchange_permission_kind,
             )
             lines.append(json.dumps(asdict(record), separators=(",", ":")))
         with self._path.open("a", encoding="utf-8") as handle:

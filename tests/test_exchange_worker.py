@@ -28,6 +28,10 @@ def test_classify_mutation_vs_read() -> None:
         classify_worker_operation("add_distribution_group_member").value
         == "mutation"
     )
+    assert classify_worker_operation("list_shared_mailboxes").value == "read"
+    assert (
+        classify_worker_operation("grant_mailbox_full_access").value == "mutation"
+    )
 
 
 def test_unknown_operation_rejected() -> None:
