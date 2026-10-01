@@ -11,6 +11,7 @@ from PyQt6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPushButton,
+    QStackedWidget,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -31,6 +32,9 @@ from mono365.ui.upn_resolver_state import UpnResolverController
 _USER_ID_ROLE = Qt.ItemDataRole.UserRole + 1
 _SOURCE_FAMILY = "exchange.shared_mailbox_permissions"
 _USER_MAILBOX = "usermailbox"
+
+DELEGATE_MODE_SEARCH = 0
+DELEGATE_MODE_PASTE = 1
 
 
 def delegate_result_selectable(result: ExchangeDelegateSearchResult) -> bool:
@@ -84,7 +88,6 @@ class ExchangeDelegateSelectorWidget(QWidget):
         super().__init__(parent)
         self._search_controller: ExchangeDelegateSearchController | None = None
         self._bulk_selector = BulkUserSelectorWidget()
-        self._bulk_visible = False
 
         self._graph_connected = False
         self._users_read = False
@@ -125,36 +128,67 @@ class ExchangeDelegateSelectorWidget(QWidget):
         self._selected_detail.setWordWrap(True)
 
         self._paste_toggle = QPushButton("Paste multiple users…")
-        self._paste_toggle.clicked.connect(self._toggle_bulk)
+        self._paste_toggle.clicked.connect(self.show_paste_mode)
         self._bulk_unavailable = QLabel(
             "Bulk Graph resolution requires User.Read.All."
         )
         self._bulk_unavailable.setObjectName("Muted")
         self._bulk_unavailable.setWordWrap(True)
+        self._bulk_unavailable.hide()
+
+        search_page = QWidget()
+        search_layout = QVBoxLayout(search_page)
+        search_layout.setContentsMargins(0, 0, 0, 0)
+        search_layout.addWidget(QLabel("Search users"))
+        search_layout.addWidget(self._search)
+        search_layout.addWidget(self._status)
+        search_layout.addWidget(QLabel("Results"))
+        search_layout.addWidget(self._results_table, 1)
+        search_layout.addWidget(self._paste_toggle, alignment=Qt.AlignmentFlag.AlignLeft)
+
+        self._paste_back = QPushButton("← Search")
+        self._paste_back.setFlat(True)
+        self._paste_back.clicked.connect(self.show_search_mode)
+        paste_heading = QLabel("Paste users")
+        paste_help = QLabel(
+            "Paste display names, UPNs, emails or object IDs. "
+            "Mono365 resolves them against current Microsoft Graph data."
+        )
+        paste_help.setObjectName("Muted")
+        paste_help.setWordWrap(True)
+        paste_page = QWidget()
+        paste_layout = QVBoxLayout(paste_page)
+        paste_layout.setContentsMargins(0, 0, 0, 0)
+        paste_layout.addWidget(self._paste_back, alignment=Qt.AlignmentFlag.AlignLeft)
+        paste_layout.addWidget(paste_heading)
+        paste_layout.addWidget(paste_help)
+        paste_layout.addWidget(self._bulk_selector, 1)
+        self._bulk_container = paste_page
+
+        self._mode_stack = QStackedWidget()
+        self._mode_stack.addWidget(search_page)
+        self._mode_stack.addWidget(paste_page)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(QLabel("Search users"))
-        layout.addWidget(self._search)
-        layout.addWidget(self._status)
-        layout.addWidget(QLabel("Results"))
-        layout.addWidget(self._results_table, 1)
+        layout.addWidget(self._mode_stack, 1)
         layout.addWidget(self._selected_summary)
         layout.addWidget(self._selected_detail)
-        layout.addWidget(self._paste_toggle, alignment=Qt.AlignmentFlag.AlignLeft)
         layout.addWidget(self._bulk_unavailable)
-        self._bulk_container = QWidget()
-        bulk_layout = QVBoxLayout(self._bulk_container)
-        bulk_layout.setContentsMargins(0, 8, 0, 0)
-        bulk_layout.addWidget(self._bulk_selector)
-        self._bulk_container.setVisible(False)
-        layout.addWidget(self._bulk_container)
 
         self._bulk_selector.selection_changed.connect(self._on_bulk_selection_changed)
         self._bulk_selector.cleared.connect(self._on_bulk_selection_changed)
         self._update_search_enabled()
         self._update_bulk_availability()
         self._refresh_selected_summary()
+
+    @property
+    def delegate_mode(self) -> int:
+        return self._mode_stack.currentIndex()
+
+    @property
+    def _bulk_visible(self) -> bool:
+        return self.delegate_mode == DELEGATE_MODE_PASTE
 
     def bind_services(
         self,
@@ -186,10 +220,8 @@ class ExchangeDelegateSelectorWidget(QWidget):
             tenant_id=tenant_id,
         )
         if not users_read or not connected:
-            self._bulk_visible = False
-            self._bulk_container.setVisible(False)
-            self._paste_toggle.setText("Paste multiple users…")
             self._bulk_selector.clear_all()
+            self.show_search_mode()
         self._update_bulk_availability()
         self._refresh_status_hint()
         self.selection_changed.emit()
@@ -224,6 +256,7 @@ class ExchangeDelegateSelectorWidget(QWidget):
             self._search.clear()
             if self._search_controller is not None:
                 self._search_controller.invalidate_pending()
+            self.show_search_mode()
         self._update_search_enabled()
         self._refresh_status_hint()
         self.selection_changed.emit()
@@ -233,6 +266,14 @@ class ExchangeDelegateSelectorWidget(QWidget):
         if self._search_controller is not None:
             self._search_controller.invalidate_pending()
 
+    def show_search_mode(self) -> None:
+        self._mode_stack.setCurrentIndex(DELEGATE_MODE_SEARCH)
+
+    def show_paste_mode(self) -> None:
+        if not self._paste_available():
+            return
+        self._mode_stack.setCurrentIndex(DELEGATE_MODE_PASTE)
+
     def clear_all(self) -> None:
         self._search_debounce.stop()
         if self._search_controller is not None:
@@ -241,6 +282,7 @@ class ExchangeDelegateSelectorWidget(QWidget):
         self._search.clear()
         self._results_table.setRowCount(0)
         self._bulk_selector.clear_all()
+        self.show_search_mode()
         self._refresh_status_hint()
         self.selection_changed.emit()
 
@@ -267,15 +309,6 @@ class ExchangeDelegateSelectorWidget(QWidget):
                 seen.add(key)
                 identities.append(identity)
         return tuple(identities)
-
-    def _toggle_bulk(self) -> None:
-        if not self._users_read:
-            return
-        self._bulk_visible = not self._bulk_visible
-        self._bulk_container.setVisible(self._bulk_visible)
-        self._paste_toggle.setText(
-            "Hide paste panel" if self._bulk_visible else "Paste multiple users…"
-        )
 
     def _clear_live_selection(self) -> None:
         self._selected_order.clear()
@@ -429,15 +462,16 @@ class ExchangeDelegateSelectorWidget(QWidget):
     def _update_search_enabled(self) -> None:
         self._search.setEnabled(self._search_enabled())
 
+    def _paste_available(self) -> bool:
+        return self._users_read and self._graph_connected
+
     def _update_bulk_availability(self) -> None:
-        available = self._users_read and self._graph_connected
+        available = self._paste_available()
         self._paste_toggle.setVisible(available)
         self._paste_toggle.setEnabled(available)
-        self._bulk_unavailable.setVisible(not available)
+        self._bulk_unavailable.hide()
         if not available:
-            self._bulk_container.setVisible(False)
-            self._bulk_visible = False
-            self._paste_toggle.setText("Paste multiple users…")
+            self.show_search_mode()
 
     def _result_status(self, count: int) -> str:
         found = f"{count} user(s) found."
