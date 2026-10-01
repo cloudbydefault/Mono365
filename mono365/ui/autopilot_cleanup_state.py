@@ -10,10 +10,19 @@ from PyQt6.QtCore import QObject, Qt, QRunnable, QThreadPool, pyqtSignal, pyqtSl
 
 from mono365.actions.autopilot_cleanup import (
     AutopilotCleanupCandidate,
-    MAX_CLEANUP_CORRELATION_WORKERS,
     build_autopilot_cleanup_candidates,
 )
-from mono365.graph.devices import GraphDevices, IncompleteAutopilotQuery
+from mono365.graph.devices import (
+    GraphDevices,
+    IncompleteAutopilotQuery,
+    IncompleteManagedQuery,
+)
+from mono365.graph.errors import (
+    GraphAuthError,
+    GraphNetworkError,
+    GraphPermissionError,
+    GraphRequestError,
+)
 from mono365.graph.session import GraphSessionService
 
 logger = logging.getLogger(__name__)
@@ -95,10 +104,25 @@ class AutopilotCleanupController(QObject):
             client = self._graph.graph_client()
             devices_api = GraphDevices(client)
             rows = devices_api.list_autopilot_devices()
+            managed_complete = True
+            managed = ()
+            try:
+                managed = devices_api.list_managed_devices()
+            except IncompleteManagedQuery:
+                managed_complete = False
+                managed = ()
+            except (
+                GraphPermissionError,
+                GraphNetworkError,
+                GraphRequestError,
+                GraphAuthError,
+            ):
+                managed_complete = False
+                managed = ()
             candidates = build_autopilot_cleanup_candidates(
-                devices_api,
                 rows,
-                max_workers=MAX_CLEANUP_CORRELATION_WORKERS,
+                managed,
+                managed_inventory_complete=managed_complete,
             )
             return AutopilotCleanupPayload(
                 candidates=candidates,

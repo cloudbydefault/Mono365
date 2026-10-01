@@ -10,7 +10,7 @@ from PyQt6.QtCore import QObject, Qt, QRunnable, QThreadPool, pyqtSignal, pyqtSl
 
 from mono365.actions.intune_cleanup import (
     IntuneCleanupCandidate,
-    classify_intune_cleanup,
+    build_intune_cleanup_candidates,
 )
 from mono365.graph.capabilities import GraphCapability
 from mono365.graph.devices import (
@@ -101,30 +101,24 @@ class IntuneCleanupController(QObject):
             client = self._graph.graph_client()
             devices_api = GraphDevices(client)
             managed = devices_api.list_managed_devices()
-            autopilot_by_managed: dict[str, str] = {}
             autopilot_complete = False
+            autopilot_rows = ()
             if autopilot_read:
                 try:
-                    for row in devices_api.list_autopilot_devices():
-                        managed_id = (row.managed_device_id or "").strip()
-                        if managed_id:
-                            autopilot_by_managed[managed_id.casefold()] = row.id
+                    autopilot_rows = devices_api.list_autopilot_devices()
                     autopilot_complete = True
                 except IncompleteAutopilotQuery:
                     autopilot_complete = False
+                    autopilot_rows = ()
                 except Exception:
                     logger.exception("Autopilot correlation for Intune cleanup failed")
                     autopilot_complete = False
-            candidates: list[IntuneCleanupCandidate] = []
-            for device in managed:
-                autopilot_id = autopilot_by_managed.get(device.id.casefold())
-                candidates.append(
-                    classify_intune_cleanup(
-                        device,
-                        autopilot_id=autopilot_id,
-                        autopilot_inventory_complete=autopilot_complete,
-                    )
-                )
+                    autopilot_rows = ()
+            candidates = build_intune_cleanup_candidates(
+                managed,
+                autopilot_rows,
+                autopilot_inventory_complete=autopilot_complete,
+            )
             return IntuneCleanupPayload(
                 candidates=tuple(candidates),
                 tenant_id=tenant_id,

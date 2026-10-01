@@ -6,8 +6,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from enum import Enum
 
-from mono365.actions.autopilot_cleanup import parse_graph_datetime
-from mono365.graph.models import LiveManagedDevice
+from mono365.actions.autopilot_cleanup import correlation_key, parse_graph_datetime
+from mono365.graph.models import LiveAutopilotDevice, LiveManagedDevice
 
 DEFAULT_STALE_DAYS = 90
 RECENT_SYNC_DAYS = 90
@@ -62,6 +62,13 @@ class IntuneCleanupEligibility(str, Enum):
     BLOCKED_UNSUPPORTED_PLATFORM = "blocked_unsupported_platform"
 
 
+class AutopilotMatchEvidence(str, Enum):
+    NONE = "none"
+    REGISTERED = "registered"
+    AMBIGUOUS = "ambiguous"
+    UNKNOWN = "unknown"
+
+
 @dataclass(frozen=True, slots=True)
 class IntuneCleanupCandidate:
     managed_device_id: str
@@ -79,6 +86,7 @@ class IntuneCleanupCandidate:
     effect: IntuneDeleteEffect
     eligibility: IntuneCleanupEligibility
     warnings: tuple[str, ...]
+    autopilot_match: AutopilotMatchEvidence = AutopilotMatchEvidence.NONE
 
 
 def classify_intune_delete_effect(device: LiveManagedDevice) -> IntuneDeleteEffect:
@@ -102,6 +110,7 @@ def classify_intune_cleanup(
     *,
     autopilot_id: str | None = None,
     autopilot_inventory_complete: bool = True,
+    autopilot_match: AutopilotMatchEvidence | None = None,
     now: datetime | None = None,
 ) -> IntuneCleanupCandidate:
     effect = classify_intune_delete_effect(device)
@@ -127,6 +136,21 @@ def classify_intune_cleanup(
     else:
         eligibility = IntuneCleanupEligibility.ELIGIBLE
 
+    if not autopilot_inventory_complete:
+        match = AutopilotMatchEvidence.UNKNOWN
+        matched_autopilot_id = None
+    elif autopilot_match is not None:
+        match = autopilot_match
+        matched_autopilot_id = (
+            autopilot_id if match is AutopilotMatchEvidence.REGISTERED else None
+        )
+    elif autopilot_id:
+        match = AutopilotMatchEvidence.REGISTERED
+        matched_autopilot_id = autopilot_id
+    else:
+        match = AutopilotMatchEvidence.NONE
+        matched_autopilot_id = None
+
     return IntuneCleanupCandidate(
         managed_device_id=device.id,
         device_name=device.device_name,
@@ -138,11 +162,12 @@ def classify_intune_cleanup(
         last_sync=device.last_sync,
         management_state=device.management_state,
         azure_ad_device_id=device.azure_ad_device_id,
-        autopilot_id=autopilot_id,
+        autopilot_id=matched_autopilot_id,
         autopilot_inventory_complete=autopilot_inventory_complete,
         effect=effect,
         eligibility=eligibility,
         warnings=tuple(warnings),
+        autopilot_match=match,
     )
 
 
@@ -152,15 +177,6 @@ def intune_cleanup_status_label(candidate: IntuneCleanupCandidate) -> str:
         and parse_graph_datetime(candidate.last_sync) is None
     ):
         return "Last sync unknown"
-    labels = {
-        IntuneCleanupEligibility.ELIGIBLE: "Eligible",
-        IntuneCleanupEligibility.WARNING_RECENT: "Recently active — not eligible",
-        IntuneCleanupEligibility.BLOCKED_PENDING_ACTION: "Pending retire/wipe/delete",
-        IntuneCleanupEligibility.BLOCKED_UNKNOWN_EFFECT: "Unknown — blocked",
-        IntuneCleanupEligibility.BLOCKED_EVIDENCE_INCOMPLETE: "Evidence incomplete",
-        IntuneCleanupEligibility.BLOCKED_UNSUPPORTED_PLATFORM: "Unsupported platform",
-    }
-    return labels[candidate.eligibility]
     labels = {
         IntuneCleanupEligibility.ELIGIBLE: "Eligible",
         IntuneCleanupEligibility.WARNING_RECENT: "Recently active — not eligible",
@@ -211,11 +227,113 @@ def matches_stale_filter(
 
 
 def autopilot_match_label(candidate: IntuneCleanupCandidate) -> str:
-    if not candidate.autopilot_inventory_complete:
+    if (
+        not candidate.autopilot_inventory_complete
+        or candidate.autopilot_match is AutopilotMatchEvidence.UNKNOWN
+    ):
         return "Autopilot unknown"
-    if candidate.autopilot_id:
+    if candidate.autopilot_match is AutopilotMatchEvidence.AMBIGUOUS:
+        return "Autopilot correlation ambiguous"
+    if (
+        candidate.autopilot_match is AutopilotMatchEvidence.REGISTERED
+        or candidate.autopilot_id
+    ):
         return "Autopilot registered"
     return "No Autopilot match"
+
+
+def _group_autopilot(
+    devices: tuple[LiveAutopilotDevice, ...],
+    attr: str,
+) -> dict[str, tuple[LiveAutopilotDevice, ...]]:
+    buckets: dict[str, list[LiveAutopilotDevice]] = {}
+    for device in devices:
+        key = correlation_key(getattr(device, attr))
+        if key is None:
+            continue
+        buckets.setdefault(key, []).append(device)
+    return {key: tuple(rows) for key, rows in buckets.items()}
+
+
+@dataclass(frozen=True, slots=True)
+class AutopilotInventoryIndex:
+    by_managed_id: dict[str, tuple[LiveAutopilotDevice, ...]]
+    by_serial: dict[str, tuple[LiveAutopilotDevice, ...]]
+    by_entra: dict[str, tuple[LiveAutopilotDevice, ...]]
+    complete: bool
+
+
+def build_autopilot_inventory_index(
+    devices: tuple[LiveAutopilotDevice, ...] | None,
+    *,
+    complete: bool,
+) -> AutopilotInventoryIndex:
+    rows = devices if complete and devices is not None else ()
+    return AutopilotInventoryIndex(
+        by_managed_id=_group_autopilot(rows, "managed_device_id"),
+        by_serial=_group_autopilot(rows, "serial_number"),
+        by_entra=_group_autopilot(rows, "azure_ad_device_id"),
+        complete=complete,
+    )
+
+
+def correlate_managed_to_autopilot(
+    device: LiveManagedDevice,
+    index: AutopilotInventoryIndex,
+) -> tuple[str | None, AutopilotMatchEvidence]:
+    if not index.complete:
+        return None, AutopilotMatchEvidence.UNKNOWN
+    id_key = correlation_key(device.id)
+    serial_key = correlation_key(device.serial_number)
+    entra_key = correlation_key(device.azure_ad_device_id)
+    id_rows = index.by_managed_id.get(id_key, ()) if id_key else ()
+    serial_rows = index.by_serial.get(serial_key, ()) if serial_key else ()
+    entra_rows = index.by_entra.get(entra_key, ()) if entra_key else ()
+    if len(id_rows) > 1 or len(serial_rows) > 1 or len(entra_rows) > 1:
+        return None, AutopilotMatchEvidence.AMBIGUOUS
+    matched_ids: list[str] = []
+    for row in (
+        id_rows[0] if id_rows else None,
+        serial_rows[0] if serial_rows else None,
+        entra_rows[0] if entra_rows else None,
+    ):
+        if row is None:
+            continue
+        key = row.id.casefold()
+        if key not in matched_ids:
+            matched_ids.append(key)
+    if len(matched_ids) > 1:
+        return None, AutopilotMatchEvidence.AMBIGUOUS
+    if len(matched_ids) == 1:
+        winner = (id_rows or serial_rows or entra_rows)[0]
+        return winner.id, AutopilotMatchEvidence.REGISTERED
+    return None, AutopilotMatchEvidence.NONE
+
+
+def build_intune_cleanup_candidates(
+    managed: tuple[LiveManagedDevice, ...],
+    autopilot: tuple[LiveAutopilotDevice, ...] | None,
+    *,
+    autopilot_inventory_complete: bool,
+    now: datetime | None = None,
+) -> tuple[IntuneCleanupCandidate, ...]:
+    index = build_autopilot_inventory_index(
+        autopilot,
+        complete=autopilot_inventory_complete,
+    )
+    candidates: list[IntuneCleanupCandidate] = []
+    for device in managed:
+        autopilot_id, match = correlate_managed_to_autopilot(device, index)
+        candidates.append(
+            classify_intune_cleanup(
+                device,
+                autopilot_id=autopilot_id,
+                autopilot_inventory_complete=autopilot_inventory_complete,
+                autopilot_match=match,
+                now=now,
+            )
+        )
+    return tuple(candidates)
 
 
 def _is_recent(parsed: datetime, *, now: datetime | None, days: int) -> bool:

@@ -3,15 +3,19 @@
 from datetime import datetime, timezone
 
 from mono365.actions.intune_cleanup import (
+    AutopilotMatchEvidence,
     IntuneCleanupEligibility,
     IntuneDeleteEffect,
+    autopilot_match_label,
+    build_autopilot_inventory_index,
     classify_intune_cleanup,
     classify_intune_delete_effect,
+    correlate_managed_to_autopilot,
     intune_cleanup_status_label,
     intune_effect_label,
     matches_stale_filter,
 )
-from mono365.graph.models import LiveManagedDevice
+from mono365.graph.models import LiveAutopilotDevice, LiveManagedDevice
 
 NOW = datetime(2026, 10, 1, tzinfo=timezone.utc)
 STALE_SYNC = "2026-05-01T00:00:00Z"
@@ -139,3 +143,126 @@ def test_unknown_last_sync_is_not_stale() -> None:
 def test_personally_owned_android_device_admin_is_retire() -> None:
     device = _managed(operating_system="Android", device_enrollment_type="android")
     assert classify_intune_delete_effect(device) is IntuneDeleteEffect.RETIRE
+
+
+def _autopilot(**kwargs) -> LiveAutopilotDevice:
+    defaults = {
+        "id": "ap-1",
+        "serial_number": "SN1",
+        "group_tag": None,
+        "azure_ad_device_id": "entra-1",
+        "managed_device_id": "md-1",
+    }
+    defaults.update(kwargs)
+    return LiveAutopilotDevice(**defaults)
+
+
+def _autopilot_index(*rows: LiveAutopilotDevice, complete: bool = True):
+    return build_autopilot_inventory_index(rows, complete=complete)
+
+
+def test_intune_autopilot_match_by_managed_device_id() -> None:
+    device = _managed()
+    match_id, evidence = correlate_managed_to_autopilot(
+        device,
+        _autopilot_index(_autopilot()),
+    )
+    assert evidence is AutopilotMatchEvidence.REGISTERED
+    assert match_id == "ap-1"
+    candidate = classify_intune_cleanup(
+        device,
+        autopilot_id=match_id,
+        autopilot_match=evidence,
+        now=NOW,
+    )
+    assert autopilot_match_label(candidate) == "Autopilot registered"
+    assert candidate.eligibility is IntuneCleanupEligibility.ELIGIBLE
+
+
+def test_intune_autopilot_match_by_serial_fallback() -> None:
+    device = _managed()
+    match_id, evidence = correlate_managed_to_autopilot(
+        device,
+        _autopilot_index(_autopilot(managed_device_id=None)),
+    )
+    assert evidence is AutopilotMatchEvidence.REGISTERED
+    assert match_id == "ap-1"
+
+
+def test_intune_autopilot_match_by_entra_fallback() -> None:
+    device = _managed()
+    match_id, evidence = correlate_managed_to_autopilot(
+        device,
+        _autopilot_index(
+            _autopilot(managed_device_id=None, serial_number="OTHER")
+        ),
+    )
+    assert evidence is AutopilotMatchEvidence.REGISTERED
+    assert match_id == "ap-1"
+
+
+def test_intune_autopilot_ambiguous_label() -> None:
+    device = _managed()
+    match_id, evidence = correlate_managed_to_autopilot(
+        device,
+        _autopilot_index(
+            _autopilot(id="ap-a", managed_device_id=None, azure_ad_device_id="x"),
+            _autopilot(id="ap-b", managed_device_id=None, azure_ad_device_id="y"),
+        ),
+    )
+    assert match_id is None
+    assert evidence is AutopilotMatchEvidence.AMBIGUOUS
+    candidate = classify_intune_cleanup(
+        device,
+        autopilot_match=evidence,
+        now=NOW,
+    )
+    assert autopilot_match_label(candidate) == "Autopilot correlation ambiguous"
+
+
+def test_intune_autopilot_conflicting_label() -> None:
+    device = _managed(serial_number="SN-A", azure_ad_device_id="entra-b")
+    match_id, evidence = correlate_managed_to_autopilot(
+        device,
+        _autopilot_index(
+            _autopilot(
+                id="ap-a",
+                managed_device_id=None,
+                serial_number="SN-A",
+                azure_ad_device_id="entra-a",
+            ),
+            _autopilot(
+                id="ap-b",
+                managed_device_id=None,
+                serial_number="SN-B",
+                azure_ad_device_id="entra-b",
+            ),
+        ),
+    )
+    assert match_id is None
+    assert evidence is AutopilotMatchEvidence.AMBIGUOUS
+    candidate = classify_intune_cleanup(
+        device,
+        autopilot_match=evidence,
+        now=NOW,
+    )
+    assert autopilot_match_label(candidate) == "Autopilot correlation ambiguous"
+    assert candidate.eligibility is IntuneCleanupEligibility.ELIGIBLE
+
+
+def test_intune_autopilot_inventory_unavailable_unknown() -> None:
+    device = _managed()
+    match_id, evidence = correlate_managed_to_autopilot(
+        device,
+        _autopilot_index(_autopilot(), complete=False),
+    )
+    assert match_id is None
+    assert evidence is AutopilotMatchEvidence.UNKNOWN
+    candidate = classify_intune_cleanup(
+        device,
+        autopilot_inventory_complete=False,
+        autopilot_match=evidence,
+        now=NOW,
+    )
+    assert autopilot_match_label(candidate) == "Autopilot unknown"
+    assert candidate.eligibility is IntuneCleanupEligibility.ELIGIBLE

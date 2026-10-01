@@ -276,6 +276,12 @@ class AutopilotCleanupView(QWidget):
                 f"Last contacted: {candidate.last_contacted_date_time or '—'}\n"
                 f"Managed device ID: {candidate.managed_device_id or '—'}"
             )
+            if candidate.matched_managed_device_id:
+                tooltip += (
+                    f"\nMatched Intune ID: {candidate.matched_managed_device_id}"
+                )
+            if candidate.correlation_method:
+                tooltip += f"\nCorrelation: {candidate.correlation_method}"
             if candidate.eligibility is AutopilotCleanupEligibility.BLOCKED_INTUNE_PRESENT:
                 tooltip += f"\n{INTUNE_PRESENT_REASON}"
             for column, value in enumerate(values, start=1):
