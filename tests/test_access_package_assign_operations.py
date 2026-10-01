@@ -99,26 +99,33 @@ def _ok_post(*, service_id: str = "svc-1") -> GraphMutationResult:
     )
 
 
-def _run(mutation, *, delivered=None, requests=None, clock=None):
+def _run(mutation, *, delivered=None, requests=None, request_by_id=None, clock=None):
     clock = clock or AdvancingClock()
     if delivered is None:
-        delivered_side = [(( ), True, None)]
+        delivered_side = [((), True, None)]
     elif callable(delivered):
         delivered_side = delivered
     else:
         delivered_side = delivered
     if requests is None:
-        request_side = [(( ), True, None)]
+        request_side = [((), True, None)]
     elif callable(requests):
         request_side = requests
     else:
         request_side = requests
+    if request_by_id is None:
+        by_id_side = lambda *_a, **_k: (None, True, None)
+    else:
+        by_id_side = request_by_id
     with patch(
         "mono365.actions.operations_access_package_management.discover_delivered_assignments_for_user",
         side_effect=delivered_side,
     ), patch(
         "mono365.actions.operations_access_package_management.discover_matching_assignment_requests",
         side_effect=request_side,
+    ), patch(
+        "mono365.actions.operations_access_package_management.get_access_package_assignment_request",
+        side_effect=by_id_side,
     ):
         return execute_assign_access_package(
             _target(),
@@ -233,10 +240,7 @@ def test_assign_post_active_then_delivered() -> None:
             ((), True, None),
             ((_delivered_row(),), True, None),
         ],
-        requests=[
-            ((), True, None),
-            ((_request("svc-1", "submitted"),), True, None),
-        ],
+        request_by_id=lambda *_a, **_k: (_request("svc-1", "submitted"), True, None),
     )
     assert result.outcome is TargetOutcome.SUCCEEDED
     assert result.verification is VerificationState.VERIFIED_SUCCESS
@@ -248,7 +252,7 @@ def test_assign_post_active_through_timeout_delayed() -> None:
     result = _run(
         mutation,
         delivered=AfterPrecheck(((), True, None)),
-        requests=AfterPrecheck(((_request("svc-1", "submitted"),), True, None)),
+        request_by_id=lambda *_a, **_k: (_request("svc-1", "submitted"), True, None),
     )
     assert result.outcome is TargetOutcome.SUCCEEDED
     assert result.verification is VerificationState.ACKNOWLEDGED_DELAYED
@@ -261,7 +265,7 @@ def test_assign_post_delivery_failed() -> None:
     result = _run(
         mutation,
         delivered=AfterPrecheck(((), True, None)),
-        requests=AfterPrecheck(((_request("svc-1", "deliveryFailed"),), True, None)),
+        request_by_id=lambda *_a, **_k: (_request("svc-1", "deliveryFailed"), True, None),
     )
     assert result.outcome is TargetOutcome.FAILED
     assert result.verification is VerificationState.VERIFICATION_FAILED
@@ -274,7 +278,7 @@ def test_assign_post_denied() -> None:
     result = _run(
         mutation,
         delivered=AfterPrecheck(((), True, None)),
-        requests=AfterPrecheck(((_request("svc-1", "denied"),), True, None)),
+        request_by_id=lambda *_a, **_k: (_request("svc-1", "denied"), True, None),
     )
     assert result.outcome is TargetOutcome.FAILED
     assert result.verification is VerificationState.VERIFICATION_FAILED
@@ -287,7 +291,7 @@ def test_assign_post_canceled() -> None:
     result = _run(
         mutation,
         delivered=AfterPrecheck(((), True, None)),
-        requests=AfterPrecheck(((_request("svc-1", "canceled"),), True, None)),
+        request_by_id=lambda *_a, **_k: (_request("svc-1", "canceled"), True, None),
     )
     assert result.outcome is TargetOutcome.FAILED
     assert result.verification is VerificationState.VERIFICATION_FAILED
@@ -456,20 +460,19 @@ def test_assign_post_never_retried_on_network() -> None:
 def test_assign_prefers_returned_service_request_id() -> None:
     mutation = MagicMock()
     mutation.admin_add_access_package.return_value = _ok_post(service_id="svc-ours")
+    seen: list[str] = []
+
+    def by_id(_client, rid, **_kwargs):
+        seen.append(rid)
+        return (_request(rid, "submitted"), True, None)
+
     result = _run(
         mutation,
         delivered=AfterPrecheck(((), True, None)),
-        requests=AfterPrecheck(
-            (
-                (
-                    _request("svc-other", "deliveryFailed"),
-                    _request("svc-ours", "submitted"),
-                ),
-                True,
-                None,
-            )
-        ),
+        request_by_id=by_id,
     )
+    assert seen
+    assert seen[0] == "svc-ours"
     assert result.outcome is TargetOutcome.SUCCEEDED
     assert result.verification is VerificationState.ACKNOWLEDGED_DELAYED
 
@@ -480,7 +483,43 @@ def test_assign_unreadable_assignment_without_request_is_uncertain() -> None:
     result = _run(
         mutation,
         delivered=[((), True, None), ((), False, "err")],
-        requests=[((), True, None), ((), False, "err")],
+        request_by_id=lambda *_a, **_k: (None, False, "err"),
     )
     assert result.outcome is TargetOutcome.UNCERTAIN
     assert mutation.admin_add_access_package.call_count == 1
+
+
+def test_assign_post_submitted_then_delivering_then_delivered() -> None:
+    mutation = MagicMock()
+    mutation.admin_add_access_package.return_value = _ok_post(service_id="R1")
+    states = iter(["submitted", "delivering"])
+
+    def by_id(_client, rid, **_kwargs):
+        assert rid == "R1"
+        return (_request(rid, next(states)), True, None)
+
+    result = _run(
+        mutation,
+        delivered=[
+            ((), True, None),
+            ((), True, None),
+            ((), True, None),
+            ((_delivered_row(),), True, None),
+        ],
+        request_by_id=by_id,
+    )
+    assert result.outcome is TargetOutcome.SUCCEEDED
+    assert result.verification is VerificationState.VERIFIED_SUCCESS
+    assert result.request_id == "http-rid"
+
+
+def test_assign_post_exact_request_delivering_through_timeout() -> None:
+    mutation = MagicMock()
+    mutation.admin_add_access_package.return_value = _ok_post(service_id="R1")
+    result = _run(
+        mutation,
+        delivered=AfterPrecheck(((), True, None)),
+        request_by_id=lambda *_a, **_k: (_request("R1", "delivering"), True, None),
+    )
+    assert result.outcome is TargetOutcome.SUCCEEDED
+    assert result.verification is VerificationState.ACKNOWLEDGED_DELAYED

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+from urllib.parse import quote
 
 from mono365.graph.capabilities import GraphCapability
 from mono365.graph.client import GraphClient
@@ -19,6 +20,7 @@ from mono365.graph.entitlement_management_read import (
 from mono365.graph.errors import (
     GraphNetworkError,
     GraphNotConnectedError,
+    GraphNotFoundError,
     GraphPermissionError,
     GraphRequestError,
 )
@@ -28,6 +30,9 @@ logger = logging.getLogger(__name__)
 _ACCESS_PACKAGES_PATH = "/identityGovernance/entitlementManagement/accessPackages"
 _ASSIGNMENT_REQUESTS_PATH = (
     "/identityGovernance/entitlementManagement/assignmentRequests"
+)
+_ASSIGNMENT_REQUEST_EXPAND = (
+    "accessPackage,assignment($expand=target,assignmentPolicy,accessPackage)"
 )
 
 _IN_PROGRESS_REQUEST_STATES = frozenset(
@@ -304,7 +309,7 @@ def discover_assignment_requests_for_package(
     escaped = _escape_odata_string(access_package_id)
     params = {
         "$filter": f"accessPackage/id eq '{escaped}'",
-        "$expand": "accessPackage,assignment",
+        "$expand": _ASSIGNMENT_REQUEST_EXPAND,
         "$top": "100",
     }
     try:
@@ -331,6 +336,43 @@ def discover_assignment_requests_for_package(
         if parsed is not None:
             requests.append(parsed)
     return tuple(requests), complete, None
+
+
+def get_access_package_assignment_request(
+    client: GraphClient,
+    request_id: str,
+    *,
+    default_package_id: str = "",
+) -> tuple[AccessPackageRequestInfo | None, bool, str | None]:
+    rid = request_id.strip()
+    if not rid:
+        raise ValueError("Assignment request ID is required.")
+    path = f"{_ASSIGNMENT_REQUESTS_PATH}/{quote(rid, safe='')}"
+    params = {"$expand": _ASSIGNMENT_REQUEST_EXPAND}
+    try:
+        payload = _entitlement_get(client, path, params=params)
+    except GraphNotFoundError:
+        return None, True, None
+    except GraphNotConnectedError:
+        return None, False, PACKAGE_DISCOVERY_NO_TOKEN
+    except GraphPermissionError as error:
+        return None, False, _format_error(
+            PACKAGE_DISCOVERY_PERMISSION,
+            error.details.request_id,
+        )
+    except GraphNetworkError:
+        return None, False, PACKAGE_DISCOVERY_NETWORK
+    except GraphRequestError as error:
+        return None, False, _format_error(error.details.message, error.details.request_id)
+    except Exception:
+        logger.exception("Unexpected assignment request GET failure")
+        return None, False, PACKAGE_DISCOVERY_UNEXPECTED
+    if not isinstance(payload, dict):
+        return None, False, PACKAGE_DISCOVERY_UNEXPECTED
+    parsed = _parse_request_row(payload, default_package_id=default_package_id)
+    if parsed is None:
+        return None, False, None
+    return parsed, True, None
 
 
 def discover_matching_assignment_requests(
@@ -380,10 +422,20 @@ def active_assignment_request_exists(
     return False, complete
 
 
+def _nested_id(value: object, *keys: str) -> str:
+    if not isinstance(value, dict):
+        return ""
+    for key in keys:
+        found = _text(value.get(key))
+        if found:
+            return found
+    return ""
+
+
 def _parse_request_row(
     row: dict[str, object],
     *,
-    default_package_id: str,
+    default_package_id: str = "",
 ) -> AccessPackageRequestInfo | None:
     request_id = _text(row.get("id"))
     if not request_id:
@@ -393,16 +445,22 @@ def _parse_request_row(
     assignment = row.get("assignment")
     if not isinstance(assignment, dict):
         return None
-    target_id = _text(assignment.get("targetId"))
-    policy_id = _text(assignment.get("assignmentPolicyId"))
-    package_id = default_package_id
-    package_ref = assignment.get("accessPackage")
-    if isinstance(package_ref, dict):
-        package_id = _text(package_ref.get("id")) or package_id
-    package_top = row.get("accessPackage")
-    if isinstance(package_top, dict):
-        package_id = _text(package_top.get("id")) or package_id
-    if not target_id or not policy_id:
+    target_id = _text(assignment.get("targetId")) or _nested_id(
+        assignment.get("target"),
+        "objectId",
+        "id",
+    )
+    policy_id = _text(assignment.get("assignmentPolicyId")) or _nested_id(
+        assignment.get("assignmentPolicy"),
+        "id",
+    )
+    package_id = (
+        _text(assignment.get("accessPackageId"))
+        or _nested_id(assignment.get("accessPackage"), "id")
+        or _nested_id(row.get("accessPackage"), "id")
+        or default_package_id
+    )
+    if not target_id or not policy_id or not package_id:
         return None
     return AccessPackageRequestInfo(
         request_id=request_id,
@@ -412,6 +470,26 @@ def _parse_request_row(
         access_package_id=package_id,
         assignment_policy_id=policy_id,
     )
+
+
+def _entitlement_get(
+    client: GraphClient,
+    path: str,
+    *,
+    params: dict[str, str] | None = None,
+) -> object:
+    try:
+        return client.get(
+            path,
+            capability=GraphCapability.ENTITLEMENT_MANAGEMENT_READ,
+            params=params,
+        )
+    except GraphNotConnectedError:
+        return client.get(
+            path,
+            capability=GraphCapability.ENTITLEMENT_MANAGEMENT_READWRITE,
+            params=params,
+        )
 
 
 def _format_error(message: str, request_id: str | None) -> str:

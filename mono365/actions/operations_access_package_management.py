@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import time
 from collections.abc import Callable
 from typing import AbstractSet
@@ -20,6 +21,7 @@ from mono365.graph.access_packages import (
     AccessPackageRequestInfo,
     discover_delivered_assignments_for_user,
     discover_matching_assignment_requests,
+    get_access_package_assignment_request,
     normalize_request_state,
     request_is_in_progress,
     request_state_is_unknown,
@@ -31,6 +33,8 @@ from mono365.graph.errors import (
     GraphRequestError,
 )
 from mono365.graph.mutation import GraphMutationClient
+
+logger = logging.getLogger(__name__)
 
 _VERIFY_TIMEOUT_S = 25.0
 _VERIFY_INTERVAL_S = 2.0
@@ -133,6 +137,11 @@ def execute_assign_access_package(
         return _failed(target, label, step, error.details.message, error.details.request_id)
 
     service_id = _service_request_id(result.payload)
+    logger.info(
+        "Access package adminAdd accepted graph_request_id=%s service_request_id=%s",
+        result.request_id,
+        service_id,
+    )
     return _verify_add(
         target,
         client,
@@ -261,31 +270,25 @@ def _verify_add(
     require_new_evidence: bool,
     initial_delay_s: float = 0.0,
 ) -> ActionTargetResult:
-    def _probe() -> str:
-        delivery = _assignment_delivery_state(client, user_id, item.access_package_id)
-        if delivery is True:
-            return "delivered"
-        rows, complete, error = discover_matching_assignment_requests(
-            client,
-            target_id=user_id,
-            access_package_id=item.access_package_id,
-            assignment_policy_id=item.assignment_policy_id,
-        )
-        if error is not None or not complete:
-            return "unreadable"
-        tracked, ambiguous = _select_tracked_request(
-            rows,
-            before_ids,
+    last_state = "pending"
+
+    def _record(state: str, *, delivered: bool | None) -> str:
+        nonlocal last_state
+        last_state = state
+        logger.info(
+            "Access package verification service_request_id=%s delivered=%s request_state=%s",
             service_id,
-            require_new_evidence=require_new_evidence,
+            delivered,
+            state,
         )
-        if ambiguous:
-            return "unreadable"
-        if delivery is None and tracked is None:
-            return "unreadable"
-        if tracked is None:
-            return "pending"
+        return state
+
+    def _from_tracked(
+        tracked: AccessPackageRequestInfo,
+        delivery: bool | None,
+    ) -> str:
         state = normalize_request_state(tracked.state)
+        _record(tracked.state, delivered=False if delivery is False else None)
         if state == "delivered":
             return "delivered"
         if state in _TERMINAL_REQUEST_STATES:
@@ -296,12 +299,57 @@ def _verify_add(
             return "unreadable"
         return "pending"
 
+    def _probe() -> str:
+        delivery = _assignment_delivery_state(client, user_id, item.access_package_id)
+        if delivery is True:
+            return _record("delivered", delivered=True)
+
+        if service_id and not require_new_evidence:
+            tracked, complete, error = get_access_package_assignment_request(
+                client,
+                service_id,
+                default_package_id=item.access_package_id,
+            )
+            if error is not None or not complete:
+                return _record("unreadable", delivered=False if delivery is False else None)
+            if tracked is None:
+                return _record("pending", delivered=False if delivery is False else None)
+            return _from_tracked(tracked, delivery)
+
+        rows, complete, error = discover_matching_assignment_requests(
+            client,
+            target_id=user_id,
+            access_package_id=item.access_package_id,
+            assignment_policy_id=item.assignment_policy_id,
+        )
+        if error is not None or not complete:
+            return _record("unreadable", delivered=False if delivery is False else None)
+        tracked, ambiguous = _select_tracked_request(
+            rows,
+            before_ids,
+            service_id,
+            require_new_evidence=require_new_evidence,
+        )
+        if ambiguous:
+            return _record("unreadable", delivered=False if delivery is False else None)
+        if delivery is None and tracked is None:
+            return _record("unreadable", delivered=None)
+        if tracked is None:
+            return _record("pending", delivered=False if delivery is False else None)
+        return _from_tracked(tracked, delivery)
+
     outcome = _poll_add_verification(
         _probe,
         sleep=sleep,
         clock=clock,
         initial_delay_s=initial_delay_s,
     )
+    if outcome in {"active", "pending"}:
+        logger.info(
+            "Access package verification timeout service_request_id=%s final_state=%s",
+            service_id,
+            last_state,
+        )
     if outcome == "delivered":
         return _succeeded(target, label, step, request_id, VerificationState.VERIFIED_SUCCESS)
     if outcome == "active":
@@ -362,6 +410,8 @@ def _poll_add_verification(
     clock: Callable[[], float],
     initial_delay_s: float,
 ) -> str:
+    # Logical timeout is 25s between probes. Individual Graph GETs have their own
+    # network timeout, so wall-clock duration can exceed this window.
     if initial_delay_s > 0:
         sleep(initial_delay_s)
     deadline = clock() + _VERIFY_TIMEOUT_S

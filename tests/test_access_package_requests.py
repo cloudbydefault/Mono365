@@ -75,14 +75,107 @@ def test_uses_package_scoped_filter() -> None:
     assert "assignment/targetId" not in captured["params"]["$filter"]
 
 
-def test_expands_assignment_relationship() -> None:
+_NESTED_EXPAND = (
+    "accessPackage,assignment($expand=target,assignmentPolicy,accessPackage)"
+)
+
+
+def _nested_graph_row(
+    *,
+    request_id: str = "request-1",
+    state: str = "submitted",
+    target_id: str = TARGET,
+    policy_id: str = POLICY,
+    package_id: str = PKG,
+) -> dict[str, object]:
+    return {
+        "id": request_id,
+        "state": state,
+        "requestType": "adminAdd",
+        "accessPackage": {"id": package_id},
+        "assignment": {
+            "target": {"objectId": target_id},
+            "assignmentPolicy": {"id": policy_id},
+            "accessPackage": {"id": package_id},
+        },
+    }
+
+
+def test_expands_nested_assignment_relationships() -> None:
+    client = MagicMock()
+    with patch(
+        "mono365.graph.access_packages.fetch_entitlement_collection",
+        return_value=((_nested_graph_row(),), True),
+    ) as fetcher:
+        discover_assignment_requests_for_package(client, PKG)
+    assert fetcher.call_args.kwargs["params"]["$expand"] == _NESTED_EXPAND
+
+
+def test_parser_nested_assignment_shape() -> None:
+    client = MagicMock()
+    with patch(
+        "mono365.graph.access_packages.fetch_entitlement_collection",
+        return_value=((_nested_graph_row(),), True),
+    ):
+        rows, complete, error = discover_assignment_requests_for_package(client, PKG)
+    assert error is None
+    assert complete is True
+    assert len(rows) == 1
+    assert rows[0].target_id == TARGET
+    assert rows[0].assignment_policy_id == POLICY
+    assert rows[0].access_package_id == PKG
+
+
+def test_parser_scalar_target_id_still_accepted() -> None:
     client = MagicMock()
     with patch(
         "mono365.graph.access_packages.fetch_entitlement_collection",
         return_value=((_request_graph_row(),), True),
-    ) as fetcher:
-        discover_assignment_requests_for_package(client, PKG)
-    assert fetcher.call_args.kwargs["params"]["$expand"] == "accessPackage,assignment"
+    ):
+        rows, complete, error = discover_assignment_requests_for_package(client, PKG)
+    assert error is None
+    assert rows[0].target_id == TARGET
+    assert rows[0].assignment_policy_id == POLICY
+
+
+def test_parser_target_id_from_nested_id() -> None:
+    row = _nested_graph_row()
+    assignment = row["assignment"]
+    assert isinstance(assignment, dict)
+    target = assignment["target"]
+    assert isinstance(target, dict)
+    del target["objectId"]
+    target["id"] = TARGET
+    client = MagicMock()
+    with patch(
+        "mono365.graph.access_packages.fetch_entitlement_collection",
+        return_value=((row,), True),
+    ):
+        rows, _, error = discover_assignment_requests_for_package(client, PKG)
+    assert error is None
+    assert rows[0].target_id == TARGET
+
+
+def test_parser_skips_row_without_target_identity() -> None:
+    row = {
+        "id": "request-1",
+        "state": "submitted",
+        "requestType": "adminAdd",
+        "accessPackage": {"id": PKG},
+        "assignment": {
+            "assignmentPolicy": {"id": POLICY},
+            "accessPackage": {"id": PKG},
+        },
+    }
+    client = MagicMock()
+    with patch(
+        "mono365.graph.access_packages.fetch_entitlement_collection",
+        return_value=((row,), True),
+    ):
+        rows, complete, error = discover_assignment_requests_for_package(client, PKG)
+    assert error is None
+    assert complete is True
+    assert rows == ()
 
 
 def test_local_target_match() -> None:
