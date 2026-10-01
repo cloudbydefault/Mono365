@@ -341,15 +341,10 @@ function Invoke-AllowedOperation {
             if ([string]::IsNullOrWhiteSpace($mailboxIdentity) -or [string]::IsNullOrWhiteSpace($delegateIdentity)) {
                 throw "mailbox_identity and delegate_identity are required."
             }
-            $mailbox = Get-Mailbox -Identity $mailboxIdentity -ErrorAction Stop
-            $current = @()
-            if ($mailbox.GrantSendOnBehalfTo) {
-                $current = @($mailbox.GrantSendOnBehalfTo | ForEach-Object { [string]$_ })
-            }
-            if ($current -notcontains $delegateIdentity) {
-                $updated = @($current + $delegateIdentity)
-                Set-Mailbox -Identity $mailboxIdentity -GrantSendOnBehalfTo $updated -ErrorAction Stop
-            }
+            Set-Mailbox `
+                -Identity $mailboxIdentity `
+                -GrantSendOnBehalfTo @{Add=$delegateIdentity} `
+                -ErrorAction Stop
             return @{ granted = $true }
         }
         "remove_mailbox_send_on_behalf" {
@@ -358,13 +353,10 @@ function Invoke-AllowedOperation {
             if ([string]::IsNullOrWhiteSpace($mailboxIdentity) -or [string]::IsNullOrWhiteSpace($delegateIdentity)) {
                 throw "mailbox_identity and delegate_identity are required."
             }
-            $mailbox = Get-Mailbox -Identity $mailboxIdentity -ErrorAction Stop
-            $current = @()
-            if ($mailbox.GrantSendOnBehalfTo) {
-                $current = @($mailbox.GrantSendOnBehalfTo | ForEach-Object { [string]$_ })
-            }
-            $updated = @($current | Where-Object { $_ -ne $delegateIdentity })
-            Set-Mailbox -Identity $mailboxIdentity -GrantSendOnBehalfTo $updated -ErrorAction Stop
+            Set-Mailbox `
+                -Identity $mailboxIdentity `
+                -GrantSendOnBehalfTo @{Remove=$delegateIdentity} `
+                -ErrorAction Stop
             return @{ removed = $true }
         }
         default {

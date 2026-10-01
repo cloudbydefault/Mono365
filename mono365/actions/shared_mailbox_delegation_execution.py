@@ -49,6 +49,7 @@ def execute_shared_mailbox_delegation_scope(
     session_tenant_id: str,
     graph_generation: int,
     sleep=time.sleep,
+    clock=None,
 ) -> tuple[ActionTargetResult, ...]:
     gate = run_shared_mailbox_delegation_gate(
         scope,
@@ -94,10 +95,9 @@ def execute_shared_mailbox_delegation_scope(
             exchange,
             frozen_tenant_id=live_scope.tenant_id,
             sleep=sleep,
+            clock=clock,
         )
-        results.append(result)
-        if result.outcome is TargetOutcome.UNCERTAIN:
-            systemic_stop = True
-        if result.outcome is TargetOutcome.BLOCKED:
+        results.append(result.result)
+        if result.systemic_stop:
             systemic_stop = True
     return tuple(results)

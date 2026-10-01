@@ -46,7 +46,7 @@ shared mailboxes:
 
 - Full Access (grant/remove, optional Outlook auto-mapping on grant)
 - Send As (grant/remove)
-- Send on Behalf (grant/remove via fixed `Set-Mailbox` wrapper)
+- Send on Behalf (grant/remove via incremental `Set-Mailbox -GrantSendOnBehalfTo @{Add=…}` / `@{Remove=…}`; unrelated delegates are not replaced)
 
 Discovery uses `Get-EXOMailbox` with `RecipientTypeDetails SharedMailbox`.
 Delegates are validated with Exchange `Get-Recipient` before preview. All
@@ -54,6 +54,8 @@ mutations run through the Action Center preview and typed confirmation
 (`EXCHANGE PERMISSIONS`).
 
 Full Access does not grant Send As; Send As does not grant mailbox access.
+Auto-mapping applies only when a **new** Full Access permission is granted;
+Mono365 does not remove and re-add an existing ACE to change AutoMapping.
 
 **Distribution list Send As / Send on Behalf** — planned v0.22 (Exchange hub
 card only).

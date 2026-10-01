@@ -17,7 +17,7 @@ REMOVAL_WARNING = (
 )
 AUTOMAP_HELP = (
     "Auto-mapping normally causes Outlook to add the shared mailbox "
-    "automatically for the delegate."
+    "automatically for the delegate. Auto-mapping applies to new Full Access grants only."
 )
 
 EXCHANGE_PERMISSION_VERIFY_TIMEOUT_SECONDS = 30.0

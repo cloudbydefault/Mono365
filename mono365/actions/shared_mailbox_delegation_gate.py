@@ -10,7 +10,6 @@ from mono365.actions.shared_mailbox_delegation import (
     SharedMailboxDelegationScope,
     SharedMailboxDelegationTarget,
 )
-from mono365.actions.shared_mailbox_delegation_classify import build_scope_mutations
 from mono365.actions.shared_mailbox_delegation_prepare import (
     build_shared_mailbox_delegation_scope,
 )
@@ -33,6 +32,12 @@ def _permission_tuple(
     )
 
 
+def _optional_match(left: str | None, right: str | None) -> bool:
+    if not left or not right:
+        return True
+    return left.casefold() == right.casefold()
+
+
 def _targets_match(
     left: SharedMailboxDelegationTarget,
     right: SharedMailboxDelegationTarget,
@@ -40,6 +45,14 @@ def _targets_match(
     return (
         left.mailbox.exchange_identity.casefold()
         == right.mailbox.exchange_identity.casefold()
+        and _optional_match(
+            left.mailbox.external_directory_object_id,
+            right.mailbox.external_directory_object_id,
+        )
+        and _optional_match(
+            left.mailbox.primary_smtp_address,
+            right.mailbox.primary_smtp_address,
+        )
         and left.delegate.object_id.casefold() == right.delegate.object_id.casefold()
         and left.delegate.exchange_identity.casefold()
         == right.delegate.exchange_identity.casefold()
@@ -81,7 +94,7 @@ def run_shared_mailbox_delegation_gate(
         )
     if graph_generation != frozen.graph_generation:
         return SharedMailboxGateResult(GATE_BLOCK_MESSAGE)
-    if exchange.lifecycle_epoch() != frozen.exchange_epoch:
+    if exchange.lifecycle_epoch != frozen.exchange_epoch:
         return SharedMailboxGateResult(GATE_BLOCK_MESSAGE)
     if not exchange.verify_connection_active():
         return SharedMailboxGateResult(GATE_BLOCK_MESSAGE)

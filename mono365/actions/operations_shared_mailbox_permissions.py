@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+import time
+
 from mono365.actions.offboarding_poll import poll_until
 from mono365.actions.plan import ActionTargetResult, TargetOutcome, VerificationState
 from mono365.actions.shared_mailbox_delegation import (
@@ -40,6 +43,12 @@ _DELAYED_MESSAGE = (
 )
 
 
+@dataclass(frozen=True, slots=True)
+class PermissionMutationExecution:
+    result: ActionTargetResult
+    systemic_stop: bool = False
+
+
 def execute_shared_mailbox_permission_mutation(
     target: ActionTarget,
     mutation: SharedMailboxDelegationMutation,
@@ -47,37 +56,46 @@ def execute_shared_mailbox_permission_mutation(
     *,
     frozen_tenant_id: str,
     sleep,
-) -> ActionTargetResult:
+    clock=None,
+) -> PermissionMutationExecution:
     label = mutation_step_label(mutation)
     pre_state = _pre_state_label(mutation)
     if not exchange.verify_connection_active():
-        return _blocked(target, label, pre_state, "Exchange Online is not connected.")
+        return PermissionMutationExecution(
+            _blocked(target, label, pre_state, "Exchange Online is not connected."),
+            systemic_stop=True,
+        )
     if not exchange.ensure_connected_for_tenant(frozen_tenant_id):
-        return _blocked(
-            target,
-            label,
-            pre_state,
-            "Exchange Online tenant binding no longer matches this workflow.",
+        return PermissionMutationExecution(
+            _blocked(
+                target,
+                label,
+                pre_state,
+                "Exchange Online tenant binding no longer matches this workflow.",
+            ),
+            systemic_stop=True,
         )
     worker = exchange.worker_client()
-    mailbox_id = mutation.mailbox.exchange_identity
-    delegate_id = mutation.delegate.exchange_identity
     try:
         _run_mutation(worker, mutation)
     except ExchangePermissionError as error:
-        return _failed(target, label, pre_state, error.message)
+        return PermissionMutationExecution(
+            _failed(target, label, pre_state, error.message)
+        )
     except ExchangeError as error:
         if error.ambiguity:
-            return _verify_after_ambiguity(
+            verified = _verify_after_ambiguity(
                 target,
                 mutation,
                 exchange,
                 label,
                 pre_state,
                 error.message,
-                sleep,
             )
-        return _failed(target, label, pre_state, error.message)
+            return PermissionMutationExecution(verified, systemic_stop=True)
+        return PermissionMutationExecution(
+            _failed(target, label, pre_state, error.message)
+        )
     return _verify_mutation(
         target,
         mutation,
@@ -85,6 +103,7 @@ def execute_shared_mailbox_permission_mutation(
         label,
         pre_state,
         sleep,
+        clock,
     )
 
 
@@ -169,7 +188,8 @@ def _verify_mutation(
     label: str,
     pre_state: str,
     sleep,
-) -> ActionTargetResult:
+    clock,
+) -> PermissionMutationExecution:
     desired = _desired_granted(mutation)
     last: bool | None = None
 
@@ -183,42 +203,41 @@ def _verify_mutation(
         timeout_s=EXCHANGE_PERMISSION_VERIFY_TIMEOUT_SECONDS,
         interval_s=EXCHANGE_PERMISSION_VERIFY_INTERVAL_SECONDS,
         sleep=sleep,
+        clock=clock if clock is not None else time.monotonic,
     ):
-        return ActionTargetResult(
-            target=target,
-            outcome=TargetOutcome.SUCCEEDED,
-            verification=VerificationState.VERIFIED_SUCCESS,
-            requested_change=label,
-            pre_state=pre_state,
-            step_label=label,
+        return PermissionMutationExecution(
+            ActionTargetResult(
+                target=target,
+                outcome=TargetOutcome.SUCCEEDED,
+                verification=VerificationState.VERIFIED_SUCCESS,
+                requested_change=label,
+                pre_state=pre_state,
+                step_label=label,
+            )
         )
     if last is None:
-        return ActionTargetResult(
-            target=target,
-            outcome=TargetOutcome.UNCERTAIN,
-            verification=VerificationState.UNCERTAIN,
-            requested_change=label,
-            pre_state=pre_state,
-            safe_error=_UNCERTAIN_MESSAGE,
-            step_label=label,
+        return PermissionMutationExecution(
+            ActionTargetResult(
+                target=target,
+                outcome=TargetOutcome.UNCERTAIN,
+                verification=VerificationState.UNCERTAIN,
+                requested_change=label,
+                pre_state=pre_state,
+                safe_error=_UNCERTAIN_MESSAGE,
+                step_label=label,
+            ),
+            systemic_stop=True,
         )
-    if last == desired:
-        return ActionTargetResult(
+    return PermissionMutationExecution(
+        ActionTargetResult(
             target=target,
             outcome=TargetOutcome.SUCCEEDED,
-            verification=VerificationState.VERIFIED_SUCCESS,
+            verification=VerificationState.ACKNOWLEDGED_DELAYED,
             requested_change=label,
             pre_state=pre_state,
+            safe_error=_DELAYED_MESSAGE,
             step_label=label,
         )
-    return ActionTargetResult(
-        target=target,
-        outcome=TargetOutcome.SUCCEEDED,
-        verification=VerificationState.ACKNOWLEDGED_DELAYED,
-        requested_change=label,
-        pre_state=pre_state,
-        safe_error=_DELAYED_MESSAGE,
-        step_label=label,
     )
 
 
@@ -229,7 +248,6 @@ def _verify_after_ambiguity(
     label: str,
     pre_state: str,
     message: str,
-    sleep,
 ) -> ActionTargetResult:
     desired = _desired_granted(mutation)
     current = _read_granted(exchange, mutation)

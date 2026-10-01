@@ -357,6 +357,7 @@ class ActionCenterView(QWidget):
                     ACTION_MANAGE_SHARED_MAILBOX_PERMISSIONS,
                 },
                 device_plan=device_plan,
+                exchange_permission_plan=exchange_permission_plan,
                 action_id=plan.action_id,
             )
             self._results.show()
@@ -421,9 +422,23 @@ class ActionCenterView(QWidget):
         *,
         show_step_column: bool = False,
         device_plan: bool = False,
+        exchange_permission_plan: bool = False,
         action_id: str | None = None,
     ) -> None:
-        if device_plan:
+        if exchange_permission_plan:
+            self._results.setColumnCount(7)
+            self._results.setHorizontalHeaderLabels(
+                (
+                    "Shared mailbox",
+                    "Delegate",
+                    "Permission",
+                    "Outcome",
+                    "Verification",
+                    "Detail",
+                    "Request ID",
+                )
+            )
+        elif device_plan:
             self._results.setColumnCount(7)
             self._results.setHorizontalHeaderLabels(
                 (
@@ -450,32 +465,52 @@ class ActionCenterView(QWidget):
         for row, result in enumerate(results):
             target = result.target
             name = target.display_name or target.input_token or "—"
-            secondary = (
-                target.serial_number or "—"
-                if device_plan
-                else (target.user_principal_name or "—")
-            )
             detail = result.safe_error or "—"
             step = result.step_label or result.requested_change or "—"
-            if device_plan or show_step_column:
+            if exchange_permission_plan:
+                permission_key = target.exchange_permission_kind or ""
+                try:
+                    permission_name = permission_label(
+                        ExchangePermissionKind(permission_key)
+                    )
+                except ValueError:
+                    permission_name = permission_key or "—"
                 values = (
                     name,
-                    secondary,
-                    step,
+                    target.exchange_delegate_display_name
+                    or target.user_principal_name
+                    or "—",
+                    permission_name,
                     result.outcome.value,
                     _verification_label(result),
                     detail,
                     result.request_id or "—",
                 )
             else:
-                values = (
-                    name,
-                    secondary,
-                    result.outcome.value,
-                    _verification_label(result),
-                    detail,
-                    result.request_id or "—",
+                secondary = (
+                    target.serial_number or "—"
+                    if device_plan
+                    else (target.user_principal_name or "—")
                 )
+                if device_plan or show_step_column:
+                    values = (
+                        name,
+                        secondary,
+                        step,
+                        result.outcome.value,
+                        _verification_label(result),
+                        detail,
+                        result.request_id or "—",
+                    )
+                else:
+                    values = (
+                        name,
+                        secondary,
+                        result.outcome.value,
+                        _verification_label(result),
+                        detail,
+                        result.request_id or "—",
+                    )
             for column, value in enumerate(values):
                 cell = QTableWidgetItem(str(value))
                 if device_plan and target.object_id:

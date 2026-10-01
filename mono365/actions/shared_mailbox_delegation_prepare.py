@@ -117,9 +117,11 @@ def build_shared_mailbox_delegation_scope(
             "Exchange Online tenant binding no longer matches this workflow.",
         )
     worker = exchange.worker_client()
-    epoch = exchange.lifecycle_epoch()
+    epoch = exchange.lifecycle_epoch
+    unique_mailboxes = _dedupe_mailboxes(mailboxes)
+    unique_delegates = _dedupe_delegates(delegates)
     targets: list[SharedMailboxDelegationTarget] = []
-    for mailbox in mailboxes:
+    for mailbox in unique_mailboxes:
         try:
             live_mailbox = fetch_recipient(worker, mailbox.exchange_identity)
         except ExchangeError as error:
@@ -131,6 +133,9 @@ def build_shared_mailbox_delegation_scope(
                 None,
                 f"“{mailbox.display_name}” is not a shared mailbox.",
             )
+        identity_error = _mailbox_identity_drift(mailbox, live_mailbox)
+        if identity_error:
+            return SharedMailboxPrepareResult(None, identity_error)
         frozen_mailbox = SharedMailboxDelegationMailbox(
             exchange_identity=live_mailbox.identity,
             display_name=live_mailbox.display_name,
@@ -149,11 +154,14 @@ def build_shared_mailbox_delegation_scope(
             )
         except ExchangeError as error:
             return SharedMailboxPrepareResult(None, error.message)
-        for delegate in delegates:
+        for delegate in unique_delegates:
             try:
                 live_delegate = fetch_recipient(worker, delegate.exchange_identity)
             except ExchangeError as error:
                 return SharedMailboxPrepareResult(None, error.message)
+            delegate_error = _delegate_identity_drift(delegate, live_delegate)
+            if delegate_error:
+                return SharedMailboxPrepareResult(None, delegate_error)
             frozen_delegate = SharedMailboxDelegate(
                 exchange_identity=live_delegate.identity,
                 object_id=delegate.object_id,
@@ -163,8 +171,8 @@ def build_shared_mailbox_delegation_scope(
                 or delegate.primary_smtp_address,
             )
             key = (
-                frozen_mailbox.exchange_identity.casefold(),
-                frozen_delegate.object_id.casefold(),
+                mailbox.exchange_identity.casefold(),
+                delegate.object_id.casefold(),
             )
             changes = requested_by_pair.get(key)
             if changes is None:
@@ -252,6 +260,69 @@ def resolve_delegates_from_identities(
     if not resolved:
         return "Select at least one valid delegate."
     return tuple(resolved)
+
+
+def _dedupe_mailboxes(
+    mailboxes: tuple[SharedMailboxDelegationMailbox, ...],
+) -> tuple[SharedMailboxDelegationMailbox, ...]:
+    seen: set[str] = set()
+    unique: list[SharedMailboxDelegationMailbox] = []
+    for mailbox in mailboxes:
+        key = mailbox.exchange_identity.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(mailbox)
+    return tuple(unique)
+
+
+def _dedupe_delegates(
+    delegates: tuple[SharedMailboxDelegate, ...],
+) -> tuple[SharedMailboxDelegate, ...]:
+    seen: set[str] = set()
+    unique: list[SharedMailboxDelegate] = []
+    for delegate in delegates:
+        key = delegate.object_id.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(delegate)
+    return tuple(unique)
+
+
+def _optional_text_match(left: str | None, right: str | None) -> bool:
+    if not left or not right:
+        return True
+    return left.casefold() == right.casefold()
+
+
+def _mailbox_identity_drift(frozen: SharedMailboxDelegationMailbox, live) -> str | None:
+    live_object_id = live.external_directory_object_id
+    if frozen.external_directory_object_id and live_object_id:
+        if frozen.external_directory_object_id.casefold() != live_object_id.casefold():
+            return "Shared mailbox identity changed after selection."
+    elif frozen.exchange_identity.casefold() != live.identity.casefold():
+        return "Shared mailbox identity changed after selection."
+    if not _optional_text_match(
+        frozen.primary_smtp_address, live.primary_smtp_address
+    ):
+        return "Shared mailbox identity evidence changed after selection."
+    return None
+
+
+def _delegate_identity_drift(frozen: SharedMailboxDelegate, live) -> str | None:
+    live_object_id = live.external_directory_object_id
+    if not live_object_id:
+        return "Exchange recipient does not include a directory object ID."
+    if live_object_id.casefold() != frozen.object_id.casefold():
+        return "Exchange recipient does not match the selected Entra user."
+    if (
+        frozen.exchange_identity
+        and live.identity.casefold() != frozen.exchange_identity.casefold()
+        and live_object_id.casefold() != frozen.object_id.casefold()
+    ):
+        return "Delegate resolved to a different Exchange recipient."
+    return None
 
 
 def load_shared_mailbox_inventory(

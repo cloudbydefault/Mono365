@@ -1,0 +1,381 @@
+"""Fakes for shared mailbox delegation tests (no live Exchange)."""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from pathlib import Path
+
+from mono365.actions.shared_mailbox_delegation import (
+    ExchangeDelegationResourceKind,
+    ExchangePermissionKind,
+    ExchangePermissionOperation,
+    SharedMailboxDelegationMailbox,
+    SharedMailboxDelegationMutation,
+    SharedMailboxDelegationScope,
+    SharedMailboxDelegationTarget,
+    SharedMailboxDelegate,
+    SharedMailboxPermissionChange,
+)
+from mono365.actions.shared_mailbox_delegation_classify import build_scope_mutations
+from mono365.actions.targets import ActionTarget, ActionTargetOrigin
+from mono365.exchange.models import ExchangeWorkerResponse
+from mono365.graph.errors import GraphErrorDetails, GraphNotFoundError
+from mono365.graph.models import LiveUser
+from mono365.targets.models import TargetIdentity, TargetType
+
+TENANT = "11111111-1111-4111-8111-111111111111"
+GENERATION = 3
+EPOCH = 7
+MB_ID = "support"
+MB_SMTP = "support@contoso.com"
+MB_OID = "mb-guid"
+DEL_ID = "alex@contoso.com"
+DEL_OID = "user-guid"
+DEL_UPN = "alex@contoso.com"
+
+
+class FakeClock:
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+
+
+class FakeWorker:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, dict]] = []
+        self.mutation_calls: list[tuple[str, dict]] = []
+        self.recipients: dict[str, dict] = {}
+        self.full_access: dict[str, list[str]] = {}
+        self.send_as: dict[str, list[str]] = {}
+        self.send_on_behalf: dict[str, list[str]] = {}
+        self.failures: dict[str, ExchangeWorkerResponse] = {}
+        self.auto_apply = False
+
+    def request(self, operation: str, arguments=None, timeout_s=None):
+        args = dict(arguments or {})
+        self.calls.append((operation, args))
+        if operation in {
+            "grant_mailbox_full_access",
+            "remove_mailbox_full_access",
+            "grant_recipient_send_as",
+            "remove_recipient_send_as",
+            "grant_mailbox_send_on_behalf",
+            "remove_mailbox_send_on_behalf",
+        }:
+            self.mutation_calls.append((operation, args))
+        failed = self.failures.get(operation)
+        if failed is not None:
+            return failed
+        if operation == "get_recipient":
+            identity = str(args.get("identity") or "")
+            row = self.recipients.get(identity.casefold())
+            if row is None:
+                return ExchangeWorkerResponse(
+                    "r",
+                    False,
+                    error_code="not_found",
+                    error_message="Recipient not found.",
+                )
+            return ExchangeWorkerResponse("r", True, result=row)
+        if operation == "get_mailbox_full_access_permissions":
+            return ExchangeWorkerResponse(
+                "r",
+                True,
+                result={"delegates": _rows(self.full_access, args)},
+            )
+        if operation == "get_recipient_send_as_permissions":
+            return ExchangeWorkerResponse(
+                "r",
+                True,
+                result={"trustees": _rows(self.send_as, args)},
+            )
+        if operation == "get_mailbox_send_on_behalf_permissions":
+            return ExchangeWorkerResponse(
+                "r",
+                True,
+                result={"delegates": _rows(self.send_on_behalf, args)},
+            )
+        if operation == "list_shared_mailboxes":
+            mailboxes = [
+                dict(row)
+                for row in self.recipients.values()
+                if str(row.get("recipient_type_details") or "").casefold()
+                == "sharedmailbox"
+            ]
+            for row in mailboxes:
+                row["exchange_identity"] = row.get("identity")
+            return ExchangeWorkerResponse("r", True, result={"mailboxes": mailboxes})
+        if self.auto_apply:
+            self._apply(operation, args)
+        return ExchangeWorkerResponse("r", True, result={"ok": True})
+
+    def _apply(self, operation: str, args: dict) -> None:
+        mailbox = str(args.get("mailbox_identity") or "").casefold()
+        delegate = str(args.get("delegate_identity") or "")
+        if operation == "grant_mailbox_full_access":
+            self.full_access.setdefault(mailbox, [])
+            if delegate not in self.full_access[mailbox]:
+                self.full_access[mailbox].append(delegate)
+        elif operation == "remove_mailbox_full_access":
+            current = self.full_access.get(mailbox, [])
+            self.full_access[mailbox] = [item for item in current if item != delegate]
+        elif operation == "grant_recipient_send_as":
+            self.send_as.setdefault(mailbox, [])
+            if delegate not in self.send_as[mailbox]:
+                self.send_as[mailbox].append(delegate)
+        elif operation == "remove_recipient_send_as":
+            current = self.send_as.get(mailbox, [])
+            self.send_as[mailbox] = [item for item in current if item != delegate]
+        elif operation == "grant_mailbox_send_on_behalf":
+            self.send_on_behalf.setdefault(mailbox, [])
+            if delegate not in self.send_on_behalf[mailbox]:
+                self.send_on_behalf[mailbox].append(delegate)
+        elif operation == "remove_mailbox_send_on_behalf":
+            current = self.send_on_behalf.get(mailbox, [])
+            self.send_on_behalf[mailbox] = [
+                item for item in current if item != delegate
+            ]
+
+
+def _rows(store: dict[str, list[str]], args: dict) -> list[dict[str, str | None]]:
+    identity = str(args.get("identity") or "").casefold()
+    return [{"identity": item} for item in store.get(identity, [])]
+
+
+class FakeExchange:
+    def __init__(
+        self,
+        worker: FakeWorker | None = None,
+        *,
+        connected: bool = True,
+        tenant: str = TENANT,
+        epoch: int = EPOCH,
+    ) -> None:
+        self._worker = worker or FakeWorker()
+        self.connected = connected
+        self.tenant = tenant
+        self.lifecycle_epoch = epoch
+
+    def worker_client(self) -> FakeWorker:
+        return self._worker
+
+    def verify_connection_active(self) -> bool:
+        return self.connected
+
+    def ensure_connected_for_tenant(self, tenant_id: str) -> bool:
+        return self.connected and tenant_id.casefold() == self.tenant.casefold()
+
+
+class FakeUsers:
+    def __init__(self, users: dict[str, LiveUser] | None = None) -> None:
+        self.users = users or {}
+
+    def get(self, identifier: str) -> LiveUser:
+        live = self.users.get(identifier)
+        if live is None:
+            raise GraphNotFoundError(
+                GraphErrorDetails(404, "NotFound", "User not found.")
+            )
+        return live
+
+
+def mailbox(
+    *,
+    identity: str = MB_ID,
+    name: str = "Support",
+    smtp: str = MB_SMTP,
+    object_id: str = MB_OID,
+) -> SharedMailboxDelegationMailbox:
+    return SharedMailboxDelegationMailbox(
+        exchange_identity=identity,
+        display_name=name,
+        primary_smtp_address=smtp,
+        external_directory_object_id=object_id,
+    )
+
+
+def delegate(
+    *,
+    identity: str = DEL_ID,
+    object_id: str = DEL_OID,
+    name: str = "Alex Wilber",
+    upn: str = DEL_UPN,
+    smtp: str = DEL_UPN,
+) -> SharedMailboxDelegate:
+    return SharedMailboxDelegate(
+        exchange_identity=identity,
+        object_id=object_id,
+        display_name=name,
+        user_principal_name=upn,
+        primary_smtp_address=smtp,
+    )
+
+
+def live_user(
+    *,
+    object_id: str = DEL_OID,
+    name: str = "Alex Wilber",
+    upn: str = DEL_UPN,
+    mail: str = DEL_UPN,
+) -> LiveUser:
+    return LiveUser(
+        id=object_id,
+        display_name=name,
+        user_principal_name=upn,
+        mail=mail,
+        account_enabled=True,
+        user_type="Member",
+    )
+
+
+def recipient_row(
+    *,
+    identity: str = MB_ID,
+    display_name: str = "Support",
+    smtp: str = MB_SMTP,
+    object_id: str = MB_OID,
+    recipient_type: str = "SharedMailbox",
+) -> dict[str, str | None]:
+    return {
+        "identity": identity,
+        "display_name": display_name,
+        "primary_smtp_address": smtp,
+        "external_directory_object_id": object_id,
+        "recipient_type_details": recipient_type,
+    }
+
+
+def seed_standard(worker: FakeWorker) -> None:
+    worker.recipients[MB_ID.casefold()] = recipient_row()
+    worker.recipients[MB_SMTP.casefold()] = recipient_row()
+    worker.recipients[DEL_ID.casefold()] = recipient_row(
+        identity=DEL_ID,
+        display_name="Alex Wilber",
+        smtp=DEL_UPN,
+        object_id=DEL_OID,
+        recipient_type="UserMailbox",
+    )
+
+
+def grant_changes(
+    *,
+    auto_mapping: bool = True,
+    full=ExchangePermissionOperation.GRANT,
+    send_as=ExchangePermissionOperation.GRANT,
+    behalf=ExchangePermissionOperation.GRANT,
+) -> tuple[
+    SharedMailboxPermissionChange,
+    SharedMailboxPermissionChange,
+    SharedMailboxPermissionChange,
+]:
+    return (
+        SharedMailboxPermissionChange(
+            ExchangePermissionKind.FULL_ACCESS, full, auto_mapping=auto_mapping
+        ),
+        SharedMailboxPermissionChange(ExchangePermissionKind.SEND_AS, send_as),
+        SharedMailboxPermissionChange(ExchangePermissionKind.SEND_ON_BEHALF, behalf),
+    )
+
+
+def pair_map(
+    mailboxes: tuple[SharedMailboxDelegationMailbox, ...],
+    delegates: tuple[SharedMailboxDelegate, ...],
+    changes,
+) -> dict[tuple[str, str], tuple]:
+    mapping: dict[tuple[str, str], tuple] = {}
+    for item in mailboxes:
+        for person in delegates:
+            mapping[
+                (item.exchange_identity.casefold(), person.object_id.casefold())
+            ] = changes
+    return mapping
+
+
+def mutation(
+    permission: ExchangePermissionKind,
+    operation: ExchangePermissionOperation,
+    *,
+    auto_mapping: bool = False,
+    mb: SharedMailboxDelegationMailbox | None = None,
+    person: SharedMailboxDelegate | None = None,
+) -> SharedMailboxDelegationMutation:
+    return SharedMailboxDelegationMutation(
+        mailbox=mb or mailbox(),
+        delegate=person or delegate(),
+        permission=permission,
+        operation=operation,
+        auto_mapping=auto_mapping,
+    )
+
+
+def scope_from_targets(
+    targets: tuple[SharedMailboxDelegationTarget, ...],
+    *,
+    tenant: str = TENANT,
+    generation: int = GENERATION,
+    epoch: int = EPOCH,
+) -> SharedMailboxDelegationScope:
+    return SharedMailboxDelegationScope(
+        tenant_id=tenant,
+        graph_generation=generation,
+        exchange_epoch=epoch,
+        resource_kind=ExchangeDelegationResourceKind.SHARED_MAILBOX,
+        targets=targets,
+        mutations=build_scope_mutations(targets),
+    )
+
+
+def action_target_for(item: SharedMailboxDelegationMutation) -> ActionTarget:
+    from mono365.actions.shared_mailbox_delegation import target_object_id
+
+    return ActionTarget(
+        target_type="exchange_permission",
+        object_id=target_object_id(
+            item.mailbox.exchange_identity,
+            item.delegate.object_id,
+            item.permission,
+        ),
+        display_name=item.mailbox.display_name,
+        user_principal_name=item.delegate.user_principal_name,
+        origin=ActionTargetOrigin.TOOL_LIVE,
+        exchange_mailbox_identity=item.mailbox.exchange_identity,
+        exchange_delegate_identity=item.delegate.exchange_identity,
+        exchange_delegate_display_name=item.delegate.display_name,
+        exchange_permission_kind=item.permission.value,
+    )
+
+
+def identity_for(object_id: str = DEL_OID, upn: str = DEL_UPN) -> TargetIdentity:
+    return TargetIdentity(
+        target_type=TargetType.USER,
+        stable_identifier=object_id,
+        display_label="Alex Wilber",
+        primary_identifier=upn,
+        source_family="test",
+        source_snapshot=Path("/"),
+        captured_at=datetime.now(timezone.utc),
+    )
+
+
+def denied() -> ExchangeWorkerResponse:
+    return ExchangeWorkerResponse(
+        "r",
+        False,
+        error_code="operation_failed",
+        error_message="AccessDenied: not authorized (403)",
+    )
+
+
+def ambiguous() -> ExchangeWorkerResponse:
+    return ExchangeWorkerResponse(
+        "r",
+        False,
+        error_code="timeout",
+        error_message="Worker transport timed out.",
+        ambiguity=True,
+    )
