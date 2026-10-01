@@ -93,10 +93,18 @@ def _blocked_scope_all(
     from mono365.actions.access_package_management import (
         AccessPackageChangeKind,
         operation_step_label,
+        requested_change_label,
     )
 
     results: list[ActionTargetResult] = []
     for item in scope.assign_items:
+        label = requested_change_label(
+            AccessPackageChangeKind.ASSIGN,
+            package_name=item.display_name,
+            package_id=item.access_package_id,
+            policy_name=item.policy_display_name,
+            policy_id=item.assignment_policy_id,
+        )
         step = operation_step_label(
             AccessPackageChangeKind.ASSIGN,
             package_name=item.display_name,
@@ -107,11 +115,17 @@ def _blocked_scope_all(
                     target=target,
                     outcome=TargetOutcome.BLOCKED,
                     verification=VerificationState.NOT_APPLICABLE,
-                    requested_change=step,
+                    requested_change=label,
+                    step_label=step,
                     safe_error=message,
                 )
             )
     for item in scope.remove_items:
+        label = requested_change_label(
+            AccessPackageChangeKind.REMOVE,
+            package_name=item.display_name,
+            package_id=item.access_package_id,
+        )
         step = operation_step_label(
             AccessPackageChangeKind.REMOVE,
             package_name=item.display_name,
@@ -122,7 +136,8 @@ def _blocked_scope_all(
                     target=target,
                     outcome=TargetOutcome.BLOCKED,
                     verification=VerificationState.NOT_APPLICABLE,
-                    requested_change=step,
+                    requested_change=label,
+                    step_label=step,
                     safe_error=message,
                 )
             )

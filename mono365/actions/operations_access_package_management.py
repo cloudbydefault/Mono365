@@ -42,6 +42,12 @@ _REMOVE_PERMISSION = (
     "Access Package removal request was denied. Entitlement Management "
     "permission or administrator/catalog role may be insufficient."
 )
+_UNKNOWN_REQUEST_STATE = (
+    "Matching Access Package request state could not be interpreted safely."
+)
+_DELAYED_DETAIL = (
+    "Access Package request was accepted; delivery is still in progress."
+)
 _TERMINAL_REQUEST_STATES = frozenset(
     {"deliveryfailed", "denied", "canceled"}
 )
@@ -89,6 +95,8 @@ def execute_assign_access_package(
     )
     if req_error is not None or not req_complete:
         return _blocked(target, label, step, "Assignment requests could not be read.")
+    if _has_unknown_request(before_requests):
+        return _blocked(target, label, step, _UNKNOWN_REQUEST_STATE)
     before_ids = _request_ids(before_requests)
     if _has_active_request(before_requests):
         return _no_change(
@@ -104,26 +112,28 @@ def execute_assign_access_package(
             assignment_policy_id=item.assignment_policy_id,
             access_package_id=item.access_package_id,
         )
-    except GraphPermissionError as error:
-        return _failed(target, label, step, _ADD_PERMISSION, error.details.request_id)
-    except GraphRequestError as error:
-        return _failed(target, label, step, error.details.message, error.details.request_id)
     except GraphNetworkError as error:
-        return _verify_add_after_network(
+        return _verify_add(
             target,
             client,
             item,
             user_id,
             before_ids,
             error.details.request_id,
+            None,
             label,
             step,
             sleep=sleep or time.sleep,
             clock=clock or time.monotonic,
+            require_new_evidence=True,
         )
+    except GraphPermissionError as error:
+        return _failed(target, label, step, _ADD_PERMISSION, error.details.request_id)
+    except GraphRequestError as error:
+        return _failed(target, label, step, error.details.message, error.details.request_id)
 
     service_id = _service_request_id(result.payload)
-    return _verify_add_after_success(
+    return _verify_add(
         target,
         client,
         item,
@@ -135,6 +145,7 @@ def execute_assign_access_package(
         step,
         sleep=sleep or time.sleep,
         clock=clock or time.monotonic,
+        require_new_evidence=False,
         initial_delay_s=clamp_retry_after_seconds(result.retry_after),
     )
 
@@ -176,20 +187,25 @@ def execute_remove_frozen_access_package(
     )
     if match is None:
         return _no_change(target, label, step)
-    if (
-        match.access_package_id.casefold() != frozen.access_package_id.casefold()
-        or frozen.object_id.casefold() != user_id.casefold()
-    ):
-        return _blocked(target, label, step, "Frozen assignment no longer matches target.")
+    if frozen.object_id.casefold() != user_id.casefold():
+        return _blocked(
+            target,
+            label,
+            step,
+            "Frozen assignment no longer matches the expected user.",
+        )
+    if match.access_package_id.casefold() != frozen.access_package_id.casefold():
+        return _blocked(
+            target,
+            label,
+            step,
+            "Frozen assignment no longer matches the expected package.",
+        )
 
     try:
         result = mutation.admin_remove_access_package(
             assignment_id=frozen.assignment_id,
         )
-    except GraphPermissionError as error:
-        return _failed(target, label, step, _REMOVE_PERMISSION, error.details.request_id)
-    except GraphRequestError as error:
-        return _failed(target, label, step, error.details.message, error.details.request_id)
     except GraphNetworkError as error:
         return _verify_remove_after_network(
             target,
@@ -199,10 +215,14 @@ def execute_remove_frozen_access_package(
             label,
             step,
         )
+    except GraphPermissionError as error:
+        return _failed(target, label, step, _REMOVE_PERMISSION, error.details.request_id)
+    except GraphRequestError as error:
+        return _failed(target, label, step, error.details.message, error.details.request_id)
 
     from mono365.actions.operations_offboarding_advanced import _verify_package_removed
 
-    return _verify_package_removed(
+    verified = _verify_package_removed(
         target,
         client,
         frozen.assignment_id,
@@ -213,9 +233,19 @@ def execute_remove_frozen_access_package(
         clock=clock or time.monotonic,
         initial_delay_s=clamp_retry_after_seconds(result.retry_after),
     )
+    return ActionTargetResult(
+        target=verified.target,
+        outcome=verified.outcome,
+        verification=verified.verification,
+        safe_error=verified.safe_error,
+        request_id=verified.request_id,
+        pre_state=verified.pre_state,
+        requested_change=label,
+        step_label=step,
+    )
 
 
-def _verify_add_after_success(
+def _verify_add(
     target: ActionTarget,
     client: GraphClient,
     item: AccessPackageAssignItem,
@@ -228,13 +258,12 @@ def _verify_add_after_success(
     *,
     sleep: Callable[[float], None],
     clock: Callable[[], float],
-    initial_delay_s: float,
+    require_new_evidence: bool,
+    initial_delay_s: float = 0.0,
 ) -> ActionTargetResult:
-    if _package_delivered(client, user_id, item.access_package_id):
-        return _succeeded(target, label, step, request_id, VerificationState.VERIFIED_SUCCESS)
-
-    def _poll() -> str:
-        if _package_delivered(client, user_id, item.access_package_id):
+    def _probe() -> str:
+        delivery = _assignment_delivery_state(client, user_id, item.access_package_id)
+        if delivery is True:
             return "delivered"
         rows, complete, error = discover_matching_assignment_requests(
             client,
@@ -244,10 +273,21 @@ def _verify_add_after_success(
         )
         if error is not None or not complete:
             return "unreadable"
-        tracked = _pick_tracked_request(rows, before_ids, service_id)
+        tracked, ambiguous = _select_tracked_request(
+            rows,
+            before_ids,
+            service_id,
+            require_new_evidence=require_new_evidence,
+        )
+        if ambiguous:
+            return "unreadable"
+        if delivery is None and tracked is None:
+            return "unreadable"
         if tracked is None:
             return "pending"
         state = normalize_request_state(tracked.state)
+        if state == "delivered":
+            return "delivered"
         if state in _TERMINAL_REQUEST_STATES:
             return f"terminal:{state}"
         if request_is_in_progress(tracked.state):
@@ -256,7 +296,12 @@ def _verify_add_after_success(
             return "unreadable"
         return "pending"
 
-    outcome = _poll_with_timeout(_poll, sleep=sleep, clock=clock, initial_delay_s=initial_delay_s)
+    outcome = _poll_add_verification(
+        _probe,
+        sleep=sleep,
+        clock=clock,
+        initial_delay_s=initial_delay_s,
+    )
     if outcome == "delivered":
         return _succeeded(target, label, step, request_id, VerificationState.VERIFIED_SUCCESS)
     if outcome == "active":
@@ -266,65 +311,16 @@ def _verify_add_after_success(
             step,
             request_id,
             VerificationState.ACKNOWLEDGED_DELAYED,
-            detail="Access Package request was accepted; delivery is still in progress.",
+            detail=_DELAYED_DETAIL,
         )
     if outcome.startswith("terminal:"):
+        state = outcome.split(":", 1)[1]
         return ActionTargetResult(
             target=target,
             outcome=TargetOutcome.FAILED,
             verification=VerificationState.VERIFICATION_FAILED,
-            requested_change=step,
-            safe_error=f"Access Package request ended in state {outcome.split(':', 1)[1]}.",
-            request_id=request_id,
-        )
-    return _uncertain(target, label, step, request_id)
-
-
-def _verify_add_after_network(
-    target: ActionTarget,
-    client: GraphClient,
-    item: AccessPackageAssignItem,
-    user_id: str,
-    before_ids: AbstractSet[str],
-    request_id: str | None,
-    label: str,
-    step: str,
-    *,
-    sleep: Callable[[float], None],
-    clock: Callable[[], float],
-) -> ActionTargetResult:
-    if _package_delivered(client, user_id, item.access_package_id):
-        return _succeeded(target, label, step, request_id, VerificationState.VERIFIED_SUCCESS)
-    rows, complete, error = discover_matching_assignment_requests(
-        client,
-        target_id=user_id,
-        access_package_id=item.access_package_id,
-        assignment_policy_id=item.assignment_policy_id,
-    )
-    if error is not None or not complete:
-        return _uncertain(target, label, step, request_id)
-    new_rows = [row for row in rows if row.request_id not in before_ids]
-    if not new_rows:
-        return _uncertain(target, label, step, request_id)
-    tracked = new_rows[0]
-    if request_is_in_progress(tracked.state):
-        return _succeeded(
-            target,
-            label,
-            step,
-            request_id,
-            VerificationState.ACKNOWLEDGED_DELAYED,
-            detail="Access Package request was accepted; delivery is still in progress.",
-        )
-    state = normalize_request_state(tracked.state)
-    if state == "delivered":
-        return _succeeded(target, label, step, request_id, VerificationState.VERIFIED_SUCCESS)
-    if state in _TERMINAL_REQUEST_STATES:
-        return ActionTargetResult(
-            target=target,
-            outcome=TargetOutcome.FAILED,
-            verification=VerificationState.VERIFICATION_FAILED,
-            requested_change=step,
+            requested_change=label,
+            step_label=step,
             safe_error=f"Access Package request ended in state {state}.",
             request_id=request_id,
         )
@@ -342,20 +338,25 @@ def _verify_remove_after_network(
     from mono365.actions.operations_offboarding_advanced import _package_delivered
 
     user_id = target.object_id or ""
-    if _package_delivered(client, user_id, assignment_id) is False:
+    present = _package_delivered(client, user_id, assignment_id)
+    if present is False:
         return _succeeded(target, label, step, request_id, VerificationState.VERIFIED_SUCCESS)
     return _uncertain(target, label, step, request_id)
 
 
-def _package_delivered(client: GraphClient, user_id: str, package_id: str) -> bool:
+def _assignment_delivery_state(
+    client: GraphClient,
+    user_id: str,
+    package_id: str,
+) -> bool | None:
     rows, complete, _error = discover_delivered_assignments_for_user(client, user_id)
     if not complete:
-        return False
+        return None
     return any(row.access_package_id.casefold() == package_id.casefold() for row in rows)
 
 
-def _poll_with_timeout(
-    predicate: Callable[[], str],
+def _poll_add_verification(
+    probe: Callable[[], str],
     *,
     sleep: Callable[[float], None],
     clock: Callable[[], float],
@@ -364,30 +365,46 @@ def _poll_with_timeout(
     if initial_delay_s > 0:
         sleep(initial_delay_s)
     deadline = clock() + _VERIFY_TIMEOUT_S
-    last = predicate()
-    if last in {"delivered", "active", "unreadable"} or last.startswith("terminal:"):
-        return last
-    while clock() < deadline:
-        sleep(_VERIFY_INTERVAL_S)
-        last = predicate()
-        if last in {"delivered", "active", "unreadable"} or last.startswith("terminal:"):
-            return last
-    return last
+    last_reliable_active = False
+    while True:
+        outcome = probe()
+        if (
+            outcome == "delivered"
+            or outcome == "unreadable"
+            or outcome.startswith("terminal:")
+        ):
+            return outcome
+        if outcome == "active":
+            last_reliable_active = True
+        remaining = deadline - clock()
+        if remaining <= 0:
+            break
+        sleep(min(_VERIFY_INTERVAL_S, remaining))
+    return "active" if last_reliable_active else "pending"
 
 
-def _pick_tracked_request(
+def _select_tracked_request(
     rows: tuple[AccessPackageRequestInfo, ...],
     before_ids: AbstractSet[str],
     service_id: str | None,
-) -> AccessPackageRequestInfo | None:
+    *,
+    require_new_evidence: bool,
+) -> tuple[AccessPackageRequestInfo | None, bool]:
     if service_id:
         for row in rows:
             if row.request_id == service_id:
-                return row
-    for row in rows:
-        if row.request_id not in before_ids:
-            return row
-    return None
+                return row, False
+        if require_new_evidence:
+            return None, False
+        return None, False
+    new_rows = [row for row in rows if row.request_id not in before_ids]
+    if len(new_rows) > 1:
+        return None, True
+    if len(new_rows) == 1:
+        return new_rows[0], False
+    if require_new_evidence:
+        return None, False
+    return None, False
 
 
 def _request_ids(rows: tuple[AccessPackageRequestInfo, ...]) -> frozenset[str]:
@@ -395,12 +412,11 @@ def _request_ids(rows: tuple[AccessPackageRequestInfo, ...]) -> frozenset[str]:
 
 
 def _has_active_request(rows: tuple[AccessPackageRequestInfo, ...]) -> bool:
-    for row in rows:
-        if request_is_in_progress(row.state):
-            return True
-        if request_state_is_unknown(row.state):
-            return True
-    return False
+    return any(request_is_in_progress(row.state) for row in rows)
+
+
+def _has_unknown_request(rows: tuple[AccessPackageRequestInfo, ...]) -> bool:
+    return any(request_state_is_unknown(row.state) for row in rows)
 
 
 def _service_request_id(payload: dict[str, object] | None) -> str | None:
@@ -421,7 +437,8 @@ def _no_change(
         target=target,
         outcome=TargetOutcome.NO_CHANGE,
         verification=VerificationState.NOT_APPLICABLE,
-        requested_change=step,
+        requested_change=label,
+        step_label=step,
         safe_error=detail,
     )
 
@@ -436,7 +453,8 @@ def _blocked(
         target=target,
         outcome=TargetOutcome.BLOCKED,
         verification=VerificationState.NOT_APPLICABLE,
-        requested_change=step,
+        requested_change=label,
+        step_label=step,
         safe_error=message,
     )
 
@@ -452,7 +470,8 @@ def _failed(
         target=target,
         outcome=TargetOutcome.FAILED,
         verification=VerificationState.NOT_APPLICABLE,
-        requested_change=step,
+        requested_change=label,
+        step_label=step,
         safe_error=message,
         request_id=request_id,
     )
@@ -471,7 +490,8 @@ def _succeeded(
         target=target,
         outcome=TargetOutcome.SUCCEEDED,
         verification=verification,
-        requested_change=step,
+        requested_change=label,
+        step_label=step,
         safe_error=detail,
         request_id=request_id,
     )
@@ -487,6 +507,7 @@ def _uncertain(
         target=target,
         outcome=TargetOutcome.UNCERTAIN,
         verification=VerificationState.UNCERTAIN,
-        requested_change=step,
+        requested_change=label,
+        step_label=step,
         request_id=request_id,
     )

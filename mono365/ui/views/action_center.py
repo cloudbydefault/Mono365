@@ -323,7 +323,7 @@ class ActionCenterView(QWidget):
             name = target.display_name or target.input_token or "—"
             upn = target.user_principal_name or "—"
             detail = result.safe_error or "—"
-            step = result.requested_change or "—"
+            step = result.step_label or result.requested_change or "—"
             if show_step_column:
                 values = (
                     name,

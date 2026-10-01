@@ -232,24 +232,21 @@ def run_access_package_global_gate(
             )
 
     for frozen in scope.targets:
-        for remove_row in remove_assignments_for_user(scope, frozen.object_id):
-            delivered, ok, _err = discover_delivered_assignments_for_user(
-                client,
-                frozen.object_id,
+        frozen_removes = remove_assignments_for_user(scope, frozen.object_id)
+        if not frozen_removes:
+            continue
+        delivered, ok, _err = discover_delivered_assignments_for_user(
+            client,
+            frozen.object_id,
+        )
+        if not ok:
+            return AccessPackageGateResult(
+                "Current Access Package assignments could not be verified before execution.",
+                ordered_for_results,
             )
-            if not ok:
-                return AccessPackageGateResult(
-                    "Current Access Package assignments could not be verified before execution.",
-                    ordered_for_results,
-                )
-            match = next(
-                (
-                    row
-                    for row in delivered
-                    if row.assignment_id == remove_row.assignment_id
-                ),
-                None,
-            )
+        assignment_by_id = {row.assignment_id: row for row in delivered}
+        for remove_row in frozen_removes:
+            match = assignment_by_id.get(remove_row.assignment_id)
             if match is None:
                 return AccessPackageGateResult(
                     "A frozen Access Package removal no longer matches live assignments. "
