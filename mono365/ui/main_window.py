@@ -248,6 +248,7 @@ class MainWindow(QMainWindow):
         self._title.setObjectName("PageTitle")
         self._navigation_buttons: dict[str, QPushButton] = {}
         self._view_indexes: dict[str, int] = {}
+        self._section_titles: dict[str, str] = {}
         self._commands = CommandRegistry()
 
         root = QWidget()
@@ -595,6 +596,7 @@ class MainWindow(QMainWindow):
         for key, label, view in (("groups", "Groups", GroupsView()),):
             index = self._stack.addWidget(view)
             self._view_indexes[key] = index
+            self._section_titles[key] = label
             self._commands.register(
                 Command(
                     command_id=f"navigate.{key}",
@@ -631,6 +633,7 @@ class MainWindow(QMainWindow):
     ) -> QPushButton:
         index = self._stack.addWidget(view)
         self._view_indexes[key] = index
+        self._section_titles[key] = label
 
         button = QPushButton(label)
         button.setObjectName("NavigationButton")
@@ -723,7 +726,7 @@ class MainWindow(QMainWindow):
         self._stack.setCurrentIndex(self._view_indexes[section])
         for key, button in self._navigation_buttons.items():
             button.setChecked(key == section)
-        self._title.setText(self._navigation_buttons[section].text())
+        self._title.setText(self._section_titles[section])
         if section == "identities":
             self._current_data_controller.load_users()
         elif section == "devices":

@@ -12,6 +12,7 @@ from PyQt6.QtWidgets import QApplication, QLabel
 from mono365.core.paths import AppPaths
 from mono365.core.settings import SettingsStore
 from mono365.ui.main_window import MainWindow
+from mono365.ui.views.groups import GroupsView
 
 
 @pytest.fixture(scope="module")
@@ -99,4 +100,69 @@ def test_devices_access_tools_navigation_unchanged(
         window.navigate_to(section)
         assert window._stack.currentWidget() is view
         assert window._navigation_buttons[section].isChecked()
+    window.close()
+
+
+def test_navigate_groups_without_sidebar_button(tmp_path: Path, qapp: QApplication) -> None:
+    window = _main_window(tmp_path)
+    assert "groups" not in window._navigation_buttons
+    groups_view = window._stack.widget(window._view_indexes["groups"])
+    assert isinstance(groups_view, GroupsView)
+
+    window._commands.execute("navigate.groups")
+
+    assert window._stack.currentWidget() is groups_view
+    assert window._title.text() == "Groups"
+    assert not any(button.isChecked() for button in window._navigation_buttons.values())
+    window.close()
+
+
+def test_all_navigate_commands_execute_without_error(
+    tmp_path: Path,
+    qapp: QApplication,
+) -> None:
+    window = _main_window(tmp_path)
+    navigate_commands = sorted(
+        command.command_id
+        for command in window._commands.search()
+        if command.command_id.startswith("navigate.")
+    )
+    assert navigate_commands == [
+        "navigate.access",
+        "navigate.action_center",
+        "navigate.activity",
+        "navigate.devices",
+        "navigate.exchange",
+        "navigate.groups",
+        "navigate.home",
+        "navigate.identities",
+        "navigate.settings",
+        "navigate.tools",
+    ]
+    for command_id in navigate_commands:
+        window._commands.execute(command_id)
+        section = command_id.removeprefix("navigate.")
+        assert window._stack.currentIndex() == window._view_indexes[section]
+        assert window._title.text() == window._section_titles[section]
+    window.close()
+
+
+def test_navigate_to_unknown_section_raises_key_error(
+    tmp_path: Path,
+    qapp: QApplication,
+) -> None:
+    window = _main_window(tmp_path)
+    with pytest.raises(KeyError, match="Unknown section"):
+        window.navigate_to("not-a-real-section")
+    window.close()
+
+
+def test_hidden_section_title_from_registry_not_buttons(
+    tmp_path: Path,
+    qapp: QApplication,
+) -> None:
+    window = _main_window(tmp_path)
+    assert window._section_titles["groups"] == "Groups"
+    window.navigate_to("groups")
+    assert window._title.text() == "Groups"
     window.close()
