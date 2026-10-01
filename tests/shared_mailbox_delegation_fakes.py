@@ -111,9 +111,32 @@ class FakeWorker:
                 row["exchange_identity"] = row.get("identity")
             return ExchangeWorkerResponse("r", True, result={"mailboxes": mailboxes})
         if operation == "search_delegate_recipients":
-            query = str(args.get("query") or "").casefold()
+            query_raw = str(args.get("query") or "").strip()
             limit = int(args.get("limit") or 25)
-            matches = []
+            matches: list[dict] = []
+            if "@" in query_raw:
+                key = query_raw.casefold()
+                for row in self.recipients.values():
+                    candidates = (
+                        str(row.get("identity") or ""),
+                        str(row.get("user_principal_name") or ""),
+                        str(row.get("primary_smtp_address") or ""),
+                    )
+                    if not any(value.casefold() == key for value in candidates if value):
+                        continue
+                    if (
+                        str(row.get("recipient_type_details") or "").casefold()
+                        != "usermailbox"
+                    ):
+                        return ExchangeWorkerResponse(
+                            "r", True, result={"recipients": []}
+                        )
+                    mapped = dict(row)
+                    mapped["exchange_identity"] = row.get("identity")
+                    matches.append(mapped)
+                    break
+                return ExchangeWorkerResponse("r", True, result={"recipients": matches})
+            query = query_raw.casefold()
             for row in self.recipients.values():
                 if str(row.get("recipient_type_details") or "").casefold() != "usermailbox":
                     continue

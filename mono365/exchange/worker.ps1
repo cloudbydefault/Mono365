@@ -206,7 +206,8 @@ function Invoke-AllowedOperation {
             }
         }
         "search_delegate_recipients" {
-            $query = $Arguments["query"]
+            $query = [string]$Arguments["query"]
+            $query = $query.Trim()
             if ([string]::IsNullOrWhiteSpace($query)) {
                 throw "query is required."
             }
@@ -216,6 +217,33 @@ function Invoke-AllowedOperation {
             }
             if ($limit -lt 1) { $limit = 1 }
             if ($limit -gt 25) { $limit = 25 }
+            $mapped = @()
+            if ($query.Contains("@")) {
+                try {
+                    $recipient = Get-EXORecipient `
+                        -Identity $query `
+                        -Properties Identity, DisplayName, ExternalDirectoryObjectId, PrimarySmtpAddress, UserPrincipalName, RecipientTypeDetails `
+                        -ErrorAction Stop
+                }
+                catch {
+                    return @{ recipients = @() }
+                }
+                if ([string]$recipient.RecipientTypeDetails -eq "UserMailbox") {
+                    $externalId = $null
+                    if ($recipient.ExternalDirectoryObjectId) {
+                        $externalId = [string]$recipient.ExternalDirectoryObjectId
+                    }
+                    $mapped += @{
+                        exchange_identity = [string]$recipient.Identity
+                        display_name = [string]$recipient.DisplayName
+                        primary_smtp_address = if ($recipient.PrimarySmtpAddress) { [string]$recipient.PrimarySmtpAddress } else { $null }
+                        user_principal_name = if ($recipient.UserPrincipalName) { [string]$recipient.UserPrincipalName } else { $null }
+                        external_directory_object_id = $externalId
+                        recipient_type_details = [string]$recipient.RecipientTypeDetails
+                    }
+                }
+                return @{ recipients = $mapped }
+            }
             $recipients = @(
                 Get-EXORecipient `
                     -Anr $query `
@@ -224,7 +252,6 @@ function Invoke-AllowedOperation {
                     -Properties Identity, DisplayName, ExternalDirectoryObjectId, PrimarySmtpAddress, UserPrincipalName, RecipientTypeDetails `
                     -ErrorAction Stop
             )
-            $mapped = @()
             foreach ($recipient in $recipients) {
                 if ([string]$recipient.RecipientTypeDetails -ne "UserMailbox") {
                     continue

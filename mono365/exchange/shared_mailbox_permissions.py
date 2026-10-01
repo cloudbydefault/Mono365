@@ -104,6 +104,8 @@ def search_delegate_recipients(
     limit: int = _DELEGATE_SEARCH_MAX,
 ) -> tuple[ExchangeDelegateSearchResult, ...]:
     needle = query.strip()
+    if not needle:
+        raise ValueError("Enter at least 2 characters.")
     if len(needle) < 2:
         raise ValueError("Enter at least 2 characters.")
     cap = max(1, min(int(limit), _DELEGATE_SEARCH_MAX))

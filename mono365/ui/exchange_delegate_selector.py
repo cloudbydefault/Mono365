@@ -100,7 +100,7 @@ class ExchangeDelegateSelectorWidget(QWidget):
         self._populating_table = False
 
         self._search = QLineEdit()
-        self._search.setPlaceholderText("Search by display name or UPN…")
+        self._search.setPlaceholderText("Search by name, alias, UPN or email…")
         self._search.textChanged.connect(self._on_query_edited)
         self._search_debounce = QTimer(self)
         self._search_debounce.setSingleShot(True)

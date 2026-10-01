@@ -220,11 +220,12 @@ def test_worker_ps1_fixed_cmdlets_and_incremental_send_on_behalf() -> None:
     assert "$current" not in behalf_remove
 
 
-def test_worker_ps1_search_delegate_recipients_uses_anr() -> None:
+def test_worker_ps1_search_delegate_recipients_fixed_lookup_modes() -> None:
     source = _WORKER.read_text(encoding="utf-8")
     assert "Invoke-Expression" not in source
     body = _case_body(source, "search_delegate_recipients")
     assert "Get-EXORecipient" in body
+    assert "-Identity $query" in body
     assert "-Anr $query" in body
     assert "-RecipientTypeDetails UserMailbox" in body
     assert "-ResultSize $limit" in body

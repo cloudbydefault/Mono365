@@ -49,8 +49,9 @@ shared mailboxes:
 - Send on Behalf (grant/remove via incremental `Set-Mailbox -GrantSendOnBehalfTo @{Add=…}` / `@{Remove=…}`; unrelated delegates are not replaced)
 
 Discovery uses `Get-EXOMailbox` with `RecipientTypeDetails SharedMailbox`.
-Delegate search uses allow-listed `Get-EXORecipient -Anr` for `UserMailbox`
-recipients (partial name search). Graph `User.Read.All` is optional identity
+Delegate search uses allow-listed `Get-EXORecipient`: ANR for partial
+name/alias search, or exact `-Identity` when the query contains `@` (UPN or
+SMTP). Only `UserMailbox` results are shown. Graph `User.Read.All` is optional identity
 evidence only; `User.Read` sign-in is not sufficient for Graph user directory
 lookups. Delegates are revalidated with Exchange `Get-Recipient` before preview.
 All mutations run through the Action Center preview and typed confirmation
