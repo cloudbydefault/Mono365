@@ -21,7 +21,8 @@ _MANAGED_SELECT = (
 
 _AUTOPILOT_SELECT = (
     "id,serialNumber,groupTag,azureActiveDirectoryDeviceId,managedDeviceId,"
-    "displayName,userPrincipalName,manufacturer,model,enrollmentState"
+    "displayName,userPrincipalName,manufacturer,model,enrollmentState,"
+    "addressableUserName,lastContactedDateTime"
 )
 
 
@@ -125,6 +126,20 @@ class GraphDevices:
         )
         return _managed(payload)
 
+    def list_autopilot_devices(self) -> tuple[LiveAutopilotDevice, ...]:
+        path = (
+            "/deviceManagement/windowsAutopilotDeviceIdentities"
+            f"?$select={_AUTOPILOT_SELECT}&$top=100"
+        )
+        rows, complete = fetch_collection_pages(
+            self._client,
+            path,
+            capability=GraphCapability.AUTOPILOT_DEVICES_READ,
+        )
+        if not complete:
+            raise _IncompleteAutopilotQuery()
+        return tuple(_autopilot(row) for row in rows)
+
     def get_autopilot(self, autopilot_id: str) -> LiveAutopilotDevice:
         payload = self._client.get(
             "/deviceManagement/windowsAutopilotDeviceIdentities/"
@@ -156,8 +171,11 @@ class _IncompleteManagedQuery(Exception):
     """Managed device collection pagination did not complete."""
 
 
-class _IncompleteAutopilotQuery(Exception):
+class IncompleteAutopilotQuery(Exception):
     """Autopilot collection pagination did not complete."""
+
+
+_IncompleteAutopilotQuery = IncompleteAutopilotQuery
 
 
 def _escape_odata_literal(value: str) -> str:
@@ -224,6 +242,8 @@ def _autopilot(payload: dict[str, object]) -> LiveAutopilotDevice:
         manufacturer=_text(payload.get("manufacturer")),
         model=_text(payload.get("model")),
         enrollment_state=_text(payload.get("enrollmentState")),
+        addressable_user_name=_text(payload.get("addressableUserName")),
+        last_contacted_date_time=_text(payload.get("lastContactedDateTime")),
     )
 
 

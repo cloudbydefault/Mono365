@@ -65,6 +65,7 @@ from mono365.exchange.models import ExchangeSessionStatus
 from mono365.ui.report_state import ReportStateController
 from mono365.ui.targets import TargetBasketDialog
 from mono365.ui.access_package_management_state import AccessPackageManagementController
+from mono365.ui.autopilot_assignment_state import AutopilotAssignmentController
 from mono365.ui.views.access import AccessView
 from mono365.ui.views.action_center import ActionCenterView
 from mono365.ui.views.activity import ActivityView
@@ -197,6 +198,12 @@ class MainWindow(QMainWindow):
             self._targets,
             self._graph_controller.service.resolutions,
             graph=self._graph_controller,
+        )
+        self._autopilot_assignment_controller = AutopilotAssignmentController(
+            graph_service
+        )
+        self._devices_view.autopilot_assignment_view.bind_services(
+            self._autopilot_assignment_controller
         )
         self._settings_view = SettingsView(self._paths, self._settings)
         self._report_controller = ReportStateController(
@@ -466,6 +473,21 @@ class MainWindow(QMainWindow):
         )
         self._commands.register(
             Command(
+                command_id="devices.autopilot_assignment",
+                label="Autopilot Assignment",
+                handler=self._open_autopilot_assignment,
+                keywords=(
+                    "device",
+                    "autopilot",
+                    "assign",
+                    "assigned user",
+                    "intune",
+                    "serial",
+                ),
+            )
+        )
+        self._commands.register(
+            Command(
                 command_id="action.offboard_users",
                 label="Offboard users",
                 handler=lambda: self._start_action(ACTION_OFFBOARD_USERS),
@@ -625,6 +647,15 @@ class MainWindow(QMainWindow):
     def navigate_to(self, section: str) -> None:
         if section not in self._view_indexes:
             raise KeyError(f"Unknown section: {section}")
+
+        previous_index = self._stack.currentIndex()
+        devices_index = self._view_indexes.get("devices")
+        if (
+            section != "devices"
+            and devices_index is not None
+            and previous_index == devices_index
+        ):
+            self._devices_view.on_section_hidden()
 
         self._stack.setCurrentIndex(self._view_indexes[section])
         for key, button in self._navigation_buttons.items():
@@ -803,6 +834,32 @@ class MainWindow(QMainWindow):
         }
         self._access_view.manage_group_memberships_view.set_graph_policy(**policy)
         self._access_view.manage_access_packages_view.set_graph_policy(**policy)
+        self._refresh_autopilot_assignment_policy(session)
+
+    def _refresh_autopilot_assignment_policy(self, session=None) -> None:
+        if session is None:
+            session = self._graph_controller.service.session
+        connected = session is not None and (
+            self._graph_controller.service.connection.state
+            in {
+                GraphConnectionState.CONNECTED,
+                GraphConnectionState.PERMISSION_LIMITED,
+            }
+        )
+        autopilot_read = False
+        users_read = False
+        if session is not None:
+            autopilot_read = (
+                GraphCapability.AUTOPILOT_DEVICES_READ in session.granted_capabilities
+            )
+            users_read = GraphCapability.USERS_READ in session.granted_capabilities
+        self._devices_view.autopilot_assignment_view.set_graph_policy(
+            connected=connected,
+            autopilot_read=autopilot_read,
+            users_read=users_read,
+            graph_generation=self._graph_controller.service.generation,
+            tenant_id=session.tenant_id if session else None,
+        )
 
     def _refresh_upn_resolver_policy(self, session=None) -> None:
         if session is None:
@@ -978,6 +1035,11 @@ class MainWindow(QMainWindow):
         self.navigate_to("access")
         self._access_view.open_manage_access_packages()
         self._access_view.manage_access_packages_view.focus_users_input()
+
+    def _open_autopilot_assignment(self) -> None:
+        self.navigate_to("devices")
+        self._devices_view.open_autopilot_assignment()
+        self._devices_view.autopilot_assignment_view.focus_device_search()
 
     def _on_manage_membership_users_changed(self) -> None:
         plan = self._action_flow.plan
