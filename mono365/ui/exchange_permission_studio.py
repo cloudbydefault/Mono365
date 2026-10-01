@@ -189,16 +189,17 @@ def _verification_short(result: ActionTargetResult) -> str:
 
 
 class ExchangePermissionStudio(QDialog):
-    """Modeless Exchange permission workflow. Review/execute stay in this window."""
+    """Window-modal Exchange permission workflow. Review/execute stay in this window."""
 
     review_requested = pyqtSignal(object)
     execute_requested = pyqtSignal()
     close_to_exchange = pyqtSignal()
+    workflow_closed = pyqtSignal()
 
     def __init__(self, *, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setWindowTitle("Exchange Permission Studio")
-        self.setModal(False)
+        self.setWindowModality(Qt.WindowModality.WindowModal)
         self.setMinimumSize(1100, 760)
         self.resize(1100, 760)
         self.resource_kind = ExchangeDelegationResourceKind.SHARED_MAILBOX
@@ -220,6 +221,7 @@ class ExchangePermissionStudio(QDialog):
         self._invalidated = False
         self._invalidate_message = ""
         self._saved_size = None
+        self._operation_id: str | None = None
 
         title = QLabel("Exchange Permission Studio")
         title.setObjectName("PageTitle")
@@ -257,6 +259,21 @@ class ExchangePermissionStudio(QDialog):
 
     def is_executing(self) -> bool:
         return self._executing or self._preparing
+
+    @property
+    def operation_id(self) -> str | None:
+        return self._operation_id
+
+    def set_operation_id(self, operation_id: str | None) -> None:
+        self._operation_id = operation_id
+
+    def owns_operation(self, operation_id: str | None) -> bool:
+        if not operation_id or not self._operation_id:
+            return False
+        return self._operation_id == operation_id
+
+    def clear_operation_ownership(self) -> None:
+        self._operation_id = None
 
     def bind_services(
         self,
@@ -1044,6 +1061,8 @@ class ExchangePermissionStudio(QDialog):
             return
         self._saved_size = self.size()
         super().closeEvent(event)
+        if event.isAccepted():
+            self.workflow_closed.emit()
 
     def showEvent(self, event) -> None:  # noqa: N802
         if self._saved_size is not None:

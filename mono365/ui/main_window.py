@@ -241,6 +241,8 @@ class MainWindow(QMainWindow):
         self._exchange_view.shared_mailbox_permissions_view.review_requested.connect(
             self._review_shared_mailbox_permissions
         )
+        self._exchange_studio_prepare_pending = False
+        self._exchange_studio_operation_id: str | None = None
         self._exchange_studio = ExchangePermissionStudio(parent=self)
         self._exchange_studio.bind_services(
             graph_service,
@@ -249,11 +251,14 @@ class MainWindow(QMainWindow):
             self._exchange_delegate_search,
         )
         self._exchange_studio.review_requested.connect(
-            self._review_shared_mailbox_permissions
+            self._studio_review_shared_mailbox_permissions
         )
         self._exchange_studio.execute_requested.connect(self._execute_exchange_studio)
         self._exchange_studio.close_to_exchange.connect(
             lambda: self.navigate_to("exchange")
+        )
+        self._exchange_studio.workflow_closed.connect(
+            self._on_exchange_studio_workflow_closed
         )
         self._exchange_view.studio_requested.connect(
             self._open_exchange_permission_studio
@@ -1186,9 +1191,77 @@ class MainWindow(QMainWindow):
             view.reset_workflow()
 
     def _open_exchange_permission_studio(self) -> None:
+        if self._action_flow.busy:
+            inform_action_blocked(
+                self,
+                "Another operation is currently running. "
+                "Wait for it to finish before opening Exchange Permission Studio.",
+            )
+            return
+        plan = self._action_flow.plan
+        if plan is not None and not self._studio_owns_action_flow_plan(plan):
+            inform_action_blocked(
+                self,
+                "Another action is staged in Action Center. "
+                "Finish or clear it before opening Exchange Permission Studio.",
+            )
+            return
         self.navigate_to("exchange")
         self._exchange_view._show_hub()
+        if self._studio_visible() and self._exchange_studio_should_focus_existing():
+            self._exchange_studio.raise_()
+            self._exchange_studio.activateWindow()
+            return
         self._exchange_studio.open_clean()
+
+    def _exchange_studio_should_focus_existing(self) -> bool:
+        if self._exchange_studio.is_executing():
+            return True
+        plan = self._action_flow.plan
+        if plan is None:
+            return False
+        return (
+            plan.status is ActionStatus.EXECUTING
+            and self._studio_owns_operation(plan.operation_id)
+        )
+
+    def _exchange_studio_prepare_pending_flag(self) -> bool:
+        try:
+            return bool(
+                object.__getattribute__(self, "_exchange_studio_prepare_pending")
+            )
+        except AttributeError:
+            return False
+
+    def _exchange_studio_operation_id_value(self) -> str | None:
+        try:
+            return object.__getattribute__(self, "_exchange_studio_operation_id")
+        except AttributeError:
+            return None
+
+    def _clear_exchange_studio_ownership(self) -> None:
+        self._exchange_studio_prepare_pending = False
+        self._exchange_studio_operation_id = None
+        studio = getattr(self, "_exchange_studio", None)
+        if studio is not None:
+            studio.clear_operation_ownership()
+
+    def _studio_owns_operation(self, operation_id: str | None) -> bool:
+        owned = self._exchange_studio_operation_id_value()
+        if not operation_id or not owned:
+            return False
+        return owned == operation_id
+
+    def _studio_owns_action_flow_plan(self, plan) -> bool:
+        if plan is None:
+            return False
+        if self._exchange_studio_prepare_pending_flag():
+            return plan.action_id == ACTION_MANAGE_SHARED_MAILBOX_PERMISSIONS
+        return self._studio_owns_operation(plan.operation_id)
+
+    def _on_exchange_studio_workflow_closed(self) -> None:
+        if not self._exchange_studio.is_executing():
+            self._clear_exchange_studio_ownership()
 
     def _studio_visible(self) -> bool:
         try:
@@ -1237,6 +1310,8 @@ class MainWindow(QMainWindow):
         plan = self._action_flow.plan
         if plan is None or plan.action_id != ACTION_MANAGE_SHARED_MAILBOX_PERMISSIONS:
             return
+        if not self._studio_owns_operation(plan.operation_id):
+            return
         if not self._exchange_studio.confirmation_token_matches():
             return
         try:
@@ -1244,6 +1319,14 @@ class MainWindow(QMainWindow):
             self._action_flow.execute()
         except ValueError as error:
             self._exchange_studio.show_prepare_error(str(error))
+
+    def _studio_review_shared_mailbox_permissions(self, request: object) -> None:
+        self._exchange_studio_prepare_pending = True
+        try:
+            self._action_flow.prepare_shared_mailbox_permissions(request)
+        except ValueError as error:
+            self._exchange_studio_prepare_pending = False
+            inform_action_blocked(self, str(error))
 
     def _review_shared_mailbox_permissions(self, request: object) -> None:
         try:
@@ -1610,8 +1693,13 @@ class MainWindow(QMainWindow):
         if (
             plan is not None
             and plan.action_id == ACTION_MANAGE_SHARED_MAILBOX_PERMISSIONS
-            and self._studio_visible()
+            and self._exchange_studio_prepare_pending_flag()
+            and preflight is not None
+            and preflight.ready_for_preview
         ):
+            self._exchange_studio_prepare_pending = False
+            self._exchange_studio_operation_id = plan.operation_id
+            self._exchange_studio.set_operation_id(plan.operation_id)
             self._exchange_studio.set_preparing(False)
             self._exchange_studio.present_review(
                 plan,
@@ -1624,7 +1712,7 @@ class MainWindow(QMainWindow):
             True,
             message="Preparing preview… resolving live targets.",
         )
-        if self._studio_visible():
+        if self._exchange_studio_prepare_pending_flag():
             self._exchange_studio.set_preparing(True)
             self._exchange_studio.show_review_page()
 
@@ -1634,7 +1722,9 @@ class MainWindow(QMainWindow):
             self._assisted_dialog.set_status(message)
         self._action_center_view.set_busy(False)
         self._refresh_action_center()
-        if self._studio_visible():
+        if self._exchange_studio_prepare_pending_flag():
+            self._exchange_studio_prepare_pending = False
+            self._exchange_studio.set_preparing(False)
             self._exchange_studio.show_prepare_error(message)
             return
         inform_action_blocked(self, message)
@@ -1645,7 +1735,7 @@ class MainWindow(QMainWindow):
             self._action_center_view.set_busy(True, message="Executing action…")
             if (
                 plan.action_id == ACTION_MANAGE_SHARED_MAILBOX_PERMISSIONS
-                and self._studio_visible()
+                and self._studio_owns_operation(plan.operation_id)
             ):
                 self._exchange_studio.set_executing(True)
         elif not busy:
@@ -1653,7 +1743,7 @@ class MainWindow(QMainWindow):
             if (
                 plan is not None
                 and plan.action_id == ACTION_MANAGE_SHARED_MAILBOX_PERMISSIONS
-                and self._studio_visible()
+                and self._studio_owns_operation(plan.operation_id)
                 and plan.status is not ActionStatus.EXECUTING
             ):
                 self._exchange_studio.set_executing(False)
@@ -1977,10 +2067,11 @@ class MainWindow(QMainWindow):
             self._tools_view.compare_groups_view.invalidate_after_copy_execution()
         self._refresh_action_center()
         self._activity_view.refresh()
-        if outcome.plan.action_id == ACTION_MANAGE_SHARED_MAILBOX_PERMISSIONS:
-            studio = getattr(self, "_exchange_studio", None)
-            if studio is not None:
-                studio.present_results(self._action_flow.last_execution)
+        if (
+            outcome.plan.action_id == ACTION_MANAGE_SHARED_MAILBOX_PERMISSIONS
+            and self._studio_owns_operation(outcome.plan.operation_id)
+        ):
+            self._exchange_studio.present_results(self._action_flow.last_execution)
         if outcome.ephemeral_credentials:
             from mono365.ui.credential_result import (
                 CredentialCreatedDialog,
@@ -2010,7 +2101,8 @@ class MainWindow(QMainWindow):
 
     def _action_execution_failed(self, message: str) -> None:
         self._refresh_action_center()
-        if self._studio_visible():
+        plan = self._action_flow.plan
+        if plan is not None and self._studio_owns_operation(plan.operation_id):
             self._exchange_studio.set_executing(False)
             self._exchange_studio.show_prepare_error(message)
             return

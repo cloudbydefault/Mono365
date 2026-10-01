@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
@@ -11,9 +12,14 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from unittest.mock import MagicMock
 
 import pytest
-from PyQt6.QtWidgets import QApplication, QLabel, QPushButton
+from PyQt6.QtCore import Qt
+from PyQt6.QtWidgets import QApplication, QLabel, QPushButton, QWidget
 
-from mono365.actions.definitions import ACTION_MANAGE_SHARED_MAILBOX_PERMISSIONS
+from mono365.actions.definitions import (
+    ACTION_MANAGE_SHARED_MAILBOX_PERMISSIONS,
+    ACTION_REVOKE_SESSIONS,
+)
+from mono365.actions.execution_bundle import ActionExecutionOutcome
 from mono365.actions.models import RiskLevel
 from mono365.actions.plan import (
     ActionExecutionResult,
@@ -335,3 +341,237 @@ def test_main_window_open_launches_studio(tmp_path: Path, qapp) -> None:
     assert window._exchange_studio.workflow_page == STUDIO_PAGE_RESOURCES
     window._exchange_studio.close()
     window.close()
+
+
+def _partial_main_window() -> MainWindow:
+    window = MainWindow.__new__(MainWindow)
+    window._exchange_studio_prepare_pending = False
+    window._exchange_studio_operation_id = None
+    window._assisted_apply_pending = False
+    window._assisted_dialog = None
+    window._action_center_view = MagicMock()
+    window._activity_view = MagicMock()
+    window._action_flow = MagicMock()
+    window._action_flow.plan = None
+    window._action_flow.busy = False
+    window._action_flow.last_execution = None
+    window._action_flow.shared_mailbox_delegation_scope = None
+    window._refresh_action_center = MagicMock()
+    window._exchange_studio = MagicMock()
+    window._exchange_studio.isVisible = MagicMock(return_value=True)
+    window._exchange_studio.is_executing = MagicMock(return_value=False)
+    return window
+
+
+def test_studio_is_window_modal(qapp) -> None:
+    parent = QWidget()
+    studio = ExchangePermissionStudio(parent=parent)
+    assert studio.windowModality() == Qt.WindowModality.WindowModal
+
+
+def test_studio_window_modal_owned_by_parent(qapp) -> None:
+    parent = QWidget()
+    studio = ExchangePermissionStudio(parent=parent)
+    assert studio.parentWidget() is parent
+    assert studio.windowModality() == Qt.WindowModality.WindowModal
+
+
+def test_studio_review_sets_prepare_pending(qapp) -> None:
+    window = _partial_main_window()
+    window._action_flow.prepare_shared_mailbox_permissions = MagicMock()
+    window._studio_review_shared_mailbox_permissions(object())
+    assert window._exchange_studio_prepare_pending is True
+    window._action_flow.prepare_shared_mailbox_permissions.assert_called_once()
+
+
+def test_legacy_review_does_not_set_prepare_pending(qapp) -> None:
+    window = _partial_main_window()
+    window._action_flow.prepare_shared_mailbox_permissions = MagicMock()
+    window._review_shared_mailbox_permissions(object())
+    assert window._exchange_studio_prepare_pending is False
+
+
+def test_unrelated_preparation_does_not_touch_studio(qapp) -> None:
+    window = _partial_main_window()
+    window._exchange_studio_prepare_pending = False
+    window._action_preparation_started()
+    window._exchange_studio.set_preparing.assert_not_called()
+    window._exchange_studio.show_review_page.assert_not_called()
+
+
+def test_studio_preparation_started_updates_studio(qapp) -> None:
+    window = _partial_main_window()
+    window._exchange_studio_prepare_pending = True
+    window._action_preparation_started()
+    window._exchange_studio.set_preparing.assert_called_once_with(True)
+    window._exchange_studio.show_review_page.assert_called_once()
+
+
+def test_unrelated_preparation_failure_uses_normal_routing(
+    qapp, monkeypatch
+) -> None:
+    blocked: list[str] = []
+    monkeypatch.setattr(
+        "mono365.ui.main_window.inform_action_blocked",
+        lambda _w, msg: blocked.append(msg),
+    )
+    window = _partial_main_window()
+    window._exchange_studio_prepare_pending = False
+    window._action_preparation_failed("boom")
+    window._exchange_studio.show_prepare_error.assert_not_called()
+    assert blocked == ["boom"]
+
+
+def test_studio_preparation_failure_clears_pending(qapp) -> None:
+    window = _partial_main_window()
+    window._exchange_studio_prepare_pending = True
+    window._action_preparation_failed("studio boom")
+    assert window._exchange_studio_prepare_pending is False
+    window._exchange_studio.set_preparing.assert_called_with(False)
+    window._exchange_studio.show_prepare_error.assert_called_once_with("studio boom")
+
+
+def test_studio_preflight_presents_review(qapp) -> None:
+    window = _partial_main_window()
+    scope = _prepared_scope()
+    plan = _plan_for_scope(scope)
+    window._exchange_studio_prepare_pending = True
+    window._action_flow.plan = plan
+    window._action_flow.shared_mailbox_delegation_scope = scope
+    preflight = ActionPreflight(True, None, frozenset())
+    window._action_preflight_changed(preflight)
+    assert window._exchange_studio_prepare_pending is False
+    assert window._exchange_studio_operation_id == "op-studio"
+    window._exchange_studio.set_operation_id.assert_called_once_with("op-studio")
+    window._exchange_studio.present_review.assert_called_once()
+
+
+def test_legacy_preflight_does_not_present_in_studio(qapp) -> None:
+    window = _partial_main_window()
+    scope = _prepared_scope()
+    plan = _plan_for_scope(scope)
+    window._exchange_studio_prepare_pending = False
+    window._action_flow.plan = plan
+    preflight = ActionPreflight(True, None, frozenset())
+    window._action_preflight_changed(preflight)
+    window._exchange_studio.present_review.assert_not_called()
+
+
+def test_unrelated_execution_does_not_populate_studio(qapp) -> None:
+    window = _partial_main_window()
+    window._exchange_studio_operation_id = "owned-op"
+    scope = _prepared_scope()
+    plan = _plan_for_scope(scope)
+    plan = replace(plan, operation_id="other-op")
+    execution = ActionExecutionResult(
+        operation_id=plan.operation_id,
+        action_id=plan.action_id,
+        status=ActionStatus.SUCCEEDED,
+        target_results=(),
+        completed_at=NOW,
+    )
+    outcome = ActionExecutionOutcome(plan=plan, execution=execution)
+    window._action_execution_done(outcome)
+    window._exchange_studio.present_results.assert_not_called()
+
+
+def test_studio_execution_populates_results(qapp) -> None:
+    window = _partial_main_window()
+    window._exchange_studio_operation_id = "op-studio"
+    scope = _prepared_scope()
+    plan = _plan_for_scope(scope)
+    execution = ActionExecutionResult(
+        operation_id=plan.operation_id,
+        action_id=plan.action_id,
+        status=ActionStatus.SUCCEEDED,
+        target_results=(),
+        completed_at=NOW,
+    )
+    window._action_flow.last_execution = execution
+    outcome = ActionExecutionOutcome(plan=plan, execution=execution)
+    window._action_execution_done(outcome)
+    window._exchange_studio.present_results.assert_called_once_with(execution)
+
+
+def test_studio_owns_operation_helpers(qapp) -> None:
+    studio = ExchangePermissionStudio()
+    studio.set_operation_id("op-1")
+    assert studio.owns_operation("op-1")
+    assert not studio.owns_operation("op-2")
+    studio.clear_operation_ownership()
+    assert studio.operation_id is None
+
+
+def test_busy_actionflow_blocks_studio_open(tmp_path: Path, qapp, monkeypatch) -> None:
+    blocked: list[str] = []
+    monkeypatch.setattr(
+        "mono365.ui.main_window.inform_action_blocked",
+        lambda _w, msg: blocked.append(msg),
+    )
+    paths = AppPaths(tmp_path / "app")
+    paths.ensure_directories()
+    window = MainWindow(paths, SettingsStore(paths.settings_file))
+    window._action_flow._busy = True
+    window._open_exchange_permission_studio()
+    assert not window._exchange_studio.isVisible()
+    assert blocked
+    assert "currently running" in blocked[0].lower()
+    window.close()
+
+
+def test_staged_non_studio_action_blocks_studio_open(qapp, monkeypatch) -> None:
+    blocked: list[str] = []
+    monkeypatch.setattr(
+        "mono365.ui.main_window.inform_action_blocked",
+        lambda _w, msg: blocked.append(msg),
+    )
+    window = _partial_main_window()
+    window._exchange_view = MagicMock()
+    window._exchange_view._show_hub = MagicMock()
+    window.navigate_to = MagicMock()
+    window._action_flow.plan = ActionPlan(
+        operation_id="revoke-op",
+        action_id=ACTION_REVOKE_SESSIONS,
+        action_label="Revoke",
+        tenant_id=TENANT,
+        operator=_operator(),
+        created_at=NOW,
+        targets=(),
+        risk_level=RiskLevel.SENSITIVE,
+        status=ActionStatus.PREVIEW_READY,
+        required_capabilities=frozenset(),
+    )
+    window._exchange_studio.isVisible = MagicMock(return_value=False)
+    window._open_exchange_permission_studio()
+    window._exchange_studio.open_clean.assert_not_called()
+    assert blocked
+    assert "staged" in blocked[0].lower()
+
+
+def test_open_focuses_existing_executing_studio(tmp_path: Path, qapp) -> None:
+    paths = AppPaths(tmp_path / "app")
+    paths.ensure_directories()
+    window = MainWindow(paths, SettingsStore(paths.settings_file))
+    studio = window._exchange_studio
+    studio.show()
+    studio._executing = True
+    open_clean = MagicMock()
+    studio.open_clean = open_clean
+    raised = MagicMock()
+    studio.raise_ = raised
+    window._open_exchange_permission_studio()
+    open_clean.assert_not_called()
+    raised.assert_called()
+    studio._executing = False
+    studio.close()
+    window.close()
+
+
+def test_workflow_closed_clears_ownership(qapp) -> None:
+    window = _partial_main_window()
+    window._exchange_studio_prepare_pending = False
+    window._exchange_studio_operation_id = "op-studio"
+    window._exchange_studio.is_executing = MagicMock(return_value=False)
+    window._on_exchange_studio_workflow_closed()
+    assert window._exchange_studio_operation_id is None
+    window._exchange_studio.clear_operation_ownership.assert_called_once()
