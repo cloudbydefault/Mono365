@@ -87,6 +87,7 @@ class ActionTargetResult:
     request_id: str | None = None
     pre_state: str | None = None
     requested_change: str | None = None
+    step_label: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

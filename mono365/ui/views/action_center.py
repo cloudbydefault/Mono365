@@ -17,6 +17,7 @@ from PyQt6.QtWidgets import (
 
 from mono365.actions.definitions import (
     ACTION_COPY_GROUP_MEMBERSHIPS,
+    ACTION_MANAGE_ACCESS_PACKAGES,
     ACTION_MANAGE_GROUP_MEMBERSHIPS,
     ACTION_OFFBOARD_USERS,
 )
@@ -174,6 +175,8 @@ class ActionCenterView(QWidget):
         group_copy_ready: bool = True,
         group_management_summary: str | None = None,
         group_management_ready: bool = True,
+        access_package_management_summary: str | None = None,
+        access_package_management_ready: bool = True,
         assisted_resolution_available: bool = False,
     ) -> None:
         self._busy = busy
@@ -204,9 +207,16 @@ class ActionCenterView(QWidget):
             scope_parts.append(group_copy_summary)
         if group_management_summary:
             scope_parts.append(group_management_summary)
+        if access_package_management_summary:
+            scope_parts.append(access_package_management_summary)
         self._set_scope_preview("\n\n".join(scope_parts) if scope_parts else None)
 
-        if plan.action_id == "identity.revoke_sessions":
+        if plan.action_id == ACTION_MANAGE_ACCESS_PACKAGES:
+            self._note.setText(
+                "Access Package requests are processed asynchronously by Microsoft Entra. "
+                "A successful request may remain in delivery for some time."
+            )
+        elif plan.action_id == "identity.revoke_sessions":
             self._note.setText(
                 "Microsoft Graph session revocation may take several minutes to take effect."
             )
@@ -248,6 +258,7 @@ class ActionCenterView(QWidget):
                     ACTION_OFFBOARD_USERS,
                     ACTION_COPY_GROUP_MEMBERSHIPS,
                     ACTION_MANAGE_GROUP_MEMBERSHIPS,
+                    ACTION_MANAGE_ACCESS_PACKAGES,
                 },
             )
             self._results.show()
@@ -277,6 +288,7 @@ class ActionCenterView(QWidget):
             and offboarding_ready
             and group_copy_ready
             and group_management_ready
+            and access_package_management_ready
             and not executing
             and not finished
         )
@@ -311,7 +323,7 @@ class ActionCenterView(QWidget):
             name = target.display_name or target.input_token or "—"
             upn = target.user_principal_name or "—"
             detail = result.safe_error or "—"
-            step = result.requested_change or "—"
+            step = result.step_label or result.requested_change or "—"
             if show_step_column:
                 values = (
                     name,

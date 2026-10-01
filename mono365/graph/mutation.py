@@ -209,6 +209,52 @@ class GraphMutationClient:
             )
         return self._request("DELETE", safe_path, capability=capability, json_body=None)
 
+    def admin_add_access_package(
+        self,
+        *,
+        target_id: str,
+        assignment_policy_id: str,
+        access_package_id: str,
+    ) -> GraphMutationResult:
+        target = target_id.strip()
+        policy = assignment_policy_id.strip()
+        package = access_package_id.strip()
+        if not target or not policy or not package:
+            raise ValueError(
+                "Target, assignment policy, and access package IDs are required."
+            )
+        body = {
+            "requestType": "adminAdd",
+            "assignment": {
+                "targetId": target,
+                "assignmentPolicyId": policy,
+                "accessPackageId": package,
+            },
+        }
+        return self.post(
+            "/identityGovernance/entitlementManagement/assignmentRequests",
+            capability=GraphCapability.ENTITLEMENT_MANAGEMENT_READWRITE,
+            json_body=body,
+        )
+
+    def admin_remove_access_package(
+        self,
+        *,
+        assignment_id: str,
+    ) -> GraphMutationResult:
+        frozen_id = assignment_id.strip()
+        if not frozen_id:
+            raise ValueError("Assignment ID is required.")
+        body = {
+            "requestType": "adminRemove",
+            "assignment": {"id": frozen_id},
+        }
+        return self.post(
+            "/identityGovernance/entitlementManagement/assignmentRequests",
+            capability=GraphCapability.ENTITLEMENT_MANAGEMENT_READWRITE,
+            json_body=body,
+        )
+
     def _request(
         self,
         method: str,

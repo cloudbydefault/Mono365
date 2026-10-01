@@ -15,6 +15,7 @@ from mono365.actions.definitions import (
     ACTION_COPY_GROUP_MEMBERSHIPS,
     ACTION_CREATE_TAP,
     ACTION_DISABLE_USERS,
+    ACTION_MANAGE_ACCESS_PACKAGES,
     ACTION_MANAGE_GROUP_MEMBERSHIPS,
     ACTION_OFFBOARD_USERS,
     ACTION_RESET_PASSWORD,
@@ -31,6 +32,16 @@ from mono365.actions.group_membership_management import (
     capabilities_for_management_scope,
 )
 from mono365.actions.group_management_preview import format_target_preview_current
+from mono365.actions.access_package_management import (
+    AccessPackageManagementScope,
+    capabilities_for_access_package_scope,
+)
+from mono365.actions.access_package_management_execution import (
+    execute_manage_access_packages_scope,
+)
+from mono365.actions.access_package_management_preview import (
+    format_target_preview_current as format_access_package_target_preview_current,
+)
 from mono365.actions.group_membership_management_execution import (
     execute_manage_group_memberships_scope,
 )
@@ -183,6 +194,58 @@ class ActionEngine:
         return (
             plan.with_targets(tuple(preview_targets))
             .with_required_capabilities(capabilities_for_management_scope(scope))
+            .with_status(ActionStatus.DRAFT)
+        )
+
+    def create_manage_access_packages_plan(
+        self,
+        session: GraphSession,
+        scope: AccessPackageManagementScope,
+        live_users: dict[str, LiveUser],
+    ) -> ActionPlan:
+        plan = self.create_plan(ACTION_MANAGE_ACCESS_PACKAGES, session)
+        assign_count = len(scope.assign_items)
+        remove_count = len(scope.remove_items)
+        preview_by_id = {
+            value.object_id.casefold(): value for value in scope.target_previews
+        }
+        preview_targets: list[ActionPlanTarget] = []
+        for user in scope.targets:
+            live = live_users.get(user.object_id.casefold())
+            target = ActionTarget(
+                target_type="user",
+                object_id=user.object_id,
+                display_name=user.display_name,
+                user_principal_name=user.user_principal_name,
+                origin=ActionTargetOrigin.SNAPSHOT,
+                live_user=live,
+            )
+            user_preview = preview_by_id.get(user.object_id.casefold())
+            current_state = (
+                format_access_package_target_preview_current(user_preview)
+                if user_preview is not None
+                else "Access package state resolved at preview"
+            )
+            if user_preview is not None and (
+                user_preview.assign_missing + user_preview.remove_assigned == 0
+            ):
+                eligibility = TargetEligibility.NO_CHANGE
+            else:
+                eligibility = TargetEligibility.ELIGIBLE
+            preview_targets.append(
+                ActionPlanTarget(
+                    target=target,
+                    eligibility=eligibility,
+                    live_state="Resolved" if live is not None else "Unresolved",
+                    current_state=current_state,
+                    planned_change=(
+                        f"Assign {assign_count} packages · Remove {remove_count} packages"
+                    ),
+                )
+            )
+        return (
+            plan.with_targets(tuple(preview_targets))
+            .with_required_capabilities(capabilities_for_access_package_scope(scope))
             .with_status(ActionStatus.DRAFT)
         )
 
@@ -341,6 +404,7 @@ class ActionEngine:
         exchange: ExchangeSessionService | None = None,
         group_copy_scope: GroupMembershipCopyScope | None = None,
         group_management_scope: GroupMembershipManagementScope | None = None,
+        access_package_management_scope: AccessPackageManagementScope | None = None,
     ) -> tuple[ActionPlan, ActionExecutionResult, tuple[EphemeralCredential, ...]]:
         if plan.execution_started:
             if plan.status is not ActionStatus.EXECUTING:
@@ -353,6 +417,11 @@ class ActionEngine:
             and group_management_scope is None
         ):
             raise ValueError("Manage group memberships scope is missing for execution.")
+        elif (
+            plan.action_id == ACTION_MANAGE_ACCESS_PACKAGES
+            and access_package_management_scope is None
+        ):
+            raise ValueError("Manage access packages scope is missing for execution.")
         else:
             running = plan.with_execution_started()
         if session.tenant_id.casefold() != plan.tenant_id.casefold():
@@ -371,7 +440,30 @@ class ActionEngine:
             validate_offboarding_execution(offboarding_options, offboarding_inventory)
         results: list[ActionTargetResult] = []
         credentials: list[EphemeralCredential] = []
-        if running.action_id == ACTION_MANAGE_GROUP_MEMBERSHIPS:
+        if running.action_id == ACTION_MANAGE_ACCESS_PACKAGES:
+            if access_package_management_scope is None:
+                raise ValueError("Manage access packages scope is missing.")
+            if graph_client is None:
+                raise ValueError("Graph client is required for manage access packages.")
+            if any(
+                item.eligibility
+                not in {TargetEligibility.ELIGIBLE, TargetEligibility.NO_CHANGE}
+                for item in running.targets
+            ):
+                raise ValueError("Plan is not eligible for execution.")
+            execution_targets = tuple(item.target for item in running.targets)
+            results.extend(
+                execute_manage_access_packages_scope(
+                    execution_targets,
+                    access_package_management_scope,
+                    mutation,
+                    users,
+                    graph_client,
+                    session_tenant_id=session.tenant_id,
+                    granted_capabilities=session.granted_capabilities,
+                )
+            )
+        elif running.action_id == ACTION_MANAGE_GROUP_MEMBERSHIPS:
             if group_management_scope is None:
                 raise ValueError("Manage group memberships scope is missing.")
             if graph_client is None:
@@ -697,28 +789,54 @@ def _preview_targets(
     for item in plan.targets:
         target = item.target
         if missing_capabilities:
-            preview.append(
-                ActionPlanTarget(
-                    target=target,
-                    eligibility=TargetEligibility.BLOCKED_PERMISSION,
-                    live_state=_live_state(target),
-                    current_state="—",
-                    planned_change=_planned_change(plan.action_id),
-                    block_reason="Required action permissions are not available.",
+            if plan.action_id == ACTION_MANAGE_ACCESS_PACKAGES:
+                preview.append(
+                    ActionPlanTarget(
+                        target=target,
+                        eligibility=TargetEligibility.BLOCKED_PERMISSION,
+                        live_state=_live_state(target),
+                        current_state=item.current_state,
+                        planned_change=item.planned_change,
+                        block_reason="Required action permissions are not available.",
+                        warnings=item.warnings,
+                    )
                 )
-            )
+            else:
+                preview.append(
+                    ActionPlanTarget(
+                        target=target,
+                        eligibility=TargetEligibility.BLOCKED_PERMISSION,
+                        live_state=_live_state(target),
+                        current_state="—",
+                        planned_change=_planned_change(plan.action_id),
+                        block_reason="Required action permissions are not available.",
+                    )
+                )
             continue
         if not target.is_resolved:
-            preview.append(
-                ActionPlanTarget(
-                    target=target,
-                    eligibility=TargetEligibility.BLOCKED_UNRESOLVED,
-                    live_state="Unresolved",
-                    current_state="—",
-                    planned_change=_planned_change(plan.action_id),
-                    block_reason=target.resolution_error or "Target is unresolved.",
+            if plan.action_id == ACTION_MANAGE_ACCESS_PACKAGES:
+                preview.append(
+                    ActionPlanTarget(
+                        target=target,
+                        eligibility=TargetEligibility.BLOCKED_UNRESOLVED,
+                        live_state="Unresolved",
+                        current_state=item.current_state,
+                        planned_change=item.planned_change,
+                        block_reason=target.resolution_error or "Target is unresolved.",
+                        warnings=item.warnings,
+                    )
                 )
-            )
+            else:
+                preview.append(
+                    ActionPlanTarget(
+                        target=target,
+                        eligibility=TargetEligibility.BLOCKED_UNRESOLVED,
+                        live_state="Unresolved",
+                        current_state="—",
+                        planned_change=_planned_change(plan.action_id),
+                        block_reason=target.resolution_error or "Target is unresolved.",
+                    )
+                )
             continue
         if plan.action_id == ACTION_REVOKE_SESSIONS:
             external_reason = revoke_sessions_block_reason(target.live_user)
@@ -859,6 +977,19 @@ def _preview_targets(
                     live_state=_live_state(target),
                     current_state=item.current_state,
                     planned_change=item.planned_change,
+                )
+            )
+            continue
+        if plan.action_id == ACTION_MANAGE_ACCESS_PACKAGES:
+            preview.append(
+                ActionPlanTarget(
+                    target=target,
+                    eligibility=item.eligibility,
+                    live_state=_live_state(target),
+                    current_state=item.current_state,
+                    planned_change=item.planned_change,
+                    block_reason=item.block_reason,
+                    warnings=item.warnings,
                 )
             )
             continue

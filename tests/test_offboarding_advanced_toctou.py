@@ -298,7 +298,7 @@ def test_manager_current_unreadable_no_delete() -> None:
 
 def test_access_package_present_allows_post() -> None:
     mutation = MagicMock(spec=GraphMutationClient)
-    mutation.post.return_value = GraphMutationResult(
+    mutation.admin_remove_access_package.return_value = GraphMutationResult(
         success=True,
         status=202,
         request_id="r",
@@ -321,7 +321,7 @@ def test_access_package_present_allows_post() -> None:
                 sleep=lambda _s: None,
                 clock=lambda: 0.0,
             )
-    mutation.post.assert_called_once()
+    mutation.admin_remove_access_package.assert_called_once()
 
 
 def test_access_package_unreadable_no_post() -> None:
@@ -339,5 +339,5 @@ def test_access_package_unreadable_no_post() -> None:
             sleep=lambda _s: None,
             clock=lambda: 0.0,
         )
-    mutation.post.assert_not_called()
+    mutation.admin_remove_access_package.assert_not_called()
     assert result.outcome is TargetOutcome.UNCERTAIN

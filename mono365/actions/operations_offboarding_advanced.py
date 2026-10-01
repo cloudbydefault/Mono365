@@ -214,16 +214,9 @@ def execute_remove_access_package(
         )
     if package_state is None:
         return _uncertain(target, None, label, _UNCERTAIN)
-    path = "/identityGovernance/entitlementManagement/assignmentRequests"
-    body = {
-        "requestType": "adminRemove",
-        "assignment": {"id": assignment.assignment_id},
-    }
     try:
-        result = mutation.post(
-            path,
-            capability=GraphCapability.ENTITLEMENT_MANAGEMENT_READWRITE,
-            json_body=body,
+        result = mutation.admin_remove_access_package(
+            assignment_id=assignment.assignment_id,
         )
     except GraphPermissionError as error:
         return _failed(target, _PACKAGE_PERMISSION, error.details.request_id, label)

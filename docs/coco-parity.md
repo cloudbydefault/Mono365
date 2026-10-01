@@ -25,7 +25,7 @@ Status definitions:
 ## Access and Exchange
 
 - Manage Group Memberships — **IMPLEMENTED** (v0.15: add/remove direct memberships for basket user targets; Microsoft Graph static groups and Exchange distribution / mail-enabled security groups when Exchange is connected; preview and typed GROUPS confirmation)
-- Manage Access Packages — **PLANNED**
+- Manage user access packages — **IMPLEMENTED** (v0.16: direct administrator assignment policies; delivered-assignment removal; approval/request/automatic policies visible but not manually assignable; no interactive policy-question answering; asynchronous Entra requests may show Acknowledged delayed)
 - Exchange Mailbox Permissions — **PLANNED**
 
 ## Device operations
