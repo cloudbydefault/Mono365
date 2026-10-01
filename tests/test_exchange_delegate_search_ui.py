@@ -1,23 +1,31 @@
-"""Exchange shared mailbox delegate live search and Graph policy."""
+"""Exchange shared mailbox delegate live search."""
 
 from __future__ import annotations
 
 import os
-
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-
+from datetime import datetime
 from pathlib import Path
 from unittest.mock import MagicMock
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
 from PyQt6.QtCore import Qt
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication
 
+from mono365.actions.definitions import (
+    ACTION_MANAGE_SHARED_MAILBOX_PERMISSIONS,
+    build_default_registry,
+)
+from mono365.actions.engine import ActionEngine
 from mono365.core.paths import AppPaths
 from mono365.core.settings import SettingsStore
+from mono365.exchange.models import ExchangeDelegateSearchResult, ExchangeSessionStatus
+from mono365.graph.auth_mode import AuthProvider
 from mono365.graph.capabilities import GraphCapability
-from mono365.graph.models import GraphConnection, GraphConnectionState, GraphSession, LiveUser
+from mono365.graph.models import GraphConnection, GraphConnectionState, GraphSession, LiveUser, OperatorIdentity
+from mono365.tools.upn_resolver import UpnResolutionRow, UpnResolutionStatus
 from mono365.ui.exchange_delegate_search_state import (
     LIVE_EXCHANGE_DELEGATE_SEARCH_DEBOUNCE_MS,
     LIVE_EXCHANGE_DELEGATE_SEARCH_MAX_RESULTS,
@@ -26,17 +34,17 @@ from mono365.ui.exchange_delegate_search_state import (
 )
 from mono365.ui.exchange_delegate_selector import (
     ExchangeDelegateSelectorWidget,
-    delegate_user_selectable,
-    target_identity_from_live_user,
+    delegate_result_selectable,
+    target_identity_from_delegate,
 )
 from mono365.ui.main_window import MainWindow
-from mono365.ui.views.shared_mailbox_permissions import SharedMailboxPermissionsView
-from mono365.tools.upn_resolver import UpnResolutionRow, UpnResolutionStatus
 from mono365.ui.upn_resolver_state import UpnResolveCompletedPayload, UpnResolutionBatch
+from mono365.ui.views.shared_mailbox_permissions import SharedMailboxPermissionsView
 
 TENANT = "11111111-1111-4111-8111-111111111111"
 TENANT_B = "22222222-2222-4222-8222-222222222222"
 ALEX_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+NOW = datetime(2026, 10, 1, 12, 0)
 
 
 @pytest.fixture(scope="module")
@@ -44,24 +52,40 @@ def qapp():
     return QApplication.instance() or QApplication([])
 
 
-def _alex(**kwargs) -> LiveUser:
+def _alex(**kwargs) -> ExchangeDelegateSearchResult:
     defaults = {
-        "id": ALEX_ID,
+        "exchange_identity": "Alex Wilber",
         "display_name": "Alex Wilber",
+        "primary_smtp_address": "AlexW@contoso.com",
         "user_principal_name": "AlexW@contoso.com",
-        "mail": "AlexW@contoso.com",
-        "account_enabled": True,
-        "user_type": "Member",
+        "external_directory_object_id": ALEX_ID,
+        "recipient_type_details": "UserMailbox",
+        "account_enabled": None,
+        "user_type": None,
     }
     defaults.update(kwargs)
-    return LiveUser(**defaults)
+    return ExchangeDelegateSearchResult(**defaults)
 
 
-def _policy(
+def _exchange_policy(
     widget: ExchangeDelegateSelectorWidget,
     *,
     connected: bool = True,
-    users_read: bool = True,
+    tenant_id: str | None = TENANT,
+    exchange_epoch: int = 1,
+) -> None:
+    widget.set_exchange_policy(
+        connected=connected,
+        tenant_id=tenant_id,
+        exchange_epoch=exchange_epoch,
+    )
+
+
+def _graph_policy(
+    widget: ExchangeDelegateSelectorWidget,
+    *,
+    connected: bool = True,
+    users_read: bool = False,
     graph_generation: int = 1,
     tenant_id: str | None = TENANT,
 ) -> None:
@@ -76,42 +100,49 @@ def _policy(
 @pytest.fixture
 def selector(qapp) -> ExchangeDelegateSelectorWidget:
     widget = ExchangeDelegateSelectorWidget()
-    controller = MagicMock()
-    widget.bind_services(controller, MagicMock())
-    _policy(widget)
+    widget.bind_services(MagicMock(), MagicMock())
+    _exchange_policy(widget)
+    _graph_policy(widget, users_read=False)
     return widget
 
 
-def test_graph_connected_and_users_read_enables_search(selector) -> None:
-    assert selector._search.isEnabled()
-
-
-def test_graph_disconnected_disables_search(qapp) -> None:
+def test_powershell_test_style_enables_exchange_search(qapp) -> None:
     widget = ExchangeDelegateSelectorWidget()
     widget.bind_services(MagicMock(), MagicMock())
-    _policy(widget, connected=False)
+    _graph_policy(widget, users_read=False)
+    _exchange_policy(widget, connected=True)
+    assert widget._search.isEnabled()
+    assert widget._paste_toggle.isHidden()
+    assert "User.Read.All" in widget._bulk_unavailable.text()
+
+
+def test_exchange_disconnected_disables_search_and_clears(qapp) -> None:
+    widget = ExchangeDelegateSelectorWidget()
+    widget.bind_services(MagicMock(), MagicMock())
+    _exchange_policy(widget, connected=True)
+    widget._selected_order = [ALEX_ID]
+    widget._selected_users[ALEX_ID] = _alex()
+    _exchange_policy(widget, connected=False)
     assert not widget._search.isEnabled()
     assert widget._selected_order == []
 
 
-def test_users_read_absent_disables_search(qapp) -> None:
-    widget = ExchangeDelegateSelectorWidget()
-    widget.bind_services(MagicMock(), MagicMock())
-    _policy(widget, users_read=False)
-    assert not widget._search.isEnabled()
+def test_users_read_all_absent_keeps_search_enabled(selector) -> None:
+    assert selector._search.isEnabled()
+    assert selector._paste_toggle.isHidden()
 
 
-def test_generation_change_clears_selection(selector) -> None:
+def test_exchange_epoch_change_clears_selection(selector) -> None:
     selector._selected_order = [ALEX_ID]
     selector._selected_users[ALEX_ID] = _alex()
-    _policy(selector, graph_generation=2)
+    _exchange_policy(selector, exchange_epoch=2)
     assert selector._selected_order == []
 
 
 def test_tenant_change_clears_selection(selector) -> None:
     selector._selected_order = [ALEX_ID]
     selector._selected_users[ALEX_ID] = _alex()
-    _policy(selector, tenant_id=TENANT_B)
+    _exchange_policy(selector, tenant_id=TENANT_B)
     assert selector._selected_order == []
 
 
@@ -146,21 +177,21 @@ def test_stale_query_payload_ignored(selector) -> None:
             candidates=(_alex(),),
             query="adele",
             tenant_id=TENANT,
-            graph_generation=1,
+            exchange_epoch=1,
             search_token=1,
         )
     )
     assert selector._results_table.rowCount() == 0
 
 
-def test_stale_generation_payload_ignored(selector) -> None:
+def test_stale_exchange_epoch_payload_ignored(selector) -> None:
     selector._search.setText("alex w")
     selector._search_completed(
         ExchangeDelegateSearchPayload(
             candidates=(_alex(),),
             query="alex w",
             tenant_id=TENANT,
-            graph_generation=99,
+            exchange_epoch=99,
             search_token=1,
         )
     )
@@ -174,19 +205,47 @@ def test_stale_tenant_payload_ignored(selector) -> None:
             candidates=(_alex(),),
             query="alex w",
             tenant_id=TENANT_B,
-            graph_generation=1,
+            exchange_epoch=1,
             search_token=1,
         )
     )
     assert selector._results_table.rowCount() == 0
 
 
-def test_disabled_user_not_selectable() -> None:
-    assert not delegate_user_selectable(_alex(account_enabled=False))
+def test_user_mailbox_selectable() -> None:
+    assert delegate_result_selectable(_alex())
 
 
-def test_alex_selectable() -> None:
-    assert delegate_user_selectable(_alex())
+def test_shared_mailbox_not_selectable() -> None:
+    assert not delegate_result_selectable(
+        _alex(recipient_type_details="SharedMailbox")
+    )
+
+
+def test_distribution_group_not_shown(selector) -> None:
+    selector._populate_results(
+        (
+            _alex(recipient_type_details="MailUniversalDistributionGroup"),
+            _alex(),
+        )
+    )
+    assert selector._results_table.rowCount() == 1
+    assert selector._results_table.item(0, 1).text() == "Alex Wilber"
+
+
+def test_missing_external_directory_object_id_not_selectable() -> None:
+    assert not delegate_result_selectable(_alex(external_directory_object_id=None))
+
+
+def test_graph_disabled_account_not_selectable() -> None:
+    assert not delegate_result_selectable(_alex(account_enabled=False))
+
+
+def test_unknown_account_still_selectable() -> None:
+    assert delegate_result_selectable(_alex(account_enabled=None))
+    identity = target_identity_from_delegate(_alex())
+    assert identity.user_hints is not None
+    assert identity.user_hints.account_enabled is None
 
 
 def test_checkbox_selects_by_object_id(selector) -> None:
@@ -209,10 +268,13 @@ def test_search_change_preserves_selected_alex(selector) -> None:
 
 
 def test_second_delegate_can_be_selected(selector) -> None:
+    adele_id = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
     adele = _alex(
-        id="bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        exchange_identity="Adele Vance",
         display_name="Adele Vance",
+        primary_smtp_address="AdeleV@contoso.com",
         user_principal_name="AdeleV@contoso.com",
+        external_directory_object_id=adele_id,
     )
     selector._populate_results((_alex(), adele))
     for row in (0, 1):
@@ -236,20 +298,18 @@ def test_page_hidden_stops_debounce(selector) -> None:
     selector._search_controller.invalidate_pending.assert_called()
 
 
-def test_live_user_target_identity_shape() -> None:
-    identity = target_identity_from_live_user(_alex())
+def test_live_user_target_identity_uses_object_id() -> None:
+    identity = target_identity_from_delegate(_alex())
     assert identity.stable_identifier == ALEX_ID
     assert identity.user_hints is not None
     assert identity.user_hints.object_id == ALEX_ID
 
 
-def test_bulk_paste_still_resolves_delegate(qapp) -> None:
-    from mono365.ui.bulk_user_selector import BulkUserSelectorWidget
-
+def test_bulk_paste_requires_user_read_all(qapp) -> None:
     widget = ExchangeDelegateSelectorWidget()
-    bulk = MagicMock()
-    widget.bind_services(MagicMock(), bulk)
-    _policy(widget)
+    widget.bind_services(MagicMock(), MagicMock())
+    _exchange_policy(widget)
+    _graph_policy(widget, users_read=True)
     row = UpnResolutionRow(
         row_id="r1",
         original_input="AlexW@contoso.com",
@@ -271,12 +331,18 @@ def test_bulk_paste_still_resolves_delegate(qapp) -> None:
     identities = widget.build_target_identities()
     assert len(identities) == 1
     assert identities[0].stable_identifier == ALEX_ID
+    assert not widget._paste_toggle.isHidden()
+    assert widget._bulk_unavailable.isHidden()
 
 
-def test_live_and_bulk_dedupe_same_object(selector) -> None:
-    selector._selected_order = [ALEX_ID]
-    selector._selected_users[ALEX_ID] = _alex()
-    selector._bulk_selector._batch = UpnResolutionBatch(
+def test_live_and_bulk_dedupe_same_object(qapp) -> None:
+    widget = ExchangeDelegateSelectorWidget()
+    widget.bind_services(MagicMock(), MagicMock())
+    _exchange_policy(widget)
+    _graph_policy(widget, users_read=True)
+    widget._selected_order = [ALEX_ID]
+    widget._selected_users[ALEX_ID] = _alex()
+    widget._bulk_selector._batch = UpnResolutionBatch(
         "b",
         TENANT,
         1,
@@ -296,8 +362,8 @@ def test_live_and_bulk_dedupe_same_object(selector) -> None:
             ),
         ),
     )
-    selector._bulk_selector._selected_row_ids.add("r1")
-    assert len(selector.build_target_identities()) == 1
+    widget._bulk_selector._selected_row_ids.add("r1")
+    assert len(widget.build_target_identities()) == 1
 
 
 def test_shared_mailbox_view_continue_requires_delegate(qapp) -> None:
@@ -310,22 +376,31 @@ def test_shared_mailbox_view_continue_requires_delegate(qapp) -> None:
     assert view._delegate_continue.isEnabled()
 
 
-def test_controller_find_assisted_candidates_limit(qapp, monkeypatch) -> None:
-    graph = MagicMock()
-    graph.generation = 1
-    graph.session = MagicMock(tenant_id=TENANT)
-    graph.graph_client.return_value = MagicMock()
+def _connected_exchange(*, tenant_id: str = TENANT, epoch: int = 7):
+    exchange = MagicMock()
+    exchange.lifecycle_epoch = epoch
+    exchange.state.status = ExchangeSessionStatus.CONNECTED
+    exchange.state.bound_graph_tenant_id = tenant_id
+    exchange.state.connection.tenant_id = tenant_id
+    exchange.ensure_connected_for_tenant.return_value = True
+    return exchange
+
+
+def test_controller_calls_search_delegate_recipients(qapp, monkeypatch) -> None:
     calls: list[tuple[str, int]] = []
 
-    def fake_find(self, query: str, *, limit: int = 25):
+    def fake_search(worker, query: str, *, limit: int = 25):
         calls.append((query, limit))
         return (_alex(),)
 
     monkeypatch.setattr(
-        "mono365.ui.exchange_delegate_search_state.GraphUsers.find_assisted_candidates",
-        fake_find,
+        "mono365.ui.exchange_delegate_search_state.search_delegate_recipients",
+        fake_search,
     )
-    controller = ExchangeDelegateSearchController(graph)
+    exchange = _connected_exchange()
+    graph = MagicMock()
+    graph.session = None
+    controller = ExchangeDelegateSearchController(exchange, graph)
     payloads: list[ExchangeDelegateSearchPayload] = []
     controller.search_completed.connect(payloads.append)
     controller.search_users("alex w")
@@ -336,24 +411,141 @@ def test_controller_find_assisted_candidates_limit(qapp, monkeypatch) -> None:
         QTest.qWait(10)
     assert calls == [("alex w", LIVE_EXCHANGE_DELEGATE_SEARCH_MAX_RESULTS)]
     assert payloads[0].candidates[0].display_name == "Alex Wilber"
+    assert payloads[0].exchange_epoch == 7
+    assert exchange.worker_client.call_count == 1
 
 
-def test_main_window_propagates_graph_policy_to_exchange(tmp_path: Path, qapp) -> None:
+def test_controller_enriches_with_graph_user_read_all(qapp, monkeypatch) -> None:
+    def fake_search(worker, query: str, *, limit: int = 25):
+        return (_alex(),)
+
+    monkeypatch.setattr(
+        "mono365.ui.exchange_delegate_search_state.search_delegate_recipients",
+        fake_search,
+    )
+    live = LiveUser(
+        id=ALEX_ID,
+        display_name="Alex Wilber",
+        user_principal_name="AlexW@contoso.com",
+        mail="AlexW@contoso.com",
+        account_enabled=False,
+        user_type="Member",
+    )
+    users = MagicMock()
+    users.get.return_value = live
+    monkeypatch.setattr(
+        "mono365.ui.exchange_delegate_search_state.GraphUsers",
+        lambda client: users,
+    )
+    exchange = _connected_exchange()
+    graph = MagicMock()
+    graph.session = MagicMock(
+        tenant_id=TENANT,
+        granted_capabilities=frozenset({GraphCapability.USERS_READ}),
+    )
+    graph.graph_client.return_value = MagicMock()
+    controller = ExchangeDelegateSearchController(exchange, graph)
+    payloads: list[ExchangeDelegateSearchPayload] = []
+    controller.search_completed.connect(payloads.append)
+    controller.search_users("alex w")
+    for _ in range(50):
+        QApplication.processEvents()
+        if payloads:
+            break
+        QTest.qWait(10)
+    assert payloads[0].candidates[0].account_enabled is False
+    users.get.assert_called_once_with(ALEX_ID)
+
+
+def test_controller_ignores_stale_epoch(qapp, monkeypatch) -> None:
+    def fake_search(worker, query: str, *, limit: int = 25):
+        return (_alex(),)
+
+    monkeypatch.setattr(
+        "mono365.ui.exchange_delegate_search_state.search_delegate_recipients",
+        fake_search,
+    )
+    exchange = _connected_exchange(epoch=1)
+    controller = ExchangeDelegateSearchController(exchange, None)
+    payloads: list[ExchangeDelegateSearchPayload] = []
+    controller.search_completed.connect(payloads.append)
+    controller.search_users("alex w")
+    exchange.lifecycle_epoch = 2
+    for _ in range(30):
+        QApplication.processEvents()
+        QTest.qWait(10)
+    assert payloads == []
+
+
+def test_graph_unavailable_exchange_connected_search_works(qapp, monkeypatch) -> None:
+    monkeypatch.setattr(
+        "mono365.ui.exchange_delegate_search_state.search_delegate_recipients",
+        lambda worker, query, *, limit=25: (_alex(),),
+    )
+    exchange = _connected_exchange()
+    controller = ExchangeDelegateSearchController(exchange, None)
+    payloads: list[ExchangeDelegateSearchPayload] = []
+    controller.search_completed.connect(payloads.append)
+    controller.search_users("alex w")
+    for _ in range(50):
+        QApplication.processEvents()
+        if payloads:
+            break
+        QTest.qWait(10)
+    assert len(payloads) == 1
+
+
+def test_powershell_test_auth_cannot_create_permission_plan() -> None:
+    engine = ActionEngine(build_default_registry(), clock=lambda: NOW)
+    session = GraphSession(
+        TENANT,
+        "Admin",
+        "admin@example.test",
+        "home",
+        frozenset({GraphCapability.SIGN_IN}),
+        NOW,
+        OperatorIdentity(
+            object_id="operator",
+            display_name="Admin",
+            user_principal_name="admin@example.test",
+            mail=None,
+        ),
+        AuthProvider.POWERSHELL_TEST,
+    )
+    assert session.allows_production_actions is False
+    with pytest.raises(ValueError, match="deployment"):
+        engine.create_plan(ACTION_MANAGE_SHARED_MAILBOX_PERMISSIONS, session)
+
+
+def test_main_window_propagates_exchange_policy(tmp_path: Path, qapp) -> None:
     paths = AppPaths(tmp_path / "app")
     paths.ensure_directories()
     window = MainWindow(paths, SettingsStore(paths.settings_file))
     selector = window._exchange_view.shared_mailbox_permissions_view._delegate_selector
+    window._exchange_view.shared_mailbox_permissions_view.set_exchange_policy(
+        connected=True,
+        tenant_id=TENANT,
+        exchange_epoch=1,
+    )
+    window._exchange_view.shared_mailbox_permissions_view.set_graph_policy(
+        connected=True,
+        users_read=False,
+        graph_generation=1,
+        tenant_id=TENANT,
+    )
+    assert selector._search.isEnabled()
+    assert selector._paste_toggle.isHidden()
     session = GraphSession(
         TENANT,
         "Admin",
         "admin@example.test",
         "home",
         frozenset({GraphCapability.USERS_READ}),
-        __import__("datetime").datetime(2026, 10, 1, 12, 0),
+        NOW,
         None,
     )
     connection = GraphConnection(GraphConnectionState.CONNECTED, TENANT, session)
     window._graph_controller.service.connection = connection
     window._update_graph_connection(connection)
-    assert selector._search.isEnabled()
+    assert not selector._paste_toggle.isHidden()
     window.close()

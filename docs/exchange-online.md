@@ -49,9 +49,13 @@ shared mailboxes:
 - Send on Behalf (grant/remove via incremental `Set-Mailbox -GrantSendOnBehalfTo @{Add=…}` / `@{Remove=…}`; unrelated delegates are not replaced)
 
 Discovery uses `Get-EXOMailbox` with `RecipientTypeDetails SharedMailbox`.
-Delegates are validated with Exchange `Get-Recipient` before preview. All
-mutations run through the Action Center preview and typed confirmation
-(`EXCHANGE PERMISSIONS`).
+Delegate search uses allow-listed `Get-EXORecipient -Anr` for `UserMailbox`
+recipients (partial name search). Graph `User.Read.All` is optional identity
+evidence only; `User.Read` sign-in is not sufficient for Graph user directory
+lookups. Delegates are revalidated with Exchange `Get-Recipient` before preview.
+All mutations run through the Action Center preview and typed confirmation
+(`EXCHANGE PERMISSIONS`). PowerShell test Graph auth can exercise discovery UI
+but cannot execute permission mutations.
 
 Full Access does not grant Send As; Send As does not grant mailbox access.
 Auto-mapping applies only when a **new** Full Access permission is granted;

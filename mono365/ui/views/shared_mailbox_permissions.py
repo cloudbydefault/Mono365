@@ -98,6 +98,19 @@ class SharedMailboxPermissionsView(QWidget):
             tenant_id=tenant_id,
         )
 
+    def set_exchange_policy(
+        self,
+        *,
+        connected: bool,
+        tenant_id: str | None,
+        exchange_epoch: int,
+    ) -> None:
+        self._delegate_selector.set_exchange_policy(
+            connected=connected,
+            tenant_id=tenant_id,
+            exchange_epoch=exchange_epoch,
+        )
+
     def set_exchange_executable(self, executable: bool) -> None:
         self._load_mailboxes_button.setEnabled(executable)
         if not executable:

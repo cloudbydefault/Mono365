@@ -64,6 +64,18 @@ class ExchangeSharedMailboxSnapshot:
 
 
 @dataclass(frozen=True, slots=True)
+class ExchangeDelegateSearchResult:
+    exchange_identity: str
+    display_name: str
+    primary_smtp_address: str | None
+    user_principal_name: str | None
+    external_directory_object_id: str | None
+    recipient_type_details: str
+    account_enabled: bool | None = None
+    user_type: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class ExchangeRecipientSnapshot:
     identity: str
     display_name: str

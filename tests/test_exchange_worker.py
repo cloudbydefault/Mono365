@@ -29,6 +29,7 @@ def test_classify_mutation_vs_read() -> None:
         == "mutation"
     )
     assert classify_worker_operation("list_shared_mailboxes").value == "read"
+    assert classify_worker_operation("search_delegate_recipients").value == "read"
     assert (
         classify_worker_operation("grant_mailbox_full_access").value == "mutation"
     )

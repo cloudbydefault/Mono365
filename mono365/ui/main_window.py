@@ -227,7 +227,10 @@ class MainWindow(QMainWindow):
         )
         self._exchange_view = ExchangeView()
         self._exchange_upn_resolver = UpnResolverController(graph_service)
-        self._exchange_delegate_search = ExchangeDelegateSearchController(graph_service)
+        self._exchange_delegate_search = ExchangeDelegateSearchController(
+            self._exchange_service,
+            graph_service,
+        )
         self._exchange_view.shared_mailbox_permissions_view.bind_services(
             graph_service,
             self._exchange_service,
@@ -1141,11 +1144,16 @@ class MainWindow(QMainWindow):
 
     def _sync_exchange_shared_mailbox_binding(self, _state: object = None) -> None:
         executable = self._exchange_executable_for_graph_tenant()
-        self._exchange_view.shared_mailbox_permissions_view.set_exchange_executable(
-            executable
+        view = self._exchange_view.shared_mailbox_permissions_view
+        view.set_exchange_executable(executable)
+        session = self._graph_controller.service.session
+        view.set_exchange_policy(
+            connected=executable,
+            tenant_id=session.tenant_id if session else None,
+            exchange_epoch=self._exchange_service.lifecycle_epoch,
         )
         if not executable:
-            self._exchange_view.shared_mailbox_permissions_view.reset_workflow()
+            view.reset_workflow()
 
     def _open_manage_group_memberships(self) -> None:
         self.navigate_to("access")

@@ -205,6 +205,45 @@ function Invoke-AllowedOperation {
                 recipient_type_details = if ($recipient.RecipientTypeDetails) { [string]$recipient.RecipientTypeDetails } else { $null }
             }
         }
+        "search_delegate_recipients" {
+            $query = $Arguments["query"]
+            if ([string]::IsNullOrWhiteSpace($query)) {
+                throw "query is required."
+            }
+            $limit = 25
+            if ($null -ne $Arguments["limit"]) {
+                $limit = [int]$Arguments["limit"]
+            }
+            if ($limit -lt 1) { $limit = 1 }
+            if ($limit -gt 25) { $limit = 25 }
+            $recipients = @(
+                Get-EXORecipient `
+                    -Anr $query `
+                    -RecipientTypeDetails UserMailbox `
+                    -ResultSize $limit `
+                    -Properties Identity, DisplayName, ExternalDirectoryObjectId, PrimarySmtpAddress, UserPrincipalName, RecipientTypeDetails `
+                    -ErrorAction Stop
+            )
+            $mapped = @()
+            foreach ($recipient in $recipients) {
+                if ([string]$recipient.RecipientTypeDetails -ne "UserMailbox") {
+                    continue
+                }
+                $externalId = $null
+                if ($recipient.ExternalDirectoryObjectId) {
+                    $externalId = [string]$recipient.ExternalDirectoryObjectId
+                }
+                $mapped += @{
+                    exchange_identity = [string]$recipient.Identity
+                    display_name = [string]$recipient.DisplayName
+                    primary_smtp_address = if ($recipient.PrimarySmtpAddress) { [string]$recipient.PrimarySmtpAddress } else { $null }
+                    user_principal_name = if ($recipient.UserPrincipalName) { [string]$recipient.UserPrincipalName } else { $null }
+                    external_directory_object_id = $externalId
+                    recipient_type_details = [string]$recipient.RecipientTypeDetails
+                }
+            }
+            return @{ recipients = $mapped }
+        }
         "get_mailbox_full_access_permissions" {
             $identity = $Arguments["identity"]
             if ([string]::IsNullOrWhiteSpace($identity)) {

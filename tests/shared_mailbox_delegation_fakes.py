@@ -110,6 +110,31 @@ class FakeWorker:
             for row in mailboxes:
                 row["exchange_identity"] = row.get("identity")
             return ExchangeWorkerResponse("r", True, result={"mailboxes": mailboxes})
+        if operation == "search_delegate_recipients":
+            query = str(args.get("query") or "").casefold()
+            limit = int(args.get("limit") or 25)
+            matches = []
+            for row in self.recipients.values():
+                if str(row.get("recipient_type_details") or "").casefold() != "usermailbox":
+                    continue
+                haystack = " ".join(
+                    filter(
+                        None,
+                        [
+                            str(row.get("display_name") or ""),
+                            str(row.get("primary_smtp_address") or ""),
+                            str(row.get("user_principal_name") or ""),
+                        ],
+                    )
+                ).casefold()
+                if query and query not in haystack:
+                    continue
+                mapped = dict(row)
+                mapped["exchange_identity"] = row.get("identity")
+                matches.append(mapped)
+                if len(matches) >= limit:
+                    break
+            return ExchangeWorkerResponse("r", True, result={"recipients": matches})
         if self.auto_apply:
             self._apply(operation, args)
         return ExchangeWorkerResponse("r", True, result={"ok": True})
