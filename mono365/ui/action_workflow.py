@@ -17,6 +17,7 @@ from PyQt6.QtWidgets import (
 from mono365.actions.definitions import (
     ACTION_COPY_GROUP_MEMBERSHIPS,
     ACTION_CREATE_TAP,
+    ACTION_DEREGISTER_AUTOPILOT_DEVICES,
     ACTION_DISABLE_USERS,
     ACTION_MANAGE_ACCESS_PACKAGES,
     ACTION_MANAGE_GROUP_MEMBERSHIPS,
@@ -105,6 +106,7 @@ class ActionConfirmDialog(QDialog):
         group_copy_confirmation: str | None = None,
         group_management_confirmation: str | None = None,
         access_package_management_confirmation: str | None = None,
+        autopilot_deregistration_confirmation: str | None = None,
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Confirm action")
@@ -112,7 +114,28 @@ class ActionConfirmDialog(QDialog):
         layout.addWidget(QLabel(f"Action: {plan.action_label}"))
         layout.addWidget(QLabel(f"Targets: {plan.eligible_target_count}"))
         layout.addWidget(QLabel(f"Tenant: {plan.tenant_id}"))
-        if offboarding_confirmation:
+        if plan.action_id == ACTION_DEREGISTER_AUTOPILOT_DEVICES:
+            heading = QLabel("AUTOPILOT DEREGISTRATION")
+            heading.setWordWrap(True)
+            layout.addWidget(heading)
+            count = QLabel(
+                f"{plan.eligible_target_count} registrations will be removed."
+            )
+            count.setWordWrap(True)
+            layout.addWidget(count)
+            untouched = QLabel("This does not delete Intune or Entra records.")
+            untouched.setWordWrap(True)
+            layout.addWidget(untouched)
+            rechecked = QLabel(
+                "Microsoft Intune correlation was rechecked before this preview."
+            )
+            rechecked.setWordWrap(True)
+            layout.addWidget(rechecked)
+            if autopilot_deregistration_confirmation:
+                scope = QLabel(autopilot_deregistration_confirmation)
+                scope.setWordWrap(True)
+                layout.addWidget(scope)
+        elif offboarding_confirmation:
             scope = QLabel(offboarding_confirmation)
             scope.setWordWrap(True)
             layout.addWidget(scope)
@@ -157,6 +180,10 @@ class ActionConfirmDialog(QDialog):
             ACTION_MANAGE_ACCESS_PACKAGES: "PACKAGES",
         }
         confirm_token = typed_actions.get(plan.action_id)
+        case_sensitive = False
+        if plan.action_id == ACTION_DEREGISTER_AUTOPILOT_DEVICES:
+            confirm_token = "DELETE AUTOPILOT"
+            case_sensitive = True
         if confirm_token is not None:
             layout.addWidget(QLabel(f"Type {confirm_token} to confirm:"))
             self._typed = QLineEdit()
@@ -167,10 +194,16 @@ class ActionConfirmDialog(QDialog):
         if confirm_token is not None:
             buttons.button(QDialogButtonBox.StandardButton.Yes).setText("Execute")
             buttons.button(QDialogButtonBox.StandardButton.Yes).setEnabled(False)
+
+            def _typed_matches(text: str, token: str = confirm_token, exact: bool = case_sensitive) -> bool:
+                if exact:
+                    return text == token
+                return text.strip().upper() == token
+
             self._typed.textChanged.connect(
-                lambda text, token=confirm_token: buttons.button(
+                lambda text: buttons.button(
                     QDialogButtonBox.StandardButton.Yes
-                ).setEnabled(text.strip().upper() == token)
+                ).setEnabled(_typed_matches(text))
             )
         else:
             buttons.button(QDialogButtonBox.StandardButton.Yes).setText("Execute")
@@ -183,7 +216,12 @@ def _plan_warnings(plan: ActionPlan) -> tuple[str, ...]:
     messages: list[str] = []
     for item in plan.targets:
         for warning in item.warnings:
-            label = item.target.user_principal_name or item.target.display_name or "Target"
+            label = (
+                item.target.serial_number
+                or item.target.user_principal_name
+                or item.target.display_name
+                or "Target"
+            )
             messages.append(f"{label}: {warning}")
     if plan.action_id == ACTION_REVOKE_SESSIONS and not any(
         "Mono365 session" in message for message in messages

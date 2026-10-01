@@ -75,6 +75,27 @@ def test_review_disabled(view: AutopilotCleanupView) -> None:
     assert not view._review.isEnabled()
 
 
+def test_review_enabled_only_for_eligible_selection(view: AutopilotCleanupView) -> None:
+    view._inventory_completed(
+        AutopilotCleanupPayload(
+            candidates=(
+                _candidate(autopilot_id="ap-ok"),
+                _candidate(
+                    autopilot_id="ap-block",
+                    eligibility=AutopilotCleanupEligibility.BLOCKED_INTUNE_PRESENT,
+                ),
+            ),
+            tenant_id=TENANT,
+            graph_generation=1,
+            inventory_token=1,
+        )
+    )
+    assert not view._review.isEnabled()
+    view._table.item(0, 0).setCheckState(Qt.CheckState.Checked)
+    assert view._review.isEnabled()
+    assert view._selected_order == ["ap-ok"]
+
+
 def test_no_select_all_button(view: AutopilotCleanupView) -> None:
     labels = [b.text().casefold() for b in view.findChildren(QPushButton)]
     assert not any("select all" in text for text in labels)
@@ -127,3 +148,11 @@ def test_opens_from_hub_and_back(qapp) -> None:
     assert devices._stack.currentWidget() is devices.autopilot_cleanup_view
     devices.autopilot_cleanup_view.back_requested.emit()
     assert devices._stack.currentWidget() is devices._hub
+
+
+def test_no_direct_destructive_command() -> None:
+    from pathlib import Path
+
+    text = Path("mono365/ui/main_window.py").read_text(encoding="utf-8")
+    assert "action.delete_autopilot_now" not in text
+    assert 'command_id="devices.autopilot_cleanup"' in text

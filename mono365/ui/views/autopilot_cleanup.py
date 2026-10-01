@@ -44,7 +44,10 @@ INTUNE_PRESENT_REASON = (
     "deregistering this Windows Autopilot device."
 )
 REVIEW_TOOLTIP = (
-    "Deletion execution will be enabled after destructive-action safety wiring."
+    "Select at least one eligible Autopilot registration to review deregistration."
+)
+REVIEW_READY_TOOLTIP = (
+    "Prepare Autopilot deregistration in Action Center."
 )
 
 
@@ -69,6 +72,7 @@ def _is_selectable(candidate: AutopilotCleanupCandidate) -> bool:
 
 class AutopilotCleanupView(QWidget):
     back_requested = pyqtSignal()
+    review_requested = pyqtSignal(object)
 
     def __init__(self) -> None:
         super().__init__()
@@ -144,6 +148,7 @@ class AutopilotCleanupView(QWidget):
         self._review.setObjectName("DestructiveAction")
         self._review.setEnabled(False)
         self._review.setToolTip(REVIEW_TOOLTIP)
+        self._review.clicked.connect(self._review_clicked)
         footer = QHBoxLayout()
         footer.addWidget(self._footer_counts)
         footer.addStretch()
@@ -315,3 +320,22 @@ class AutopilotCleanupView(QWidget):
         self._footer_counts.setText(
             f"{selected} selected · {eligible} eligible · {blocked} blocked"
         )
+        all_eligible = selected >= 1 and all(
+            _is_selectable(self._by_id[device_id])
+            for device_id in self._selected_order
+            if device_id in self._by_id
+        )
+        self._review.setEnabled(all_eligible)
+        self._review.setToolTip(
+            REVIEW_READY_TOOLTIP if all_eligible else REVIEW_TOOLTIP
+        )
+
+    def _review_clicked(self) -> None:
+        candidates = tuple(
+            self._by_id[device_id]
+            for device_id in self._selected_order
+            if device_id in self._by_id
+        )
+        if not candidates or any(not _is_selectable(row) for row in candidates):
+            return
+        self.review_requested.emit(candidates)

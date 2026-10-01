@@ -42,6 +42,7 @@ from mono365.actions.audit import ActionAuditStore
 from mono365.actions.definitions import (
     ACTION_COPY_GROUP_MEMBERSHIPS,
     ACTION_CREATE_TAP,
+    ACTION_DEREGISTER_AUTOPILOT_DEVICES,
     ACTION_DISABLE_USERS,
     ACTION_MANAGE_ACCESS_PACKAGES,
     ACTION_MANAGE_GROUP_MEMBERSHIPS,
@@ -211,6 +212,9 @@ class MainWindow(QMainWindow):
         self._intune_cleanup_controller = IntuneCleanupController(graph_service)
         self._devices_view.autopilot_cleanup_view.bind_services(
             self._autopilot_cleanup_controller
+        )
+        self._devices_view.autopilot_cleanup_view.review_requested.connect(
+            self._review_autopilot_deregistration
         )
         self._devices_view.intune_cleanup_view.bind_services(
             self._intune_cleanup_controller
@@ -1122,6 +1126,13 @@ class MainWindow(QMainWindow):
         self.navigate_to("devices")
         self._devices_view.open_autopilot_cleanup()
 
+    def _review_autopilot_deregistration(self, selected: object) -> None:
+        candidates = selected if isinstance(selected, tuple) else ()
+        try:
+            self._action_flow.prepare_deregister_autopilot_devices(candidates)
+        except ValueError as error:
+            inform_action_blocked(self, str(error))
+
     def _open_intune_cleanup(self) -> None:
         self.navigate_to("devices")
         self._devices_view.open_intune_cleanup()
@@ -1461,6 +1472,13 @@ class MainWindow(QMainWindow):
             and preflight.ready_for_preview
         ):
             self.navigate_to("action_center")
+        if (
+            plan is not None
+            and plan.action_id == ACTION_DEREGISTER_AUTOPILOT_DEVICES
+            and preflight is not None
+            and preflight.ready_for_preview
+        ):
+            self.navigate_to("action_center")
         self._maybe_prompt_password_reset_options(preflight)
         self._maybe_prompt_tap_options(preflight)
         self._maybe_prompt_offboarding_options(preflight)
@@ -1521,6 +1539,15 @@ class MainWindow(QMainWindow):
             access_package_management_ready = (
                 self._action_flow.access_package_management_ready
             )
+        autopilot_deregistration_summary = None
+        autopilot_deregistration_ready = True
+        if plan is not None and plan.action_id == ACTION_DEREGISTER_AUTOPILOT_DEVICES:
+            autopilot_deregistration_summary = (
+                self._action_flow.autopilot_deregistration_preview_summary
+            )
+            autopilot_deregistration_ready = (
+                self._action_flow.autopilot_deregistration_ready
+            )
         self._action_center_view.show_plan(
             self._action_flow.plan,
             self._action_flow.preflight,
@@ -1538,6 +1565,8 @@ class MainWindow(QMainWindow):
             group_management_ready=group_management_ready,
             access_package_management_summary=access_package_management_summary,
             access_package_management_ready=access_package_management_ready,
+            autopilot_deregistration_summary=autopilot_deregistration_summary,
+            autopilot_deregistration_ready=autopilot_deregistration_ready,
             assisted_resolution_available=self._assisted_resolution_available(),
         )
 
@@ -1705,6 +1734,11 @@ class MainWindow(QMainWindow):
             access_package_management_confirmation = (
                 self._action_flow.access_package_management_preview_summary
             )
+        autopilot_deregistration_confirmation = None
+        if plan.action_id == ACTION_DEREGISTER_AUTOPILOT_DEVICES:
+            autopilot_deregistration_confirmation = (
+                self._action_flow.autopilot_deregistration_preview_summary
+            )
         dialog = ActionConfirmDialog(
             plan,
             self,
@@ -1712,6 +1746,7 @@ class MainWindow(QMainWindow):
             group_copy_confirmation=group_copy_confirmation,
             group_management_confirmation=group_management_confirmation,
             access_package_management_confirmation=access_package_management_confirmation,
+            autopilot_deregistration_confirmation=autopilot_deregistration_confirmation,
         )
         if dialog.exec() != dialog.DialogCode.Accepted:
             return

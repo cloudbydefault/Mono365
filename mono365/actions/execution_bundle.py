@@ -8,6 +8,7 @@ from mono365.actions.ephemeral import EphemeralCredential
 from mono365.actions.plan import ActionExecutionResult, ActionPlan
 from mono365.actions.group_membership_copy import GroupMembershipCopyScope
 from mono365.actions.access_package_management import AccessPackageManagementScope
+from mono365.actions.autopilot_deregistration import AutopilotDeregistrationScope
 from mono365.actions.group_membership_management import GroupMembershipManagementScope
 from mono365.actions.offboarding_config import OffboardingOptions
 from mono365.actions.offboarding_inventory import OffboardingInventory
@@ -37,6 +38,7 @@ class BoundActionExecution:
     group_copy_scope: GroupMembershipCopyScope | None = None
     group_management_scope: GroupMembershipManagementScope | None = None
     access_package_management_scope: AccessPackageManagementScope | None = None
+    autopilot_deregistration_scope: AutopilotDeregistrationScope | None = None
 
     def __repr__(self) -> str:
         return (

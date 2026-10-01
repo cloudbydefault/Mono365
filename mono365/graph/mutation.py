@@ -1,4 +1,4 @@
-"""Explicit Microsoft Graph mutation boundary (POST/PATCH only)."""
+"""Explicit Microsoft Graph mutation boundary (bounded POST/PATCH/DELETE)."""
 
 from __future__ import annotations
 
@@ -46,6 +46,14 @@ _APP_ROLE_ASSIGNMENT_PATTERN = re.compile(
 )
 _DIRECTORY_ROLE_ASSIGNMENT_PATTERN = re.compile(
     r"^/roleManagement/directory/roleAssignments/[^/]+$",
+    re.IGNORECASE,
+)
+_AUTOPILOT_UNASSIGN_PATTERN = re.compile(
+    r"^/deviceManagement/windowsAutopilotDeviceIdentities/[^/]+/unassignUserFromDevice$",
+    re.IGNORECASE,
+)
+_AUTOPILOT_DELETE_PATTERN = re.compile(
+    r"^/deviceManagement/windowsAutopilotDeviceIdentities/[^/]+$",
     re.IGNORECASE,
 )
 
@@ -253,6 +261,48 @@ class GraphMutationClient:
             "/identityGovernance/entitlementManagement/assignmentRequests",
             capability=GraphCapability.ENTITLEMENT_MANAGEMENT_READWRITE,
             json_body=body,
+        )
+
+    def unassign_autopilot_user(self, autopilot_id: str) -> GraphMutationResult:
+        device_id = autopilot_id.strip()
+        if not device_id:
+            raise ValueError("Autopilot device ID is required.")
+        if "/" in device_id:
+            raise ValueError("Autopilot device ID must not contain a path.")
+        from urllib.parse import quote
+
+        path = (
+            "/deviceManagement/windowsAutopilotDeviceIdentities/"
+            f"{quote(device_id, safe='')}/unassignUserFromDevice"
+        )
+        if _AUTOPILOT_UNASSIGN_PATTERN.fullmatch(path) is None:
+            raise ValueError("Only Autopilot user unassignment is permitted.")
+        return self._request(
+            "POST",
+            path,
+            capability=GraphCapability.AUTOPILOT_DEVICES_READWRITE,
+            json_body=None,
+        )
+
+    def delete_autopilot_device(self, autopilot_id: str) -> GraphMutationResult:
+        device_id = autopilot_id.strip()
+        if not device_id:
+            raise ValueError("Autopilot device ID is required.")
+        if "/" in device_id:
+            raise ValueError("Autopilot device ID must not contain a path.")
+        from urllib.parse import quote
+
+        path = (
+            "/deviceManagement/windowsAutopilotDeviceIdentities/"
+            f"{quote(device_id, safe='')}"
+        )
+        if _AUTOPILOT_DELETE_PATTERN.fullmatch(path) is None:
+            raise ValueError("Only exact Autopilot registration deletion is permitted.")
+        return self._request(
+            "DELETE",
+            path,
+            capability=GraphCapability.AUTOPILOT_DEVICES_READWRITE,
+            json_body=None,
         )
 
     def _request(

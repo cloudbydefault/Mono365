@@ -7,6 +7,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
 
+from mono365.actions.definitions import ACTION_DEREGISTER_AUTOPILOT_DEVICES
 from mono365.actions.plan import ActionExecutionResult, ActionPlan, ActionTargetResult
 
 
@@ -31,6 +32,9 @@ class AuditRecord:
     safe_error: str | None
     request_id: str | None
     input_token: str | None = None
+    target_type: str | None = None
+    target_serial_number: str | None = None
+    service: str | None = None
 
 
 class ActionAuditStore:
@@ -73,6 +77,13 @@ class ActionAuditStore:
                 safe_error=result.safe_error,
                 request_id=result.request_id,
                 input_token=target.input_token,
+                target_type=target.target_type,
+                target_serial_number=target.serial_number,
+                service=(
+                    "windows_autopilot"
+                    if plan.action_id == ACTION_DEREGISTER_AUTOPILOT_DEVICES
+                    else None
+                ),
             )
             lines.append(json.dumps(asdict(record), separators=(",", ":")))
         with self._path.open("a", encoding="utf-8") as handle:

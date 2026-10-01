@@ -34,13 +34,17 @@ Status definitions:
   inventory; multi-device selection; exactly one target user; assign / reassign /
   no-change classification; Action Center execution and Graph assignment mutation
   intentionally pending pass 2)
-- Autopilot Cleanup — **PARTIAL / READ-ONLY SAFETY WORKFLOW COMPLETE** (live Autopilot
-  inventory; Intune-first dependency enforced — a live managedDevice blocks
-  Autopilot deregistration; no Autopilot DELETE yet)
-- Intune Device Cleanup — **PARTIAL / READ-ONLY SAFETY WORKFLOW COMPLETE** (live
-  managed-device inventory; delete-effect classification for Retire/Wipe; pending
-  lifecycle blocked; no Intune DELETE yet). Intune Device Action: Delete may
-  cause Retire or Wipe on the client. No Entra `/devices` deletion.
+- Autopilot Cleanup — **IMPLEMENTED / DESTRUCTIVE WITH VERIFIED SAFETY GATE**
+  (v0.19: Autopilot device cleanup selects eligible registrations, reviews them
+  in Action Center, then deregisters by exact Autopilot object ID. Intune-first
+  is mandatory — only AutopilotIntuneCorrelation.ABSENT may execute; assigned
+  Autopilot users are unassigned before DELETE. No bulk serial
+  `deleteDevices`, no mutation retries, verification is exact-ID 404.
+  Intune managedDevice and Entra `/devices` records are not deleted.)
+- Intune Device Cleanup — **READ-ONLY SAFETY FOUNDATION** (live managed-device
+  inventory; delete-effect classification for Retire/Wipe; pending lifecycle
+  blocked; no Intune DELETE). Intune Device Action: Delete may cause Retire or
+  Wipe on the client. No Entra `/devices` deletion.
 
 ## Administrative utilities
 
