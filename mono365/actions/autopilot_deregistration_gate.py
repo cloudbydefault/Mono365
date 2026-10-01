@@ -97,17 +97,21 @@ def _target_set_mismatch(
 ) -> bool:
     frozen_ids = {device.autopilot_id.casefold() for device in scope.devices}
     seen: set[str] = set()
+    execution_ids: set[str] = set()
     for target in targets:
+        if target.target_type != "device":
+            return True
         object_id = target.object_id
-        if object_id is None:
+        if object_id is None or not object_id.strip():
+            return True
+        if not target.is_resolved:
             return True
         key = object_id.casefold()
         if key in seen:
             return True
         seen.add(key)
-        if key not in frozen_ids and target.live_device is not None:
-            return True
-    return not frozen_ids <= seen
+        execution_ids.add(key)
+    return execution_ids != frozen_ids
 
 
 def _ordered_targets(
@@ -120,18 +124,8 @@ def _ordered_targets(
         if target.object_id is not None
     }
     ordered: list[ActionTarget] = []
-    used: set[str] = set()
     for device in scope.devices:
         key = device.autopilot_id.casefold()
         if key in by_id:
             ordered.append(by_id[key])
-            used.add(key)
-    for target in targets:
-        object_id = target.object_id
-        if object_id is None:
-            ordered.append(target)
-            continue
-        if object_id.casefold() not in used:
-            ordered.append(target)
-            used.add(object_id.casefold())
     return tuple(ordered)
