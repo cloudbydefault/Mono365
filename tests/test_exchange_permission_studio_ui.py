@@ -13,6 +13,7 @@ from unittest.mock import MagicMock
 
 import pytest
 from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QCloseEvent
 from PyQt6.QtWidgets import QApplication, QLabel, QPushButton, QWidget
 
 from mono365.actions.definitions import (
@@ -141,7 +142,7 @@ def _operator() -> OperatorIdentity:
     )
 
 
-def _plan_for_scope(scope):
+def _plan_for_scope(scope, *, status: ActionStatus = ActionStatus.PREVIEW_READY):
     return ActionPlan(
         operation_id="op-studio",
         action_id=ACTION_MANAGE_SHARED_MAILBOX_PERMISSIONS,
@@ -151,8 +152,15 @@ def _plan_for_scope(scope):
         created_at=NOW,
         targets=plan_targets_for_scope(scope),
         risk_level=RiskLevel.SENSITIVE,
-        status=ActionStatus.PREVIEW_READY,
+        status=status,
         required_capabilities=frozenset(),
+    )
+
+
+def _owned_plan(status: ActionStatus, operation_id: str = "op-studio") -> ActionPlan:
+    return replace(
+        _plan_for_scope(_prepared_scope(), status=status),
+        operation_id=operation_id,
     )
 
 
@@ -571,7 +579,118 @@ def test_workflow_closed_clears_ownership(qapp) -> None:
     window = _partial_main_window()
     window._exchange_studio_prepare_pending = False
     window._exchange_studio_operation_id = "op-studio"
+    window._action_flow.plan = _owned_plan(ActionStatus.SUCCEEDED)
     window._exchange_studio.is_executing = MagicMock(return_value=False)
     window._on_exchange_studio_workflow_closed()
+    window._action_flow.clear_plan.assert_called_once()
     assert window._exchange_studio_operation_id is None
     window._exchange_studio.clear_operation_ownership.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "status",
+    [
+        ActionStatus.SUCCEEDED,
+        ActionStatus.PARTIAL,
+        ActionStatus.UNCERTAIN,
+        ActionStatus.FAILED,
+        ActionStatus.PREVIEW_READY,
+    ],
+)
+def test_studio_owned_finished_plan_cleared_on_close(qapp, status: ActionStatus) -> None:
+    window = _partial_main_window()
+    plan = _owned_plan(status)
+    window._exchange_studio_operation_id = plan.operation_id
+    window._action_flow.plan = plan
+    window._exchange_studio.is_executing = MagicMock(return_value=False)
+    window._on_exchange_studio_workflow_closed()
+    window._action_flow.clear_plan.assert_called_once()
+    assert window._exchange_studio_operation_id is None
+
+
+def test_executing_studio_close_blocked_no_workflow_release(qapp) -> None:
+    studio = ExchangePermissionStudio()
+    studio._executing = True
+    emitted: list[int] = []
+    studio.workflow_closed.connect(lambda: emitted.append(1))
+    event = QCloseEvent()
+    studio.closeEvent(event)
+    assert not event.isAccepted()
+    assert emitted == []
+
+
+def test_busy_actionflow_skips_plan_release_on_studio_close(qapp) -> None:
+    window = _partial_main_window()
+    plan = _owned_plan(ActionStatus.SUCCEEDED)
+    window._exchange_studio_operation_id = plan.operation_id
+    window._action_flow.plan = plan
+    window._action_flow.busy = True
+    window._exchange_studio.is_executing = MagicMock(return_value=False)
+    window._on_exchange_studio_workflow_closed()
+    window._action_flow.clear_plan.assert_not_called()
+
+
+def test_unrelated_staged_plan_not_cleared_on_studio_close(qapp) -> None:
+    window = _partial_main_window()
+    window._exchange_studio_operation_id = None
+    window._action_flow.plan = ActionPlan(
+        operation_id="revoke-op",
+        action_id=ACTION_REVOKE_SESSIONS,
+        action_label="Revoke",
+        tenant_id=TENANT,
+        operator=_operator(),
+        created_at=NOW,
+        targets=(),
+        risk_level=RiskLevel.SENSITIVE,
+        status=ActionStatus.PREVIEW_READY,
+        required_capabilities=frozenset(),
+    )
+    window._exchange_studio.is_executing = MagicMock(return_value=False)
+    window._on_exchange_studio_workflow_closed()
+    window._action_flow.clear_plan.assert_not_called()
+
+
+def test_stale_operation_id_does_not_clear_mismatched_plan(qapp) -> None:
+    window = _partial_main_window()
+    window._exchange_studio_operation_id = "stale-op"
+    window._action_flow.plan = _owned_plan(ActionStatus.SUCCEEDED, operation_id="live-op")
+    window._exchange_studio.is_executing = MagicMock(return_value=False)
+    window._on_exchange_studio_workflow_closed()
+    window._action_flow.clear_plan.assert_not_called()
+    assert window._exchange_studio_operation_id is None
+
+
+def test_reopen_after_results_close_opens_clean(tmp_path: Path, qapp) -> None:
+    paths = AppPaths(tmp_path / "app")
+    paths.ensure_directories()
+    window = MainWindow(paths, SettingsStore(paths.settings_file))
+    plan = _owned_plan(ActionStatus.SUCCEEDED)
+    window._exchange_studio_operation_id = plan.operation_id
+    window._exchange_studio.set_operation_id(plan.operation_id)
+    window._action_flow._plan = plan
+    window._on_exchange_studio_workflow_closed()
+    assert window._action_flow.plan is None
+    assert window._exchange_studio_operation_id is None
+    blocked: list[str] = []
+    original = window._exchange_studio.open_clean
+
+    def open_clean() -> None:
+        original()
+
+    window._exchange_studio.open_clean = MagicMock(side_effect=open_clean)
+    window._open_exchange_permission_studio()
+    window._exchange_studio.open_clean.assert_called_once()
+    window._exchange_studio.close()
+    window.close()
+
+
+def test_workflow_closed_does_not_touch_audit_store(qapp) -> None:
+    window = _partial_main_window()
+    audit = MagicMock()
+    window._audit_store = audit
+    plan = _owned_plan(ActionStatus.SUCCEEDED)
+    window._exchange_studio_operation_id = plan.operation_id
+    window._action_flow.plan = plan
+    window._exchange_studio.is_executing = MagicMock(return_value=False)
+    window._on_exchange_studio_workflow_closed()
+    audit.assert_not_called()

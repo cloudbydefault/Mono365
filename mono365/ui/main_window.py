@@ -54,6 +54,16 @@ from mono365.actions.definitions import (
 )
 from mono365.graph.capabilities import GraphCapability
 from mono365.actions.plan import ActionStatus
+
+_STUDIO_RELEASE_PLAN_STATUSES = frozenset(
+    {
+        ActionStatus.PREVIEW_READY,
+        ActionStatus.SUCCEEDED,
+        ActionStatus.PARTIAL,
+        ActionStatus.UNCERTAIN,
+        ActionStatus.FAILED,
+    }
+)
 from mono365.ui.action_state import ActionFlowController
 from mono365.ui.action_workflow import ActionConfirmDialog, ActionTargetChooserDialog, inform_action_blocked
 from mono365.ui.command_palette import CommandPalette
@@ -1259,9 +1269,34 @@ class MainWindow(QMainWindow):
             return plan.action_id == ACTION_MANAGE_SHARED_MAILBOX_PERMISSIONS
         return self._studio_owns_operation(plan.operation_id)
 
+    def _studio_owns_plan_for_lifecycle(self, plan) -> bool:
+        if plan is None:
+            return False
+        if self._studio_owns_operation(plan.operation_id):
+            return True
+        if self._exchange_studio_prepare_pending_flag():
+            return plan.action_id == ACTION_MANAGE_SHARED_MAILBOX_PERMISSIONS
+        return False
+
+    def _should_release_studio_owned_plan(self, plan) -> bool:
+        if plan is None or self._action_flow.busy:
+            return False
+        if not self._studio_owns_plan_for_lifecycle(plan):
+            return False
+        return plan.status in _STUDIO_RELEASE_PLAN_STATUSES
+
+    def _release_studio_owned_action_flow_plan_if_idle(self) -> None:
+        plan = self._action_flow.plan
+        if not self._should_release_studio_owned_plan(plan):
+            return
+        self._action_flow.clear_plan()
+        self._refresh_action_center()
+
     def _on_exchange_studio_workflow_closed(self) -> None:
-        if not self._exchange_studio.is_executing():
-            self._clear_exchange_studio_ownership()
+        if self._exchange_studio.is_executing():
+            return
+        self._release_studio_owned_action_flow_plan_if_idle()
+        self._clear_exchange_studio_ownership()
 
     def _studio_visible(self) -> bool:
         try:
