@@ -30,10 +30,16 @@ from mono365.actions.shared_mailbox_delegation import (
 )
 from mono365.actions.shared_mailbox_delegation_preview import plan_targets_for_scope
 from mono365.actions.targets import ActionTarget, ActionTargetOrigin
+from mono365.exchange.models import ExchangeDelegateSearchResult
 from mono365.graph.models import LiveUser, OperatorIdentity
 from mono365.ui.views.action_center import ActionCenterView
 from mono365.ui.views.exchange import ExchangeView
-from mono365.ui.views.shared_mailbox_permissions import SharedMailboxPermissionsView
+from mono365.ui.views.shared_mailbox_permissions import (
+    WORKFLOW_PAGE_DELEGATES,
+    WORKFLOW_PAGE_MAILBOXES,
+    WORKFLOW_PAGE_PERMISSIONS,
+    SharedMailboxPermissionsView,
+)
 from tests.autopilot_deregistration_fakes import live_autopilot
 from tests.shared_mailbox_delegation_fakes import (
     GENERATION,
@@ -52,6 +58,8 @@ from mono365.actions.shared_mailbox_delegation_prepare import (
 
 NOW = datetime(2026, 10, 1, 12, 0)
 OPERATOR = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+ALEX_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+TENANT_B = "22222222-2222-4222-8222-222222222222"
 
 
 @pytest.fixture(scope="module")
@@ -95,6 +103,150 @@ def test_automapping_only_for_new_full_access_grant(qapp) -> None:
     view._full_access.setCurrentIndex(2)
     view._sync_automapping()
     assert view._auto_mapping.isEnabled() is False
+    assert view._full_access.itemText(1) == "Add"
+    assert view._full_access.itemText(2) == "Remove"
+
+
+def _smb() -> object:
+    return mailbox(identity="SMB_TEST_MONO365", name="SMB_TEST_MONO365")
+
+
+def _alex_result() -> ExchangeDelegateSearchResult:
+    return ExchangeDelegateSearchResult(
+        exchange_identity="Alex Wilber",
+        display_name="Alex Wilber",
+        primary_smtp_address="AlexW@contoso.com",
+        user_principal_name="AlexW@contoso.com",
+        external_directory_object_id=ALEX_ID,
+        recipient_type_details="UserMailbox",
+        account_enabled=True,
+        user_type="Member",
+    )
+
+
+def _seed_mailbox(view: SharedMailboxPermissionsView):
+    selected = _smb()
+    view._mailboxes = [selected]
+    view._selected_mailbox_keys = [selected.exchange_identity.casefold()]
+    view._refresh_mailbox_table()
+    return selected
+
+
+def _seed_delegate(view: SharedMailboxPermissionsView) -> None:
+    view._delegate_selector._selected_order = [ALEX_ID]
+    view._delegate_selector._selected_users[ALEX_ID] = _alex_result()
+    view._on_delegate_selection_changed()
+
+
+def _step_label(view: SharedMailboxPermissionsView, index: int) -> QLabel:
+    return view._step_indicator._labels[index]
+
+
+def test_workflow_starts_on_mailboxes_page(qapp) -> None:
+    view = SharedMailboxPermissionsView()
+    assert view.workflow_page == WORKFLOW_PAGE_MAILBOXES
+    assert _step_label(view, 0).objectName() == "WorkflowStepActive"
+    assert _step_label(view, 1).objectName() == "WorkflowStepInactive"
+    assert not view._mailbox_continue.isEnabled()
+
+
+def test_mailbox_continue_enabled_after_selection(qapp) -> None:
+    view = SharedMailboxPermissionsView()
+    _seed_mailbox(view)
+    assert view._mailbox_continue.isEnabled()
+    view._mailbox_continue.click()
+    assert view.workflow_page == WORKFLOW_PAGE_DELEGATES
+    assert "1 shared mailbox selected" in view._delegate_mailbox_count.text()
+    assert "SMB_TEST_MONO365" in view._delegate_mailbox_names.text()
+    assert not view._delegate_continue.isEnabled()
+
+
+def test_delegate_continue_requires_confirmed_delegate(qapp) -> None:
+    view = SharedMailboxPermissionsView()
+    _seed_mailbox(view)
+    view.show_delegates_page()
+    assert not view._delegate_continue.isEnabled()
+    _seed_delegate(view)
+    assert view._delegate_continue.isEnabled()
+    assert "1 mailbox · 1 delegate" in view._delegate_footer_summary.text()
+
+
+def test_permissions_page_summaries_and_review(qapp) -> None:
+    view = SharedMailboxPermissionsView()
+    reviews: list[object] = []
+    view.review_requested.connect(reviews.append)
+    _seed_mailbox(view)
+    _seed_delegate(view)
+    view._delegate_continue.click()
+    assert view.workflow_page == WORKFLOW_PAGE_PERMISSIONS
+    assert _step_label(view, 2).objectName() == "WorkflowStepActive"
+    assert "SMB_TEST_MONO365" in view._permissions_mailbox_names.text()
+    assert "Alex Wilber" in view._permissions_delegate_names.text()
+    assert view._permissions_footer_summary.text() == "No permission changes selected"
+    view._full_access.setCurrentIndex(1)
+    assert "Add Full Access" in view._permissions_footer_summary.text()
+    view._review.click()
+    assert len(reviews) == 1
+    request = reviews[0]
+    assert request.full_access.operation is ExchangePermissionOperation.GRANT
+    assert request.delegate_identities[0].stable_identifier == ALEX_ID
+
+
+def test_back_and_forth_preserves_selections(qapp) -> None:
+    view = SharedMailboxPermissionsView()
+    _seed_mailbox(view)
+    _seed_delegate(view)
+    view._full_access.setCurrentIndex(1)
+    view._send_as.setCurrentIndex(2)
+    view.show_permissions_page()
+    view._permissions_back.click()
+    assert view.workflow_page == WORKFLOW_PAGE_DELEGATES
+    assert view._delegate_selector.has_confirmed_delegates()
+    assert ALEX_ID in view._delegate_selector._selected_order
+    view._delegates_back.click()
+    assert view.workflow_page == WORKFLOW_PAGE_MAILBOXES
+    assert view._selected_mailbox_keys == ["smb_test_mono365"]
+    view._mailbox_continue.click()
+    view._delegate_continue.click()
+    assert view.workflow_page == WORKFLOW_PAGE_PERMISSIONS
+    assert view._full_access.currentData() is ExchangePermissionOperation.GRANT
+    assert view._send_as.currentData() is ExchangePermissionOperation.REMOVE
+    assert view._delegate_selector.has_confirmed_delegates()
+
+
+def test_exchange_disconnect_resets_workflow(qapp) -> None:
+    view = SharedMailboxPermissionsView()
+    view.set_exchange_policy(connected=True, tenant_id=TENANT, exchange_epoch=1)
+    _seed_mailbox(view)
+    _seed_delegate(view)
+    view.show_permissions_page()
+    view.set_exchange_executable(False)
+    assert view.workflow_page == WORKFLOW_PAGE_MAILBOXES
+    assert view._selected_mailbox_keys == []
+    assert not view._delegate_selector.has_confirmed_delegates()
+    assert view._full_access.currentData() is ExchangePermissionOperation.NO_CHANGE
+
+
+def test_tenant_change_resets_workflow(qapp) -> None:
+    view = SharedMailboxPermissionsView()
+    view.set_exchange_policy(connected=True, tenant_id=TENANT, exchange_epoch=1)
+    _seed_mailbox(view)
+    _seed_delegate(view)
+    view.show_delegates_page()
+    view.set_exchange_policy(connected=True, tenant_id=TENANT_B, exchange_epoch=1)
+    assert view.workflow_page == WORKFLOW_PAGE_MAILBOXES
+    assert view._selected_mailbox_keys == []
+    assert not view._delegate_selector.has_confirmed_delegates()
+
+
+def test_delegate_page_defaults_to_live_search(qapp) -> None:
+    view = SharedMailboxPermissionsView()
+    _seed_mailbox(view)
+    view.show_delegates_page()
+    selector = view._delegate_selector
+    assert selector.delegate_mode == 0
+    assert selector._mode_stack.currentIndex() == 0
+    assert selector._paste_toggle.text() == "Paste multiple users…"
 
 
 def test_action_center_shared_mailbox_columns(qapp) -> None:

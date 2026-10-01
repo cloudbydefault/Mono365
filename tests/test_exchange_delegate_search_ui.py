@@ -34,13 +34,18 @@ from mono365.ui.exchange_delegate_search_state import (
     ExchangeDelegateSearchPayload,
 )
 from mono365.ui.exchange_delegate_selector import (
+    DELEGATE_MODE_PASTE,
+    DELEGATE_MODE_SEARCH,
     ExchangeDelegateSelectorWidget,
     delegate_result_selectable,
     target_identity_from_delegate,
 )
 from mono365.ui.main_window import MainWindow
 from mono365.ui.upn_resolver_state import UpnResolveCompletedPayload, UpnResolutionBatch
-from mono365.ui.views.shared_mailbox_permissions import SharedMailboxPermissionsView
+from mono365.ui.views.shared_mailbox_permissions import (
+    WORKFLOW_PAGE_DELEGATES,
+    SharedMailboxPermissionsView,
+)
 
 TENANT = "11111111-1111-4111-8111-111111111111"
 TENANT_B = "22222222-2222-4222-8222-222222222222"
@@ -132,6 +137,39 @@ def test_exchange_disconnected_disables_search_and_clears(qapp) -> None:
 def test_users_read_all_absent_keeps_search_enabled(selector) -> None:
     assert selector._search.isEnabled()
     assert selector._paste_toggle.isHidden()
+    assert selector.delegate_mode == DELEGATE_MODE_SEARCH
+
+
+def test_paste_mode_hidden_by_default(selector) -> None:
+    assert selector.delegate_mode == DELEGATE_MODE_SEARCH
+    assert selector._mode_stack.currentIndex() == DELEGATE_MODE_SEARCH
+    selector.show_paste_mode()
+    assert selector.delegate_mode == DELEGATE_MODE_SEARCH
+
+
+def test_paste_mode_opens_on_demand(qapp) -> None:
+    widget = ExchangeDelegateSelectorWidget()
+    widget.bind_services(MagicMock(), MagicMock())
+    _exchange_policy(widget)
+    _graph_policy(widget, users_read=True)
+    assert widget.delegate_mode == DELEGATE_MODE_SEARCH
+    assert not widget._paste_toggle.isHidden()
+    widget._paste_toggle.click()
+    assert widget.delegate_mode == DELEGATE_MODE_PASTE
+    widget._paste_back.click()
+    assert widget.delegate_mode == DELEGATE_MODE_SEARCH
+
+
+def test_losing_users_read_closes_paste_mode(qapp) -> None:
+    widget = ExchangeDelegateSelectorWidget()
+    widget.bind_services(MagicMock(), MagicMock())
+    _exchange_policy(widget)
+    _graph_policy(widget, users_read=True)
+    widget.show_paste_mode()
+    assert widget.delegate_mode == DELEGATE_MODE_PASTE
+    _graph_policy(widget, users_read=False)
+    assert widget.delegate_mode == DELEGATE_MODE_SEARCH
+    assert widget._paste_toggle.isHidden()
 
 
 def test_exchange_epoch_change_clears_selection(selector) -> None:
@@ -370,12 +408,13 @@ def test_live_and_bulk_dedupe_same_object(qapp) -> None:
 
 def test_shared_mailbox_view_continue_requires_delegate(qapp) -> None:
     view = SharedMailboxPermissionsView()
-    view._stack.setCurrentIndex(1)
+    view._stack.setCurrentIndex(WORKFLOW_PAGE_DELEGATES)
     assert not view._delegate_continue.isEnabled()
     view._delegate_selector._selected_order = [ALEX_ID]
     view._delegate_selector._selected_users[ALEX_ID] = _alex()
     view._update_delegate_continue()
     assert view._delegate_continue.isEnabled()
+    assert view.workflow_page == WORKFLOW_PAGE_DELEGATES
 
 
 def _connected_exchange(*, tenant_id: str = TENANT, epoch: int = 7):
