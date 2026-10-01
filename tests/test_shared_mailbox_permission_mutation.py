@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import re
+import shutil
+import subprocess
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -218,6 +221,99 @@ def test_worker_ps1_fixed_cmdlets_and_incremental_send_on_behalf() -> None:
     assert "Get-Mailbox" not in behalf_remove
     assert "$updated" not in behalf_remove
     assert "$current" not in behalf_remove
+
+
+@pytest.mark.parametrize(
+    ("operation", "cmdlet"),
+    (
+        ("grant_mailbox_full_access", "Add-MailboxPermission"),
+        ("remove_mailbox_full_access", "Remove-MailboxPermission"),
+        ("grant_recipient_send_as", "Add-RecipientPermission"),
+        ("remove_recipient_send_as", "Remove-RecipientPermission"),
+        ("grant_mailbox_send_on_behalf", "Set-Mailbox"),
+        ("remove_mailbox_send_on_behalf", "Set-Mailbox"),
+    ),
+)
+def test_worker_ps1_permission_mutations_suppress_cmdlet_output(
+    operation: str, cmdlet: str
+) -> None:
+    source = _WORKER.read_text(encoding="utf-8")
+    body = _case_body(source, operation)
+    assert cmdlet in body
+    assert re.search(rf"\$null\s*=\s*{cmdlet}", body)
+
+
+def test_worker_ps1_ok_request_requires_hashtable() -> None:
+    source = _WORKER.read_text(encoding="utf-8")
+    assert "[hashtable]$Result" in source
+
+
+def _pwsh_runtime_available() -> bool:
+    if shutil.which("pwsh") is None:
+        return False
+    try:
+        completed = subprocess.run(
+            ["pwsh", "-NoProfile", "-Command", "$true"],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return completed.returncode == 0
+
+
+def _run_pwsh(script: str) -> None:
+    completed = subprocess.run(
+        ["pwsh", "-NoProfile", "-Command", script],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    if completed.returncode != 0:
+        raise AssertionError(
+            completed.stderr.strip() or completed.stdout.strip() or "pwsh failed"
+        )
+
+
+@pytest.mark.skipif(not _pwsh_runtime_available(), reason="pwsh not available")
+def test_pwsh_grant_mailbox_full_access_returns_single_hashtable() -> None:
+    worker = _WORKER.resolve()
+    script = f"""
+$ErrorActionPreference = 'Stop'
+$env:MONO365_EXCHANGE_WORKER_SKIP_MAIN = '1'
+function Add-MailboxPermission {{ [PSCustomObject]@{{ User = 'delegate' }} }}
+. '{worker}'
+$result = Invoke-AllowedOperation -Operation 'grant_mailbox_full_access' -Arguments @{{
+    mailbox_identity = 'mb'
+    delegate_identity = 'delegate'
+}}
+if ($result -is [System.Array]) {{ throw 'result is Object[]' }}
+if ($result -isnot [hashtable]) {{ throw 'result is not hashtable' }}
+if (-not $result.granted) {{ throw 'missing granted key' }}
+"""
+    _run_pwsh(script)
+
+
+@pytest.mark.skipif(not _pwsh_runtime_available(), reason="pwsh not available")
+def test_pwsh_grant_recipient_send_as_returns_single_hashtable() -> None:
+    worker = _WORKER.resolve()
+    script = f"""
+$ErrorActionPreference = 'Stop'
+$env:MONO365_EXCHANGE_WORKER_SKIP_MAIN = '1'
+function Add-RecipientPermission {{ [PSCustomObject]@{{ Trustee = 'delegate' }} }}
+. '{worker}'
+$result = Invoke-AllowedOperation -Operation 'grant_recipient_send_as' -Arguments @{{
+    mailbox_identity = 'mb'
+    delegate_identity = 'delegate'
+}}
+if ($result -is [System.Array]) {{ throw 'result is Object[]' }}
+if ($result -isnot [hashtable]) {{ throw 'result is not hashtable' }}
+if (-not $result.granted) {{ throw 'missing granted key' }}
+"""
+    _run_pwsh(script)
 
 
 def test_worker_ps1_search_delegate_recipients_fixed_lookup_modes() -> None:

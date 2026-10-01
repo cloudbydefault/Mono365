@@ -48,6 +48,9 @@ from mono365.ui.exchange_permission_studio import (
     STUDIO_PAGE_RESULTS,
     STUDIO_PAGE_REVIEW,
     ExchangePermissionStudio,
+    _result_mark,
+    _result_state_label,
+    _verification_short,
 )
 from mono365.ui.main_window import MainWindow
 from mono365.ui.views.exchange import ExchangeView
@@ -694,3 +697,128 @@ def test_workflow_closed_does_not_touch_audit_store(qapp) -> None:
     window._exchange_studio.is_executing = MagicMock(return_value=False)
     window._on_exchange_studio_workflow_closed()
     audit.assert_not_called()
+
+
+def _result_target(
+    *,
+    permission_kind: ExchangePermissionKind = ExchangePermissionKind.SEND_ON_BEHALF,
+):
+    scope = _prepared_scope()
+    plan = _plan_for_scope(scope)
+    return replace(
+        plan.targets[0].target,
+        exchange_permission_kind=permission_kind.value,
+    )
+
+
+def _result_item(
+    outcome: TargetOutcome,
+    *,
+    verification: VerificationState,
+    requested_change: str = "Grant Full Access",
+    permission_kind: ExchangePermissionKind = ExchangePermissionKind.SEND_ON_BEHALF,
+) -> ActionTargetResult:
+    return ActionTargetResult(
+        target=_result_target(permission_kind=permission_kind),
+        outcome=outcome,
+        verification=verification,
+        requested_change=requested_change,
+    )
+
+
+def _studio_results_text(item: ActionTargetResult) -> str:
+    studio = ExchangePermissionStudio()
+    plan = _plan_for_scope(_prepared_scope())
+    execution = ActionExecutionResult(
+        operation_id=plan.operation_id,
+        action_id=plan.action_id,
+        status=ActionStatus.SUCCEEDED,
+        completed_at=NOW,
+        target_results=(item,),
+    )
+    studio.present_results(execution)
+    return studio._results_browser.toPlainText()
+
+
+def test_no_change_result_mark_is_neutral(qapp) -> None:
+    item = _result_item(
+        TargetOutcome.NO_CHANGE,
+        verification=VerificationState.NOT_APPLICABLE,
+        requested_change="No change",
+    )
+    assert _result_mark(item) == "–"
+
+
+def test_no_change_result_state_label(qapp) -> None:
+    item = _result_item(
+        TargetOutcome.NO_CHANGE,
+        verification=VerificationState.NOT_APPLICABLE,
+    )
+    assert _result_state_label(item) == "No change"
+
+
+def test_no_change_result_not_failure_mark(qapp) -> None:
+    item = _result_item(
+        TargetOutcome.NO_CHANGE,
+        verification=VerificationState.NOT_APPLICABLE,
+    )
+    assert _result_mark(item) != "✕"
+    text = _studio_results_text(item)
+    assert "✕" not in text
+    assert "no_change" not in text
+    assert "No change" in text
+
+
+def test_succeeded_grant_result_rendering(qapp) -> None:
+    item = _result_item(
+        TargetOutcome.SUCCEEDED,
+        verification=VerificationState.VERIFIED_SUCCESS,
+        requested_change="Grant Full Access",
+        permission_kind=ExchangePermissionKind.FULL_ACCESS,
+    )
+    assert _result_mark(item) == "✓"
+    assert _result_state_label(item) == "Added"
+    text = _studio_results_text(item)
+    assert "✓" in text
+    assert "Added" in text
+    assert "Verified" in text
+
+
+def test_succeeded_remove_result_rendering(qapp) -> None:
+    item = _result_item(
+        TargetOutcome.SUCCEEDED,
+        verification=VerificationState.VERIFIED_SUCCESS,
+        requested_change="Remove Send As",
+        permission_kind=ExchangePermissionKind.SEND_AS,
+    )
+    assert _result_state_label(item) == "Removed"
+    text = _studio_results_text(item)
+    assert "Removed" in text
+    assert "Verified" in text
+
+
+def test_failed_result_still_shows_failure_mark(qapp) -> None:
+    item = _result_item(
+        TargetOutcome.FAILED,
+        verification=VerificationState.UNCERTAIN,
+    )
+    assert _result_mark(item) == "✕"
+    assert "Failed" in _studio_results_text(item)
+
+
+def test_uncertain_result_still_shows_question_mark(qapp) -> None:
+    item = _result_item(
+        TargetOutcome.UNCERTAIN,
+        verification=VerificationState.UNCERTAIN,
+    )
+    assert _result_mark(item) == "?"
+    assert "?" in _studio_results_text(item)
+
+
+def test_skipped_result_still_shows_dash_mark(qapp) -> None:
+    item = _result_item(
+        TargetOutcome.SKIPPED,
+        verification=VerificationState.NOT_APPLICABLE,
+    )
+    assert _result_mark(item) == "–"
+    assert _verification_short(item) == "Skipped"
