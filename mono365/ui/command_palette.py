@@ -2,17 +2,22 @@
 
 from __future__ import annotations
 
+import logging
+
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
     QDialog,
     QLineEdit,
     QListWidget,
     QListWidgetItem,
+    QMessageBox,
     QVBoxLayout,
     QWidget,
 )
 
 from mono365.ui.commands import Command, CommandRegistry
+
+logger = logging.getLogger(__name__)
 
 
 class CommandPalette(QDialog):
@@ -62,5 +67,15 @@ class CommandPalette(QDialog):
         item = self.command_list.currentItem()
         if item is None:
             return
-        self._registry.execute(str(item.data(Qt.ItemDataRole.UserRole)))
+        command_id = str(item.data(Qt.ItemDataRole.UserRole))
+        try:
+            self._registry.execute(command_id)
+        except Exception:
+            logger.exception("Command execution failed: %s", command_id)
+            QMessageBox.warning(
+                self,
+                "Command failed",
+                "The selected command could not be completed.",
+            )
+            return
         self.accept()

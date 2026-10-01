@@ -35,6 +35,7 @@ class HomeView(QWidget):
     open_access_requested = pyqtSignal()
     open_devices_requested = pyqtSignal()
     open_tools_requested = pyqtSignal()
+    open_exchange_requested = pyqtSignal()
 
     def __init__(self) -> None:
         super().__init__()
@@ -59,7 +60,16 @@ class HomeView(QWidget):
         categories.addWidget(self._category_card("Identity", "Users and sign-in operations", self.open_identity_requested), 0, 0)
         categories.addWidget(self._category_card("Access", "Groups, packages, permissions", self.open_access_requested), 0, 1)
         categories.addWidget(self._category_card("Devices", "Entra and Intune devices", self.open_devices_requested), 1, 0)
-        categories.addWidget(self._category_card("Tools", "Utilities and comparisons", self.open_tools_requested), 1, 1)
+        categories.addWidget(
+            self._category_card(
+                "Exchange",
+                "Shared mailbox and recipient delegation",
+                self.open_exchange_requested,
+            ),
+            1,
+            1,
+        )
+        categories.addWidget(self._category_card("Tools", "Utilities and comparisons", self.open_tools_requested), 2, 0)
 
         quick = QLabel("Quick actions")
         quick.setObjectName("SectionTitle")
