@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtCore import QSignalBlocker, Qt, QTimer, pyqtSignal
 from PyQt6.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
@@ -33,6 +33,8 @@ from mono365.ui.upn_resolver_state import UpnResolverController
 _GROUP_ID_ROLE = Qt.ItemDataRole.UserRole + 1
 _ELIGIBILITY_ROLE = Qt.ItemDataRole.UserRole + 2
 _MEMBERSHIP_TABLE_MIN_HEIGHT = 330
+LIVE_GROUP_SEARCH_DEBOUNCE_MS = 300
+_EMPTY_SEARCH_STATUS = "Type to search groups."
 
 WORKFLOW_PAGE_USERS = 0
 WORKFLOW_PAGE_MEMBERSHIPS = 1
@@ -66,22 +68,35 @@ class _WorkflowStepIndicator(QWidget):
 
 class _GroupSelectionPanel(QGroupBox):
     selection_changed = pyqtSignal()
+    live_search_requested = pyqtSignal(str)
+    live_search_cleared = pyqtSignal()
 
-    def __init__(self, title: str, *, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        title: str,
+        *,
+        parent: QWidget | None = None,
+        debounce_ms: int = LIVE_GROUP_SEARCH_DEBOUNCE_MS,
+    ) -> None:
         super().__init__(title, parent)
         self._selected: set[str] = set()
         self._selected_order: list[str] = []
         self._exchange_group_ids: set[str] = set()
         self._blocked: set[str] = set()
         self._populating = False
+        self._debounce_ms = debounce_ms
 
         self._query = QLineEdit()
-        self._query.setPlaceholderText("Display name prefix…")
-        self._search = QPushButton("Search")
+        self._query.setPlaceholderText("Search groups…")
         self._show_all = QPushButton("Show all")
-        self._status = QLabel("Search for manageable groups.")
+        self._status = QLabel(_EMPTY_SEARCH_STATUS)
         self._status.setWordWrap(True)
         self._status.setObjectName("Muted")
+        self._debounce = QTimer(self)
+        self._debounce.setSingleShot(True)
+        self._debounce.timeout.connect(self._on_debounce_timeout)
+        self._query.textEdited.connect(self._on_query_edited)
+        self._query.returnPressed.connect(self._flush_live_search)
 
         self._table = QTableWidget(0, 4)
         self._table.setHorizontalHeaderLabels(
@@ -98,7 +113,6 @@ class _GroupSelectionPanel(QGroupBox):
 
         search_row = QHBoxLayout()
         search_row.addWidget(self._query, 1)
-        search_row.addWidget(self._search)
         search_row.addWidget(self._show_all)
 
         layout = QVBoxLayout(self)
@@ -123,10 +137,6 @@ class _GroupSelectionPanel(QGroupBox):
             self._table.setSizePolicy(policy)
 
     @property
-    def search_button(self) -> QPushButton:
-        return self._search
-
-    @property
     def show_all_button(self) -> QPushButton:
         return self._show_all
 
@@ -145,9 +155,48 @@ class _GroupSelectionPanel(QGroupBox):
         self._refresh_checks()
 
     def set_search_enabled(self, enabled: bool) -> None:
-        self._search.setEnabled(enabled)
         self._show_all.setEnabled(enabled)
         self._query.setEnabled(enabled)
+        if not enabled:
+            self.stop_live_search_timer()
+
+    def stop_live_search_timer(self) -> None:
+        self._debounce.stop()
+
+    def flush_pending_live_search(self) -> None:
+        """Run pending debounced search immediately (tests / Enter)."""
+        self._debounce.stop()
+        self._on_debounce_timeout()
+
+    def clear_query_without_live_search(self) -> None:
+        self.stop_live_search_timer()
+        with QSignalBlocker(self._query):
+            self._query.clear()
+
+    def set_searching_status(self, query: str) -> None:
+        self._status.setText(f'Searching for "{query}"…')
+
+    def _on_query_edited(self, _text: str) -> None:
+        needle = self._query.text().strip()
+        if not needle:
+            self.stop_live_search_timer()
+            self.live_search_cleared.emit()
+            return
+        self._debounce.start(self._debounce_ms)
+
+    def _on_debounce_timeout(self) -> None:
+        needle = self._query.text().strip()
+        if needle:
+            self.live_search_requested.emit(needle)
+
+    def _flush_live_search(self) -> None:
+        needle = self._query.text().strip()
+        if not needle:
+            self.stop_live_search_timer()
+            self.live_search_cleared.emit()
+            return
+        self._debounce.stop()
+        self.live_search_requested.emit(needle)
 
     def set_blocked_ids(self, blocked: frozenset[str]) -> None:
         self._blocked = {value.casefold() for value in blocked}
@@ -188,12 +237,19 @@ class _GroupSelectionPanel(QGroupBox):
             self._table.setItem(row_index, 2, QTableWidgetItem(row.status_label))
             self._table.setItem(row_index, 3, QTableWidgetItem(row.classification_label))
         self._populating = False
+        if not rows:
+            self._status.setText("No groups found.")
+            return
         suffix = "" if complete else " · Results may be incomplete."
         self._status.setText(f"{len(rows)} groups returned.{suffix}")
 
-    def clear_results(self) -> None:
+    def clear_visible_results(self) -> None:
+        """Clear table rows only; selections remain authoritative."""
         self._table.setRowCount(0)
-        self._status.setText("Search for manageable groups.")
+        self._status.setText(_EMPTY_SEARCH_STATUS)
+
+    def clear_results(self) -> None:
+        self.clear_visible_results()
 
     def prune_exchange_selections(self) -> bool:
         removed = False
@@ -407,14 +463,20 @@ class ManageGroupMembershipsView(QWidget):
     ) -> None:
         self._controller = group_search
         self._user_selector.bind_controller(user_resolver)
-        self._add_panel.search_button.clicked.connect(
-            lambda: self._start_search(GroupSearchPanel.ADD)
+        self._add_panel.live_search_requested.connect(
+            lambda query: self._on_live_search(GroupSearchPanel.ADD, query)
+        )
+        self._add_panel.live_search_cleared.connect(
+            lambda: self._on_live_search_cleared(GroupSearchPanel.ADD)
         )
         self._add_panel.show_all_button.clicked.connect(
             lambda: self._start_show_all(GroupSearchPanel.ADD)
         )
-        self._remove_panel.search_button.clicked.connect(
-            lambda: self._start_search(GroupSearchPanel.REMOVE)
+        self._remove_panel.live_search_requested.connect(
+            lambda query: self._on_live_search(GroupSearchPanel.REMOVE, query)
+        )
+        self._remove_panel.live_search_cleared.connect(
+            lambda: self._on_live_search_cleared(GroupSearchPanel.REMOVE)
         )
         self._remove_panel.show_all_button.clicked.connect(
             lambda: self._start_show_all(GroupSearchPanel.REMOVE)
@@ -440,6 +502,8 @@ class ManageGroupMembershipsView(QWidget):
         self._user_selector.focus_input()
 
     def on_page_hidden(self) -> None:
+        self._add_panel.stop_live_search_timer()
+        self._remove_panel.stop_live_search_timer()
         self._user_selector.invalidate_pending()
         if self._controller is not None:
             self._controller.invalidate_pending()
@@ -461,8 +525,17 @@ class ManageGroupMembershipsView(QWidget):
             tenant_id=tenant_id,
         )
         if not connected or not users_read:
+            self._add_panel.stop_live_search_timer()
+            self._remove_panel.stop_live_search_timer()
+            if self._controller is not None:
+                self._controller.invalidate_pending()
             self._clear_group_selections()
             self.show_users_page()
+        elif self._user_selector._batch_stale:
+            self._add_panel.stop_live_search_timer()
+            self._remove_panel.stop_live_search_timer()
+            if self._controller is not None:
+                self._controller.invalidate_pending()
         elif self._user_selector._batch_stale:
             self.show_users_page()
         self._update_groups_policy()
@@ -553,21 +626,31 @@ class ManageGroupMembershipsView(QWidget):
         self._add_panel.set_search_enabled(enabled)
         self._remove_panel.set_search_enabled(enabled)
 
-    def _start_search(self, panel: GroupSearchPanel) -> None:
+    def _panel_view(self, panel: GroupSearchPanel) -> _GroupSelectionPanel:
+        return self._add_panel if panel is GroupSearchPanel.ADD else self._remove_panel
+
+    def _on_live_search(self, panel: GroupSearchPanel, query: str) -> None:
         if self._controller is None:
             return
-        target_panel = self._add_panel if panel is GroupSearchPanel.ADD else self._remove_panel
+        panel_view = self._panel_view(panel)
+        panel_view.set_searching_status(query)
         try:
-            self._controller.search(panel, target_panel.query)
+            self._controller.search(panel, query)
         except ValueError as error:
-            target_panel._status.setText(str(error))
+            panel_view._status.setText(str(error))
+
+    def _on_live_search_cleared(self, panel: GroupSearchPanel) -> None:
+        if self._controller is not None:
+            self._controller.invalidate_panel(panel)
+        self._panel_view(panel).clear_visible_results()
 
     def _start_show_all(self, panel: GroupSearchPanel) -> None:
         if self._controller is None:
             return
-        panel_view = (
-            self._add_panel if panel is GroupSearchPanel.ADD else self._remove_panel
-        )
+        panel_view = self._panel_view(panel)
+        panel_view.stop_live_search_timer()
+        self._controller.invalidate_panel(panel)
+        panel_view.clear_query_without_live_search()
         panel_view.set_loading_all()
         try:
             self._controller.show_all(panel)
@@ -577,11 +660,11 @@ class ManageGroupMembershipsView(QWidget):
     def _search_completed(self, payload: object) -> None:
         if not isinstance(payload, GroupSearchCompletedPayload):
             return
-        panel = (
-            self._add_panel
-            if payload.panel is GroupSearchPanel.ADD
-            else self._remove_panel
-        )
+        panel = self._panel_view(payload.panel)
+        if payload.query.strip():
+            current = panel.query.strip().casefold()
+            if payload.query.strip().casefold() != current:
+                return
         panel.populate_rows(payload.rows, complete=payload.complete)
         self._sync_mutual_exclusion()
 

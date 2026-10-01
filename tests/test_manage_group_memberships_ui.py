@@ -317,7 +317,7 @@ def test_access_view_stacks_manage_page(qapp) -> None:
 
 def test_search_disabled_without_confirmed_users(qapp) -> None:
     view = ManageGroupMembershipsView()
-    assert not view._add_panel._search.isEnabled()
+    assert not view._add_panel._query.isEnabled()
 
 
 def test_search_enabled_after_exact_resolve(qapp) -> None:
@@ -326,7 +326,7 @@ def test_search_enabled_after_exact_resolve(qapp) -> None:
     _policy(view)
     row = row_from_live_user("r1", "User", _live(), status=UpnResolutionStatus.EXACT)
     _resolve_exact(view, row)
-    assert view._add_panel._search.isEnabled()
+    assert view._add_panel._query.isEnabled()
 
 
 def test_suggested_row_not_action_user(qapp) -> None:
