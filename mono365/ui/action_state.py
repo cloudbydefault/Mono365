@@ -12,11 +12,21 @@ from mono365.actions.audit import ActionAuditStore
 from mono365.actions.definitions import (
     ACTION_COPY_GROUP_MEMBERSHIPS,
     ACTION_CREATE_TAP,
+    ACTION_MANAGE_GROUP_MEMBERSHIPS,
     ACTION_OFFBOARD_USERS,
     ACTION_RESET_PASSWORD,
     build_default_registry,
 )
 from mono365.actions.group_copy_preview import format_group_copy_preview_summary
+from mono365.actions.group_management_preview import format_group_management_preview_summary
+from mono365.actions.group_membership_management import (
+    GroupMembershipManagementScope,
+    GroupMembershipManagementTarget,
+)
+from mono365.actions.group_membership_management_prepare import (
+    build_group_membership_management_scope,
+    scope_requires_exchange as management_scope_requires_exchange,
+)
 from mono365.actions.group_membership_copy import (
     GroupMembershipCopyDirection,
     GroupMembershipCopyScope,
@@ -137,6 +147,7 @@ class PreparationResult:
     plan: ActionPlan
     preflight: ActionPreflight
     group_copy_scope: GroupMembershipCopyScope | None = None
+    group_management_scope: GroupMembershipManagementScope | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -197,7 +208,7 @@ class ActionFlowController(QObject):
         self._offboarding_discovery_token = 0
         self._assisted_search_token = 0
         self._group_copy_scope: GroupMembershipCopyScope | None = None
-
+        self._group_management_scope: GroupMembershipManagementScope | None = None
     @property
     def plan(self) -> ActionPlan | None:
         return self._plan
@@ -351,6 +362,116 @@ class ActionFlowController(QObject):
     def clear_group_copy_configuration(self) -> None:
         self._group_copy_scope = None
 
+    @property
+    def group_management_scope(self) -> GroupMembershipManagementScope | None:
+        return self._group_management_scope
+
+    @property
+    def group_management_ready(self) -> bool:
+        plan = self._plan
+        if plan is None or plan.action_id != ACTION_MANAGE_GROUP_MEMBERSHIPS:
+            return True
+        if self._group_management_scope is None:
+            return False
+        if management_scope_requires_exchange(self._group_management_scope):
+            session = self._graph.session
+            if session is None:
+                return False
+            return exchange_cleanup_available(self._exchange, session.tenant_id)
+        return True
+
+    @property
+    def group_management_preview_summary(self) -> str | None:
+        if self._group_management_scope is None:
+            return None
+        return format_group_management_preview_summary(self._group_management_scope)
+
+    def clear_group_management_configuration(self) -> None:
+        self._group_management_scope = None
+
+    def prepare_manage_group_memberships(
+        self,
+        targets: tuple[TargetIdentity, ...],
+        add_group_ids: tuple[str, ...],
+        remove_group_ids: tuple[str, ...],
+    ) -> None:
+        if self._busy:
+            raise ValueError(_BUSY_ACTION_MESSAGE)
+        session = self._require_session()
+        non_users = [
+            item for item in targets if item.target_type is not TargetType.USER
+        ]
+        if non_users:
+            raise ValueError(
+                "Manage group memberships supports user targets only. "
+                "Remove device or other targets from the basket."
+            )
+        if not targets:
+            raise ValueError("Select at least one user target.")
+
+        def operation() -> PreparationResult:
+            users_api = self._graph.graph_users()
+            client = self._graph.graph_client()
+            resolved: list[GroupMembershipManagementTarget] = []
+            for item in targets:
+                object_id = None
+                if item.user_hints and item.user_hints.object_id:
+                    object_id = item.user_hints.object_id
+                if object_id is None:
+                    resolution = self._graph.resolver.resolve(item) if self._graph.resolver else None
+                    if resolution is not None and resolution.live_user is not None:
+                        object_id = resolution.live_user.id
+                if object_id is None:
+                    raise ValueError(
+                        f"Target “{item.display_label}” could not be resolved to a live user."
+                    )
+                live = users_api.get(object_id)
+                resolved.append(
+                    GroupMembershipManagementTarget(
+                        object_id=live.id,
+                        display_name=live.display_name or item.display_label,
+                        user_principal_name=live.user_principal_name or item.primary_identifier,
+                    )
+                )
+            scope = build_group_membership_management_scope(
+                tenant_id=session.tenant_id,
+                users=users_api,
+                client=client,
+                targets=tuple(resolved),
+                add_group_ids=add_group_ids,
+                remove_group_ids=remove_group_ids,
+                exchange=self._exchange,
+            )
+            live_users = {
+                user.object_id.casefold(): users_api.get(user.object_id)
+                for user in scope.targets
+            }
+            plan = self._engine.create_manage_group_memberships_plan(
+                session,
+                scope,
+                live_users,
+            )
+            plan, preflight = self._engine.run_preflight(plan, session, users=users_api)
+            return PreparationResult(
+                plan=plan,
+                preflight=preflight,
+                group_management_scope=scope,
+            )
+
+        self._preparation_token += 1
+        self._last_execution = None
+        self._ephemeral.clear()
+        self.clear_password_reset_configuration()
+        self.clear_tap_configuration()
+        self.clear_offboarding_configuration()
+        self.clear_group_copy_configuration()
+        self.clear_group_management_configuration()
+        self._start_preparation(
+            operation,
+            generation=self._graph.generation,
+            worker_kind="prepare",
+        )
+
     def prepare_group_membership_copy(
         self,
         comparison: GroupComparisonResult,
@@ -393,6 +514,7 @@ class ActionFlowController(QObject):
         self.clear_tap_configuration()
         self.clear_offboarding_configuration()
         self.clear_group_copy_configuration()
+        self.clear_group_management_configuration()
         self._start_preparation(
             operation,
             generation=self._graph.generation,
@@ -473,6 +595,7 @@ class ActionFlowController(QObject):
         self.clear_tap_configuration()
         self.clear_offboarding_configuration()
         self.clear_group_copy_configuration()
+        self.clear_group_management_configuration()
         self._plan = self._engine.create_plan(action_id, session)
         self._preflight = None
         self.plan_changed.emit(self._plan)
@@ -641,6 +764,14 @@ class ActionFlowController(QObject):
                 "Group membership copy scope is missing. "
                 "Return to Compare User Groups and prepare the copy again."
             )
+        if (
+            plan.action_id == ACTION_MANAGE_GROUP_MEMBERSHIPS
+            and self._group_management_scope is None
+        ):
+            raise ValueError(
+                "Manage group memberships scope is missing. "
+                "Return to Access and prepare the review again."
+            )
         session = self._require_session()
         if session.tenant_id.casefold() != plan.tenant_id.casefold():
             raise ValueError("Authenticated tenant does not match the action plan.")
@@ -668,12 +799,18 @@ class ActionFlowController(QObject):
         )
         graph_client = (
             self._graph.graph_client()
-            if plan.action_id in {ACTION_OFFBOARD_USERS, ACTION_COPY_GROUP_MEMBERSHIPS}
+            if plan.action_id
+            in {ACTION_OFFBOARD_USERS, ACTION_COPY_GROUP_MEMBERSHIPS, ACTION_MANAGE_GROUP_MEMBERSHIPS}
             else None
         )
         group_copy_scope = (
             self._group_copy_scope
             if plan.action_id == ACTION_COPY_GROUP_MEMBERSHIPS
+            else None
+        )
+        group_management_scope = (
+            self._group_management_scope
+            if plan.action_id == ACTION_MANAGE_GROUP_MEMBERSHIPS
             else None
         )
 
@@ -691,6 +828,7 @@ class ActionFlowController(QObject):
             graph_client=graph_client,
             exchange=self._exchange,
             group_copy_scope=group_copy_scope,
+            group_management_scope=group_management_scope,
         )
         worker = _ActionWorker(
             lambda: self._run_execution(bound),
@@ -724,6 +862,7 @@ class ActionFlowController(QObject):
         self.clear_tap_configuration()
         self.clear_offboarding_configuration()
         self.clear_group_copy_configuration()
+        self.clear_group_management_configuration()
         if self._busy:
             self._set_busy(False)
         self.plan_changed.emit(None)
@@ -850,6 +989,7 @@ class ActionFlowController(QObject):
                 graph_client=bound.graph_client,
                 exchange=bound.exchange,
                 group_copy_scope=bound.group_copy_scope,
+                group_management_scope=bound.group_management_scope,
             )
             return self._finalize_execution(finished, execution, credentials)
         finally:
@@ -940,6 +1080,8 @@ class ActionFlowController(QObject):
         self._preflight = value.preflight
         if value.group_copy_scope is not None:
             self._group_copy_scope = value.group_copy_scope
+        if value.group_management_scope is not None:
+            self._group_management_scope = value.group_management_scope
         self._set_busy(False)
         self.plan_changed.emit(value.plan)
         self.preflight_changed.emit(value.preflight)
@@ -985,6 +1127,7 @@ class ActionFlowController(QObject):
         self.clear_tap_configuration()
         self.clear_offboarding_configuration()
         self.clear_group_copy_configuration()
+        self.clear_group_management_configuration()
         outcome = value
         if isinstance(value, ActionExecutionOutcome) and tap_copy:
             outcome = ActionExecutionOutcome(

@@ -24,7 +24,7 @@ Status definitions:
 
 ## Access and Exchange
 
-- Manage Group Memberships — **PLANNED**
+- Manage Group Memberships — **IMPLEMENTED** (v0.15: add/remove direct memberships for basket user targets; Microsoft Graph static groups and Exchange distribution / mail-enabled security groups when Exchange is connected; preview and typed GROUPS confirmation)
 - Manage Access Packages — **PLANNED**
 - Exchange Mailbox Permissions — **PLANNED**
 

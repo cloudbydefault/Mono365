@@ -43,6 +43,7 @@ from mono365.actions.definitions import (
     ACTION_COPY_GROUP_MEMBERSHIPS,
     ACTION_CREATE_TAP,
     ACTION_DISABLE_USERS,
+    ACTION_MANAGE_GROUP_MEMBERSHIPS,
     ACTION_OFFBOARD_USERS,
     ACTION_RESET_PASSWORD,
     ACTION_REVOKE_SESSIONS,
@@ -66,6 +67,7 @@ from mono365.ui.views.access import AccessView
 from mono365.ui.views.action_center import ActionCenterView
 from mono365.ui.views.activity import ActivityView
 from mono365.ui.group_compare_state import GroupCompareController
+from mono365.ui.group_management_state import GroupSearchController
 from mono365.ui.role_compare_state import EntraRoleCompareController
 from mono365.ui.device_resolver_state import DeviceResolverController
 from mono365.ui.upn_resolver_state import UpnResolverController
@@ -125,6 +127,23 @@ class MainWindow(QMainWindow):
             graph=self._graph_controller,
         )
         self._group_compare = GroupCompareController(graph_service)
+        self._group_search = GroupSearchController(
+            graph_service,
+            exchange_executable=self._exchange_executable_for_graph_tenant,
+        )
+        self._access_view = AccessView()
+        self._access_upn_resolver = UpnResolverController(graph_service)
+        self._access_view.manage_group_memberships_view.bind_services(
+            graph_service,
+            self._group_search,
+            user_resolver=self._access_upn_resolver,
+        )
+        self._access_view.manage_group_memberships_view.review_prepare_requested.connect(
+            self._handle_manage_group_memberships_prepare,
+        )
+        self._access_view.manage_group_memberships_view.user_selection_changed.connect(
+            self._on_manage_membership_users_changed,
+        )
         self._role_compare = EntraRoleCompareController(graph_service)
         self._upn_resolver = UpnResolverController(graph_service)
         self._device_resolver = DeviceResolverController(graph_service)
@@ -309,6 +328,9 @@ class MainWindow(QMainWindow):
             self._exchange_controller.disconnect_exchange
         )
         self._exchange_controller.state_changed.connect(self._refresh_exchange_settings)
+        self._exchange_controller.state_changed.connect(
+            self._sync_manage_group_exchange_binding
+        )
         self._exchange_controller.operation_started.connect(
             self._handle_exchange_operation_started
         )
@@ -400,6 +422,14 @@ class MainWindow(QMainWindow):
         )
         self._commands.register(
             Command(
+                command_id="access.manage_group_memberships",
+                label="Manage group memberships",
+                handler=self._open_manage_group_memberships,
+                keywords=("access", "groups", "membership", "add", "remove"),
+            )
+        )
+        self._commands.register(
+            Command(
                 command_id="action.offboard_users",
                 label="Offboard users",
                 handler=lambda: self._start_action(ACTION_OFFBOARD_USERS),
@@ -429,7 +459,7 @@ class MainWindow(QMainWindow):
         primary = (
             ("home", "Home", self._home_view),
             ("identities", "Identity", self._identities_view),
-            ("access", "Access", AccessView()),
+            ("access", "Access", self._access_view),
             ("devices", "Devices", self._devices_view),
             ("tools", "Tools", self._tools_view),
         )
@@ -716,6 +746,26 @@ class MainWindow(QMainWindow):
             lines.append(state.last_error)
         return tuple(lines)
 
+    def _refresh_manage_memberships_policy(self, session=None) -> None:
+        if session is None:
+            session = self._graph_controller.service.session
+        connected = session is not None and (
+            self._graph_controller.service.connection.state
+            in {
+                GraphConnectionState.CONNECTED,
+                GraphConnectionState.PERMISSION_LIMITED,
+            }
+        )
+        users_read = False
+        if session is not None:
+            users_read = GraphCapability.USERS_READ in session.granted_capabilities
+        self._access_view.manage_group_memberships_view.set_graph_policy(
+            connected=connected,
+            users_read=users_read,
+            graph_generation=self._graph_controller.service.generation,
+            tenant_id=session.tenant_id if session else None,
+        )
+
     def _refresh_upn_resolver_policy(self, session=None) -> None:
         if session is None:
             session = self._graph_controller.service.session
@@ -861,10 +911,60 @@ class MainWindow(QMainWindow):
         }
         self._tools_view.compare_groups_view.set_graph_connected(connected)
         self._tools_view.compare_entra_roles_view.set_graph_connected(connected)
+        self._refresh_manage_memberships_policy(session)
+        self._sync_manage_group_exchange_binding()
         self._refresh_compare_copy_policy(session)
         self._refresh_upn_resolver_policy(session)
         self._refresh_device_resolver_policy(session)
         self._refresh_entra_role_compare_policy(session)
+
+    def _exchange_executable_for_graph_tenant(self) -> bool:
+        from mono365.actions.offboarding_exchange import exchange_cleanup_available
+
+        session = self._graph_controller.service.session
+        if session is None:
+            return False
+        return exchange_cleanup_available(self._exchange_service, session.tenant_id)
+
+    def _sync_manage_group_exchange_binding(self) -> None:
+        self._access_view.manage_group_memberships_view.set_exchange_executable(
+            self._exchange_executable_for_graph_tenant()
+        )
+
+    def _open_manage_group_memberships(self) -> None:
+        self.navigate_to("access")
+        self._access_view.open_manage_group_memberships()
+        self._access_view.manage_group_memberships_view.focus_users_input()
+
+    def _on_manage_membership_users_changed(self) -> None:
+        plan = self._action_flow.plan
+        if plan is None or plan.action_id != ACTION_MANAGE_GROUP_MEMBERSHIPS:
+            return
+        self._action_flow.clear_plan()
+        self._action_center_view.show_plan(None, None)
+
+    def _handle_manage_group_memberships_prepare(
+        self,
+        targets: tuple[TargetIdentity, ...],
+        add_group_ids: tuple[str, ...],
+        remove_group_ids: tuple[str, ...],
+    ) -> None:
+        session = self._graph_controller.service.session
+        if session is None or not session.allows_production_actions:
+            inform_action_blocked(
+                self,
+                "Deployment authentication is required for production actions.",
+            )
+            return
+        try:
+            self._action_flow.prepare_manage_group_memberships(
+                targets,
+                add_group_ids,
+                remove_group_ids,
+            )
+        except ValueError as error:
+            inform_action_blocked(self, str(error))
+            return
 
     def _handle_compare_copy_prepare(self, direction, selected_group_ids) -> None:
         result = self._tools_view.compare_groups_view.comparison_result()
@@ -1120,6 +1220,13 @@ class MainWindow(QMainWindow):
             and preflight.ready_for_preview
         ):
             self.navigate_to("action_center")
+        if (
+            plan is not None
+            and plan.action_id == ACTION_MANAGE_GROUP_MEMBERSHIPS
+            and preflight is not None
+            and preflight.ready_for_preview
+        ):
+            self.navigate_to("action_center")
         self._maybe_prompt_password_reset_options(preflight)
         self._maybe_prompt_tap_options(preflight)
         self._maybe_prompt_offboarding_options(preflight)
@@ -1166,6 +1273,11 @@ class MainWindow(QMainWindow):
         if plan is not None and plan.action_id == ACTION_COPY_GROUP_MEMBERSHIPS:
             group_copy_summary = self._action_flow.group_copy_preview_summary
             group_copy_ready = self._action_flow.group_copy_ready
+        group_management_summary = None
+        group_management_ready = True
+        if plan is not None and plan.action_id == ACTION_MANAGE_GROUP_MEMBERSHIPS:
+            group_management_summary = self._action_flow.group_management_preview_summary
+            group_management_ready = self._action_flow.group_management_ready
         self._action_center_view.show_plan(
             self._action_flow.plan,
             self._action_flow.preflight,
@@ -1179,6 +1291,8 @@ class MainWindow(QMainWindow):
             offboarding_ready=offboarding_ready,
             group_copy_summary=group_copy_summary,
             group_copy_ready=group_copy_ready,
+            group_management_summary=group_management_summary,
+            group_management_ready=group_management_ready,
             assisted_resolution_available=self._assisted_resolution_available(),
         )
 
@@ -1297,6 +1411,7 @@ class MainWindow(QMainWindow):
             return
         offboarding_confirmation = None
         group_copy_confirmation = None
+        group_management_confirmation = None
         if plan.action_id == ACTION_OFFBOARD_USERS:
             from mono365.actions.offboarding_preview import (
                 format_offboarding_confirmation_summary,
@@ -1326,11 +1441,26 @@ class MainWindow(QMainWindow):
                     (group_copy_confirmation or "")
                     + "\n\nExchange Online membership changes are included."
                 )
+        if plan.action_id == ACTION_MANAGE_GROUP_MEMBERSHIPS:
+            from mono365.actions.group_membership_management_prepare import (
+                scope_requires_exchange as management_scope_requires_exchange,
+            )
+
+            group_management_confirmation = (
+                self._action_flow.group_management_preview_summary
+            )
+            scope = self._action_flow.group_management_scope
+            if scope is not None and management_scope_requires_exchange(scope):
+                group_management_confirmation = (
+                    (group_management_confirmation or "")
+                    + "\n\nExchange Online membership changes are included."
+                )
         dialog = ActionConfirmDialog(
             plan,
             self,
             offboarding_confirmation=offboarding_confirmation,
             group_copy_confirmation=group_copy_confirmation,
+            group_management_confirmation=group_management_confirmation,
         )
         if dialog.exec() != dialog.DialogCode.Accepted:
             return

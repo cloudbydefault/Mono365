@@ -17,6 +17,7 @@ from PyQt6.QtWidgets import (
 
 from mono365.actions.definitions import (
     ACTION_COPY_GROUP_MEMBERSHIPS,
+    ACTION_MANAGE_GROUP_MEMBERSHIPS,
     ACTION_OFFBOARD_USERS,
 )
 from mono365.actions.targets import ActionTargetOrigin
@@ -171,6 +172,8 @@ class ActionCenterView(QWidget):
         offboarding_ready: bool = True,
         group_copy_summary: str | None = None,
         group_copy_ready: bool = True,
+        group_management_summary: str | None = None,
+        group_management_ready: bool = True,
         assisted_resolution_available: bool = False,
     ) -> None:
         self._busy = busy
@@ -199,6 +202,8 @@ class ActionCenterView(QWidget):
             scope_parts.append(offboarding_summary)
         if group_copy_summary:
             scope_parts.append(group_copy_summary)
+        if group_management_summary:
+            scope_parts.append(group_management_summary)
         self._set_scope_preview("\n\n".join(scope_parts) if scope_parts else None)
 
         if plan.action_id == "identity.revoke_sessions":
@@ -239,7 +244,11 @@ class ActionCenterView(QWidget):
             self._populate_results(
                 execution.target_results,
                 show_step_column=plan.action_id
-                in {ACTION_OFFBOARD_USERS, ACTION_COPY_GROUP_MEMBERSHIPS},
+                in {
+                    ACTION_OFFBOARD_USERS,
+                    ACTION_COPY_GROUP_MEMBERSHIPS,
+                    ACTION_MANAGE_GROUP_MEMBERSHIPS,
+                },
             )
             self._results.show()
         else:
@@ -267,6 +276,7 @@ class ActionCenterView(QWidget):
             and tap_ready
             and offboarding_ready
             and group_copy_ready
+            and group_management_ready
             and not executing
             and not finished
         )
