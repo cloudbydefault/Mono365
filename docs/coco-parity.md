@@ -30,9 +30,12 @@ Status definitions:
 
 ## Device operations
 
-- Autopilot Assignment — **FOUNDATION** (current device targeting only)
-- Autopilot Cleanup — **FOUNDATION**
-- Intune Device Cleanup — **FOUNDATION**
+- Autopilot Assignment — **PARTIAL / READ-ONLY WORKFLOW COMPLETE** (live Autopilot
+  inventory; multi-device selection; exactly one target user; assign / reassign /
+  no-change classification; Action Center execution and Graph assignment mutation
+  intentionally pending pass 2)
+- Autopilot Cleanup — **FOUNDATION / PLANNED**
+- Intune Device Cleanup — **FOUNDATION / PLANNED**
 
 ## Administrative utilities
 

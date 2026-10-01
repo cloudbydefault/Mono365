@@ -1,31 +1,110 @@
-"""Current snapshot device inventory and targeting workspace."""
+"""Devices hub and stacked device workflows."""
 
 from __future__ import annotations
 
+from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import (
-    QAbstractItemView,
-    QHBoxLayout,
+    QFrame,
     QLabel,
-    QLineEdit,
     QPushButton,
-    QTableWidget,
-    QTableWidgetItem,
+    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
 
-from mono365.current_data.devices import CurrentDeviceRepository
-from mono365.current_data.models import DeviceSummary
-from mono365.graph.models import LiveTargetResolution
 from mono365.graph.store import LiveResolutionStore
-from mono365.targets.models import TargetIdentity
 from mono365.targets.selection import TargetSelectionStore
 from mono365.ui.current_data_state import CurrentDataController
 from mono365.ui.graph_state import GraphStateController
-from mono365.ui.targets import TargetBasketDialog
+from mono365.ui.views.autopilot_assignment import AutopilotAssignmentView
+from mono365.ui.views.device_inventory import DeviceInventoryView
+
+
+class DevicesHubPage(QWidget):
+    inventory_requested = pyqtSignal()
+    autopilot_assignment_requested = pyqtSignal()
+
+    def __init__(self) -> None:
+        super().__init__()
+        title = QLabel("Devices")
+        title.setObjectName("PageTitle")
+        description = QLabel(
+            "Device inventory, Autopilot assignment, and planned cleanup utilities."
+        )
+        description.setObjectName("Muted")
+        description.setWordWrap(True)
+        inventory_card = self._utility_card(
+            "Device inventory",
+            "Browse current device records and live resolution evidence.",
+            self.inventory_requested.emit,
+            enabled=True,
+        )
+        autopilot_card = self._utility_card(
+            "Autopilot assignment",
+            "Assign one user to one or more Windows Autopilot devices.",
+            self.autopilot_assignment_requested.emit,
+            enabled=True,
+        )
+        autopilot_cleanup_card = self._planned_card(
+            "Autopilot device cleanup",
+            "Planned",
+        )
+        intune_cleanup_card = self._planned_card(
+            "Intune device cleanup",
+            "Planned",
+        )
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(32, 30, 32, 30)
+        layout.setSpacing(12)
+        layout.addWidget(title)
+        layout.addWidget(description)
+        layout.addWidget(autopilot_card)
+        layout.addWidget(autopilot_cleanup_card)
+        layout.addWidget(intune_cleanup_card)
+        layout.addWidget(inventory_card)
+        layout.addStretch()
+
+    def _utility_card(self, title: str, detail: str, handler, *, enabled: bool) -> QFrame:
+        frame = QFrame()
+        frame.setObjectName("Panel")
+        heading = QLabel(title)
+        heading.setObjectName("PanelValue")
+        body = QLabel(detail)
+        body.setObjectName("Muted")
+        body.setWordWrap(True)
+        button = QPushButton("Open")
+        button.setEnabled(enabled)
+        button.clicked.connect(handler)
+        inner = QVBoxLayout(frame)
+        inner.setContentsMargins(16, 14, 16, 14)
+        inner.setSpacing(8)
+        inner.addWidget(heading)
+        inner.addWidget(body)
+        inner.addWidget(button, alignment=Qt.AlignmentFlag.AlignLeft)
+        return frame
+
+    def _planned_card(self, title: str, detail: str) -> QFrame:
+        frame = QFrame()
+        frame.setObjectName("Panel")
+        heading = QLabel(title)
+        heading.setObjectName("PanelValue")
+        body = QLabel(detail)
+        body.setObjectName("Muted")
+        body.setWordWrap(True)
+        button = QPushButton("Planned")
+        button.setEnabled(False)
+        inner = QVBoxLayout(frame)
+        inner.setContentsMargins(16, 14, 16, 14)
+        inner.setSpacing(8)
+        inner.addWidget(heading)
+        inner.addWidget(body)
+        inner.addWidget(button, alignment=Qt.AlignmentFlag.AlignLeft)
+        return frame
 
 
 class DevicesView(QWidget):
+    """Stacked Devices hub, inventory, and Autopilot assignment."""
+
     def __init__(
         self,
         controller: CurrentDataController,
@@ -34,173 +113,44 @@ class DevicesView(QWidget):
         graph: GraphStateController | None = None,
     ) -> None:
         super().__init__()
-        self._controller = controller
-        self._targets = targets
         self._graph = graph
-        self._repository: CurrentDeviceRepository | None = None
-        self._visible_devices: tuple[DeviceSummary, ...] = ()
-        self._resolutions: dict[tuple[object, str], LiveTargetResolution] = {}
-
-        heading = QLabel("Devices")
-        heading.setObjectName("PageTitle")
-        self.search_input = QLineEdit()
-        self.search_input.setPlaceholderText(
-            "Search device name, serial, IDs, or associated UPN…"
+        self._stack = QStackedWidget()
+        self._hub = DevicesHubPage()
+        self.device_inventory_view = DeviceInventoryView(
+            controller,
+            targets,
+            resolutions,
+            graph,
         )
-        self.selected_button = QPushButton("Selected: 0")
-        refresh_button = QPushButton("Refresh")
-        toolbar = QHBoxLayout()
-        toolbar.addWidget(self.search_input, 1)
-        toolbar.addWidget(self.selected_button)
-        toolbar.addWidget(refresh_button)
-
-        self.status = QLabel("Load current device snapshots to begin.")
-        self.status.setObjectName("Muted")
-        self.live_status = QLabel("LIVE MICROSOFT GRAPH · Not validated")
-        self.live_status.setObjectName("Muted")
-        self.live_status.setWordWrap(True)
-        self.table = QTableWidget(0, 8)
-        self.table.setHorizontalHeaderLabels(
-            (
-                "Device",
-                "Platform / OS",
-                "Primary user",
-                "Compliance",
-                "Ownership",
-                "Serial",
-                "Last sync",
-                "Snapshot",
-            )
+        self.autopilot_assignment_view = AutopilotAssignmentView()
+        self._stack.addWidget(self._hub)
+        self._stack.addWidget(self.device_inventory_view)
+        self._stack.addWidget(self.autopilot_assignment_view)
+        self._hub.inventory_requested.connect(self.open_device_inventory)
+        self._hub.autopilot_assignment_requested.connect(self.open_autopilot_assignment)
+        self.device_inventory_view.back_requested.connect(self._leave_inventory)
+        self.autopilot_assignment_view.back_requested.connect(
+            self._leave_autopilot_assignment
         )
-        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
-        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.table.horizontalHeader().setStretchLastSection(True)
-        add_button = QPushButton("Add selected rows to Targets")
-
-        footer = QHBoxLayout()
-        footer.addWidget(add_button)
-        footer.addStretch()
-
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(32, 30, 32, 30)
-        layout.addWidget(heading)
-        layout.addLayout(toolbar)
-        layout.addWidget(self.status)
-        layout.addWidget(self.live_status)
-        layout.addWidget(self.table, 1)
-        layout.addLayout(footer)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self._stack)
 
-        self.search_input.textChanged.connect(self._filter)
-        self.table.itemSelectionChanged.connect(self._show_live_status)
-        add_button.clicked.connect(self._add_selected)
-        self.selected_button.clicked.connect(self._open_targets)
-        refresh_button.clicked.connect(controller.load_devices)
-        controller.devices_loaded.connect(self.set_repository)
-        controller.loading_started.connect(self._loading_started)
-        controller.loading_failed.connect(self._loading_failed)
-        targets.subscribe(self._targets_changed)
-        if resolutions is not None:
-            resolutions.subscribe(self._resolutions_changed)
+    def open_device_inventory(self) -> None:
+        self._stack.setCurrentWidget(self.device_inventory_view)
 
-    def set_repository(self, repository: CurrentDeviceRepository) -> None:
-        self._repository = repository
-        self.status.setText(
-            f"{len(repository.devices)} device records from current snapshots · "
-            "not authoritative live state"
-        )
-        self._filter()
+    def open_autopilot_assignment(self) -> None:
+        self._stack.setCurrentWidget(self.autopilot_assignment_view)
+        self.autopilot_assignment_view.show_devices_page()
+        self.autopilot_assignment_view.begin_inventory_load()
 
-    def _filter(self, _text: str = "") -> None:
-        if self._repository is None:
-            return
-        self._visible_devices = self._repository.search(self.search_input.text())
-        self.table.setRowCount(len(self._visible_devices))
-        for row, device in enumerate(self._visible_devices):
-            platform = " / ".join(
-                value for value in (device.platform, device.operating_system) if value
-            )
-            values = (
-                device.device_name or "—",
-                platform or "—",
-                device.associated_upn or "—",
-                device.compliance or "—",
-                device.ownership or "—",
-                device.serial_number or "—",
-                device.last_sync or "—",
-                device.provenance.captured_at.strftime("%Y-%m-%d %H:%M"),
-            )
-            for column, value in enumerate(values):
-                item = QTableWidgetItem(value)
-                item.setToolTip(
-                    f"Intune: {device.intune_device_id or 'Unavailable'}\n"
-                    f"Entra: {device.entra_device_id or 'Unavailable'}\n"
-                    f"Autopilot: {device.autopilot_object_id or 'Unavailable'}\n"
-                    f"Source: {device.provenance.family}"
-                )
-                self.table.setItem(row, column, item)
+    def _leave_inventory(self) -> None:
+        self._stack.setCurrentWidget(self._hub)
 
-    def _add_selected(self, _checked: bool = False) -> None:
-        rows = sorted({index.row() for index in self.table.selectedIndexes()})
-        targets: list[TargetIdentity] = []
-        for row in rows:
-            try:
-                targets.append(TargetIdentity.from_device(self._visible_devices[row]))
-            except ValueError:
-                continue
-        self._targets.add_many(targets)
+    def _leave_autopilot_assignment(self) -> None:
+        self.autopilot_assignment_view.on_page_hidden()
+        self._stack.setCurrentWidget(self._hub)
 
-    def _open_targets(self, _checked: bool = False) -> None:
-        TargetBasketDialog(self._targets, self, graph=self._graph).exec()
-
-    def _targets_changed(self, targets: tuple[TargetIdentity, ...]) -> None:
-        self.selected_button.setText(f"Selected: {len(targets)}")
-
-    def _resolutions_changed(
-        self,
-        resolutions: tuple[LiveTargetResolution, ...],
-    ) -> None:
-        self._resolutions = {
-            resolution.target.selection_key: resolution
-            for resolution in resolutions
-        }
-        self._show_live_status()
-
-    def _show_live_status(self) -> None:
-        rows = sorted({index.row() for index in self.table.selectedIndexes()})
-        if len(rows) != 1:
-            self.live_status.setText("LIVE MICROSOFT GRAPH · Not validated")
-            return
-        device = self._visible_devices[rows[0]]
-        try:
-            target = TargetIdentity.from_device(device)
-        except ValueError:
-            self.live_status.setText(
-                "LIVE MICROSOFT GRAPH · Insufficient snapshot identity"
-            )
-            return
-        resolution = self._resolutions.get(target.selection_key)
-        if resolution is None:
-            self.live_status.setText("LIVE MICROSOFT GRAPH · Not validated")
-            return
-        services = sorted({check.source for check in resolution.checks})
-        evidence_lines = [
-            check.message
-            for check in resolution.checks
-            if check.message
-        ]
-        detail = " · ".join(evidence_lines) if evidence_lines else "No extra evidence"
-        self.live_status.setText(
-            "LIVE MICROSOFT GRAPH · "
-            f"{resolution.status.value.replace('_', ' ').title()} · "
-            f"{', '.join(services) if services else 'No resolved service'} · "
-            f"Validated {resolution.resolved_at:%H:%M} · {detail}"
-        )
-
-    def _loading_started(self, operation: str) -> None:
-        if operation == "devices":
-            self.status.setText("Loading current device snapshots…")
-
-    def _loading_failed(self, operation: str, message: str) -> None:
-        if operation == "devices":
-            self.status.setText(f"Device data unavailable: {message}")
+    def on_section_hidden(self) -> None:
+        if self._stack.currentWidget() is self.autopilot_assignment_view:
+            self.autopilot_assignment_view.on_page_hidden()

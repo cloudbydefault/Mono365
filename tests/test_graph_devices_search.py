@@ -173,6 +173,48 @@ def test_autopilot_fields_parsed() -> None:
     assert matches[0].enrollment_state == "enrolled"
 
 
+def test_list_autopilot_devices_endpoint_and_capability() -> None:
+    client = RecordingClient({})
+    devices = GraphDevices(client)
+    row = {
+        "id": "ap-1",
+        "serialNumber": "S",
+        "groupTag": "t",
+        "userPrincipalName": "u@x.com",
+        "addressableUserName": "User Label",
+        "lastContactedDateTime": "2026-01-02T00:00:00Z",
+    }
+    with patch(
+        "mono365.graph.devices.fetch_collection_pages",
+        return_value=((row,), True),
+    ) as fetch:
+        result = devices.list_autopilot_devices()
+    path = fetch.call_args[0][1]
+    assert path.startswith("/deviceManagement/windowsAutopilotDeviceIdentities")
+    assert "$select=" in path
+    assert "$top=100" in path
+    assert fetch.call_args[1]["capability"] is GraphCapability.AUTOPILOT_DEVICES_READ
+    assert len(result) == 1
+    assert result[0].user_principal_name == "u@x.com"
+    assert result[0].addressable_user_name == "User Label"
+    assert result[0].last_contacted_date_time == "2026-01-02T00:00:00Z"
+
+
+def test_list_autopilot_incomplete_raises() -> None:
+    client = RecordingClient({})
+    devices = GraphDevices(client)
+    with patch(
+        "mono365.graph.devices.fetch_collection_pages",
+        return_value=((), False),
+    ):
+        try:
+            devices.list_autopilot_devices()
+        except Exception as exc:
+            assert "Incomplete" in type(exc).__name__
+        else:
+            raise AssertionError("expected incomplete query")
+
+
 def test_get_managed_and_autopilot_still_work() -> None:
     managed_client = RecordingClient(_managed_row(id="managed-1"))
     autopilot_client = RecordingClient(

@@ -122,6 +122,8 @@ class LiveAutopilotDevice:
     manufacturer: str | None = None
     model: str | None = None
     enrollment_state: str | None = None
+    addressable_user_name: str | None = None
+    last_contacted_date_time: str | None = None
 
 
 class ResolutionStatus(str, Enum):
