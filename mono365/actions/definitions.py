@@ -18,6 +18,14 @@ ACTION_MANAGE_ACCESS_PACKAGES = "access.manage_access_packages"
 ACTION_DEREGISTER_AUTOPILOT_DEVICES = "devices.autopilot_deregister"
 ACTION_DELETE_INTUNE_DEVICES = "devices.intune_delete"
 ACTION_MANAGE_SHARED_MAILBOX_PERMISSIONS = "exchange.shared_mailbox_permissions"
+ACTION_MANAGE_DISTRIBUTION_LIST_PERMISSIONS = "exchange.distribution_list_permissions"
+
+STUDIO_EXCHANGE_ACTION_IDS = frozenset(
+    {
+        ACTION_MANAGE_SHARED_MAILBOX_PERMISSIONS,
+        ACTION_MANAGE_DISTRIBUTION_LIST_PERMISSIONS,
+    }
+)
 
 DEVICE_ACTION_IDS = frozenset(
     {
@@ -88,6 +96,8 @@ def capabilities_for_action(action_id: str) -> frozenset[GraphCapability]:
             }
         )
     if action_id == ACTION_MANAGE_SHARED_MAILBOX_PERMISSIONS:
+        return frozenset({GraphCapability.USERS_READ})
+    if action_id == ACTION_MANAGE_DISTRIBUTION_LIST_PERMISSIONS:
         return frozenset({GraphCapability.USERS_READ})
     raise KeyError(f"Unknown action: {action_id}")
 
@@ -229,6 +239,18 @@ def build_default_registry() -> ActionRegistry:
         ActionDefinition(
             action_id=ACTION_MANAGE_SHARED_MAILBOX_PERMISSIONS,
             label="Manage shared mailbox permissions",
+            target_type="exchange_permission",
+            required_graph_scopes=required_scopes(GraphCapability.USERS_READ),
+            risk_level=RiskLevel.SENSITIVE,
+            supports_bulk=True,
+            preview_required=True,
+            supports_verification=True,
+        )
+    )
+    registry.register(
+        ActionDefinition(
+            action_id=ACTION_MANAGE_DISTRIBUTION_LIST_PERMISSIONS,
+            label="Manage distribution list permissions",
             target_type="exchange_permission",
             required_graph_scopes=required_scopes(GraphCapability.USERS_READ),
             risk_level=RiskLevel.SENSITIVE,

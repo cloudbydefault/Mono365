@@ -17,6 +17,7 @@ from mono365.ui.views.shared_mailbox_permissions import SharedMailboxPermissions
 
 class ExchangeHubPage(QWidget):
     shared_mailbox_permissions_requested = pyqtSignal()
+    distribution_list_permissions_requested = pyqtSignal()
 
     def __init__(self) -> None:
         super().__init__()
@@ -37,9 +38,10 @@ class ExchangeHubPage(QWidget):
         )
         dl_card = self._utility_card(
             "Distribution List permissions",
-            "Send As and Send on Behalf for distribution lists — planned v0.22.",
-            enabled=False,
-            handler=None,
+            "Grant or remove Send As and Send on Behalf for distribution lists "
+            "and mail-enabled security groups.",
+            enabled=True,
+            handler=self.distribution_list_permissions_requested.emit,
         )
         layout = QVBoxLayout(self)
         layout.setContentsMargins(32, 30, 32, 30)
@@ -80,6 +82,7 @@ class ExchangeHubPage(QWidget):
 
 class ExchangeView(QWidget):
     studio_requested = pyqtSignal()
+    distribution_list_studio_requested = pyqtSignal()
 
     def __init__(self) -> None:
         super().__init__()
@@ -89,6 +92,9 @@ class ExchangeView(QWidget):
         self._stack.addWidget(self._hub)
         self._stack.addWidget(self.shared_mailbox_permissions_view)
         self._hub.shared_mailbox_permissions_requested.connect(self.studio_requested.emit)
+        self._hub.distribution_list_permissions_requested.connect(
+            self.distribution_list_studio_requested.emit
+        )
         self.shared_mailbox_permissions_view.back_requested.connect(self._show_hub)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -96,6 +102,9 @@ class ExchangeView(QWidget):
 
     def open_shared_mailbox_permissions(self) -> None:
         self.studio_requested.emit()
+
+    def open_distribution_list_permissions(self) -> None:
+        self.distribution_list_studio_requested.emit()
 
     def _show_hub(self) -> None:
         self._stack.setCurrentWidget(self._hub)

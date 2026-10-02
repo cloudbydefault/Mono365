@@ -70,6 +70,9 @@ def fetch_distribution_group(
             else None
         ),
         is_dir_synced=bool(result.get("is_dir_synced")),
+        alias=(
+            str(result.get("alias")) if result.get("alias") else None
+        ),
     )
 
 

@@ -25,6 +25,9 @@ _READ_OPERATIONS = frozenset(
         "get_mailbox_full_access_permissions",
         "get_recipient_send_as_permissions",
         "get_mailbox_send_on_behalf_permissions",
+        "search_distribution_groups",
+        "list_distribution_groups",
+        "get_distribution_group_send_on_behalf_permissions",
     }
 )
 
@@ -38,6 +41,8 @@ _MUTATION_OPERATIONS = frozenset(
         "remove_recipient_send_as",
         "grant_mailbox_send_on_behalf",
         "remove_mailbox_send_on_behalf",
+        "grant_distribution_group_send_on_behalf",
+        "remove_distribution_group_send_on_behalf",
     }
 )
 

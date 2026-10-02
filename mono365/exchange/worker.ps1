@@ -51,6 +51,32 @@ function ConvertTo-DelegateSearchRow {
     }
 }
 
+function ConvertTo-DistributionGroupSearchRow {
+    param($Group)
+    $externalId = $null
+    if ($Group.ExternalDirectoryObjectId) {
+        $externalId = [string]$Group.ExternalDirectoryObjectId
+    }
+    $dirSynced = $false
+    if ($Group.IsDirSynced -eq $true) {
+        $dirSynced = $true
+    }
+    $dynamic = $false
+    if ([string]$Group.RecipientTypeDetails -match "Dynamic") {
+        $dynamic = $true
+    }
+    return @{
+        exchange_identity = [string]$Group.Identity
+        display_name = [string]$Group.DisplayName
+        alias = if ($Group.Alias) { [string]$Group.Alias } else { $null }
+        primary_smtp_address = if ($Group.PrimarySmtpAddress) { [string]$Group.PrimarySmtpAddress } else { $null }
+        external_directory_object_id = $externalId
+        recipient_type_details = [string]$Group.RecipientTypeDetails
+        is_dir_synced = $dirSynced
+        is_dynamic = $dynamic
+    }
+}
+
 function Test-IsRecipientNotFoundError {
     param(
         [System.Management.Automation.ErrorRecord]$ErrorRecord
@@ -157,6 +183,7 @@ function Invoke-AllowedOperation {
                 is_dynamic = $dynamic
                 external_directory_object_id = $externalId
                 is_dir_synced = $dirSynced
+                alias = if ($group.Alias) { [string]$group.Alias } else { $null }
             }
         }
         "get_distribution_group_members" {
@@ -368,6 +395,88 @@ function Invoke-AllowedOperation {
             }
             return @{ delegates = $delegates }
         }
+        "search_distribution_groups" {
+            $query = [string]$Arguments["query"]
+            if ([string]::IsNullOrWhiteSpace($query)) {
+                throw "query is required."
+            }
+            $limit = 25
+            if ($null -ne $Arguments["limit"]) {
+                $limit = [int]$Arguments["limit"]
+            }
+            if ($limit -lt 1) { $limit = 1 }
+            if ($limit -gt 25) { $limit = 25 }
+            $mapped = @()
+            if ($query.Contains("@")) {
+                try {
+                    $group = Get-DistributionGroup -Identity $query -ErrorAction Stop
+                }
+                catch {
+                    if (Test-IsRecipientNotFoundError -ErrorRecord $_) {
+                        return @{ groups = @() }
+                    }
+                    throw
+                }
+                $mapped += ConvertTo-DistributionGroupSearchRow -Group $group
+                return @{ groups = $mapped }
+            }
+            $groups = @(
+                Get-DistributionGroup `
+                    -Anr $query `
+                    -ResultSize $limit `
+                    -ErrorAction Stop
+            )
+            foreach ($group in $groups) {
+                $typeName = [string]$group.RecipientTypeDetails
+                if (
+                    $typeName -ne "MailUniversalDistributionGroup" -and
+                    $typeName -ne "MailUniversalSecurityGroup"
+                ) {
+                    continue
+                }
+                $mapped += ConvertTo-DistributionGroupSearchRow -Group $group
+                if ($mapped.Count -ge $limit) { break }
+            }
+            return @{ groups = $mapped }
+        }
+        "list_distribution_groups" {
+            $groups = @(
+                Get-DistributionGroup `
+                    -ResultSize Unlimited `
+                    -ErrorAction Stop
+            )
+            $mapped = @()
+            foreach ($group in $groups) {
+                $typeName = [string]$group.RecipientTypeDetails
+                if (
+                    $typeName -ne "MailUniversalDistributionGroup" -and
+                    $typeName -ne "MailUniversalSecurityGroup"
+                ) {
+                    continue
+                }
+                $mapped += ConvertTo-DistributionGroupSearchRow -Group $group
+            }
+            return @{ groups = $mapped }
+        }
+        "get_distribution_group_send_on_behalf_permissions" {
+            $identity = $Arguments["identity"]
+            if ([string]::IsNullOrWhiteSpace($identity)) {
+                throw "identity is required."
+            }
+            $group = Get-DistributionGroup -Identity $identity -ErrorAction Stop
+            $delegates = @()
+            if ($group.GrantSendOnBehalfTo) {
+                foreach ($delegate in @($group.GrantSendOnBehalfTo)) {
+                    $delegates += @{
+                        identity = [string]$delegate
+                        display_name = $null
+                        primary_smtp_address = $null
+                        external_directory_object_id = $null
+                    }
+                }
+            }
+            return @{ delegates = $delegates }
+        }
         "grant_mailbox_full_access" {
             $mailboxIdentity = $Arguments["mailbox_identity"]
             $delegateIdentity = $Arguments["delegate_identity"]
@@ -452,6 +561,30 @@ function Invoke-AllowedOperation {
             }
             $null = Set-Mailbox `
                 -Identity $mailboxIdentity `
+                -GrantSendOnBehalfTo @{Remove=$delegateIdentity} `
+                -ErrorAction Stop
+            return @{ removed = $true }
+        }
+        "grant_distribution_group_send_on_behalf" {
+            $groupIdentity = $Arguments["group_identity"]
+            $delegateIdentity = $Arguments["delegate_identity"]
+            if ([string]::IsNullOrWhiteSpace($groupIdentity) -or [string]::IsNullOrWhiteSpace($delegateIdentity)) {
+                throw "group_identity and delegate_identity are required."
+            }
+            $null = Set-DistributionGroup `
+                -Identity $groupIdentity `
+                -GrantSendOnBehalfTo @{Add=$delegateIdentity} `
+                -ErrorAction Stop
+            return @{ granted = $true }
+        }
+        "remove_distribution_group_send_on_behalf" {
+            $groupIdentity = $Arguments["group_identity"]
+            $delegateIdentity = $Arguments["delegate_identity"]
+            if ([string]::IsNullOrWhiteSpace($groupIdentity) -or [string]::IsNullOrWhiteSpace($delegateIdentity)) {
+                throw "group_identity and delegate_identity are required."
+            }
+            $null = Set-DistributionGroup `
+                -Identity $groupIdentity `
                 -GrantSendOnBehalfTo @{Remove=$delegateIdentity} `
                 -ErrorAction Stop
             return @{ removed = $true }

@@ -91,6 +91,7 @@ def test_registry_has_unique_v05_actions() -> None:
     )
     from mono365.actions.definitions import (
         ACTION_DELETE_INTUNE_DEVICES,
+        ACTION_MANAGE_DISTRIBUTION_LIST_PERMISSIONS,
         ACTION_MANAGE_SHARED_MAILBOX_PERMISSIONS,
     )
 
@@ -106,6 +107,7 @@ def test_registry_has_unique_v05_actions() -> None:
         ACTION_DEREGISTER_AUTOPILOT_DEVICES,
         ACTION_DELETE_INTUNE_DEVICES,
         ACTION_MANAGE_SHARED_MAILBOX_PERMISSIONS,
+        ACTION_MANAGE_DISTRIBUTION_LIST_PERMISSIONS,
     }
 
 

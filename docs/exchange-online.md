@@ -62,8 +62,25 @@ Full Access does not grant Send As; Send As does not grant mailbox access.
 Auto-mapping applies only when a **new** Full Access permission is granted;
 Mono365 does not remove and re-add an existing ACE to change AutoMapping.
 
-**Distribution list Send As / Send on Behalf** — planned v0.22 (Exchange hub
-card only).
+**Distribution list Send As / Send on Behalf (v0.22)** — manage per-delegate
+permissions on Exchange distribution groups and mail-enabled security groups
+(`MailUniversalDistributionGroup`, `MailUniversalSecurityGroup`) inside the same
+Exchange Permission Studio:
+
+- Send As via `Add-RecipientPermission` / `Remove-RecipientPermission`
+- Send on Behalf via incremental `Set-DistributionGroup -GrantSendOnBehalfTo @{Add=…}` / `@{Remove=…}`; unrelated delegates are not replaced
+- Full Access is not offered for distribution lists
+- Dynamic Distribution Groups are not supported and cannot be selected
+
+Discovery uses live allow-listed `Get-DistributionGroup`: ANR for partial
+name/alias search, or exact `-Identity` when the query contains `@`. Directory
+sync (`IsDirSynced`) is frozen as evidence only; it does not invent an
+on-premises mutation path. Delegates remain `UserMailbox` recipients resolved
+with the existing Exchange search. All mutations run through Studio review and
+typed confirmation (`EXCHANGE PERMISSIONS`). PowerShell test Graph auth can
+exercise discovery UI but cannot execute permission mutations. After a mutation,
+Mono365 rereads Send As (`Get-RecipientPermission`) and Send on Behalf
+(`Get-DistributionGroup GrantSendOnBehalfTo`) before claiming verified success.
 
 ## RBAC
 

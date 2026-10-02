@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from collections import OrderedDict
+from dataclasses import dataclass
 
-from PyQt6.QtCore import Qt, pyqtSignal
-from PyQt6.QtGui import QGuiApplication
+from PyQt6.QtCore import Qt, QTimer, pyqtSignal
+from PyQt6.QtGui import QGuiApplication, QKeyEvent
 from PyQt6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -33,6 +34,11 @@ from mono365.actions.plan import (
     TargetOutcome,
     VerificationState,
 )
+from mono365.actions.distribution_group_delegation import (
+    DYNAMIC_GROUP_UNSUPPORTED,
+    DistributionGroupDelegationGroup,
+    DistributionGroupDelegationScope,
+)
 from mono365.actions.shared_mailbox_delegation import (
     AUTOMAP_HELP,
     CONFIRMATION_TOKEN,
@@ -46,10 +52,18 @@ from mono365.actions.shared_mailbox_delegation import (
     permission_label,
 )
 from mono365.actions.shared_mailbox_delegation_prepare import load_shared_mailbox_inventory
+from mono365.exchange.distribution_group_permissions import group_type_label
+from mono365.exchange.models import ExchangeDistributionGroupSearchResult
 from mono365.exchange.session import ExchangeSessionService
 from mono365.graph.session import GraphSessionService
 from mono365.ui.exchange_delegate_search_state import ExchangeDelegateSearchController
 from mono365.ui.exchange_delegate_selector import ExchangeDelegateSelectorWidget
+from mono365.ui.exchange_distribution_group_search_state import (
+    LIVE_DISTRIBUTION_GROUP_SEARCH_DEBOUNCE_MS,
+    LIVE_DISTRIBUTION_GROUP_SEARCH_MIN_CHARS,
+    ExchangeDistributionGroupSearchController,
+    ExchangeDistributionGroupSearchPayload,
+)
 from mono365.ui.views.shared_mailbox_permissions import SharedMailboxReviewRequest
 
 STUDIO_PAGE_RESOURCES = 0
@@ -57,6 +71,14 @@ STUDIO_PAGE_DELEGATES = 1
 STUDIO_PAGE_PERMISSIONS = 2
 STUDIO_PAGE_REVIEW = 3
 STUDIO_PAGE_RESULTS = 4
+
+
+@dataclass(frozen=True, slots=True)
+class DistributionListReviewRequest:
+    groups: tuple[DistributionGroupDelegationGroup, ...]
+    delegate_identities: tuple
+    send_as: SharedMailboxPermissionChange
+    send_on_behalf: SharedMailboxPermissionChange
 
 def _permission_kind(value: str | None) -> ExchangePermissionKind:
     try:
@@ -87,6 +109,9 @@ class _StudioStepIndicator(QWidget):
             row.addWidget(label)
         row.addStretch()
         self.set_active(STUDIO_PAGE_RESOURCES)
+
+    def set_resource_label(self, text: str) -> None:
+        self._labels[0].setText(text)
 
     def set_active(self, index: int) -> None:
         for step_index, label in enumerate(self._labels):
@@ -231,15 +256,27 @@ class ExchangePermissionStudio(QDialog):
         self._invalidate_message = ""
         self._saved_size = None
         self._operation_id: str | None = None
+        self._groups: list[DistributionGroupDelegationGroup] = []
+        self._selected_group_keys: list[str] = []
+        self._group_search_hits: list[ExchangeDistributionGroupSearchResult] = []
+        self._group_search: ExchangeDistributionGroupSearchController | None = None
+        self._group_list_all_loading = False
+        self._resources_exchange_executable = True
+        self._group_search_timer = QTimer(self)
+        self._group_search_timer.setSingleShot(True)
+        self._group_search_timer.setInterval(LIVE_DISTRIBUTION_GROUP_SEARCH_DEBOUNCE_MS)
+        self._group_search_timer.timeout.connect(self._run_group_search)
 
         title = QLabel("Exchange Permission Studio")
         title.setObjectName("PageTitle")
+        self._title = title
         subtitle = QLabel(
             "Shared mailbox permissions. Prepare, confirm, and apply through the "
             "existing Exchange safety engine."
         )
         subtitle.setObjectName("Muted")
         subtitle.setWordWrap(True)
+        self._subtitle = subtitle
         self._banner = QLabel("")
         self._banner.setObjectName("Muted")
         self._banner.setWordWrap(True)
@@ -295,6 +332,54 @@ class ExchangePermissionStudio(QDialog):
         self._exchange = exchange
         self._delegate_selector.bind_services(delegate_search, user_resolver)
 
+    def bind_group_search(
+        self, group_search: ExchangeDistributionGroupSearchController
+    ) -> None:
+        self._group_search = group_search
+        group_search.search_completed.connect(self._on_group_search_completed)
+        group_search.search_failed.connect(self._on_group_search_failed)
+
+    def configure(self, resource_kind: ExchangeDelegationResourceKind) -> None:
+        self.resource_kind = resource_kind
+        self._apply_resource_mode()
+
+    def _is_distribution_list_mode(self) -> bool:
+        return self.resource_kind is ExchangeDelegationResourceKind.DISTRIBUTION_LIST
+
+    def _apply_resource_mode(self) -> None:
+        dl = self._is_distribution_list_mode()
+        if dl:
+            self.setWindowTitle("Distribution List permissions")
+            self._subtitle.setText(
+                "Distribution List permissions. Prepare, confirm, and apply Send As "
+                "and Send on Behalf through the existing Exchange safety engine."
+            )
+            self._step_indicator.set_resource_label("1 · Groups")
+            self._resource_heading.setText("Select distribution lists")
+            self._delegates_back.setText("← Groups")
+            self._review_heading.setText("Distribution List permissions")
+            self._mailbox_page.hide()
+            self._group_page.show()
+            self._full_access_row.hide()
+            self._auto_mapping.hide()
+            self._auto_help.hide()
+            if not self._group_search_hits:
+                self._set_distribution_list_idle_status()
+        else:
+            self.setWindowTitle("Shared mailbox permissions")
+            self._subtitle.setText(
+                "Shared mailbox permissions. Prepare, confirm, and apply through the "
+                "existing Exchange safety engine."
+            )
+            self._step_indicator.set_resource_label("1 · Mailboxes")
+            self._resource_heading.setText("Select shared mailboxes")
+            self._delegates_back.setText("← Mailboxes")
+            self._review_heading.setText("Shared mailbox permissions")
+            self._group_page.hide()
+            self._mailbox_page.show()
+            self._full_access_row.show()
+            self._sync_automapping()
+
     def set_graph_policy(
         self,
         *,
@@ -317,7 +402,9 @@ class ExchangePermissionStudio(QDialog):
             and tenant_id.casefold() != previous_tenant.casefold()
         )
         if tenant_changed:
-            self.invalidate("Tenant changed. Shared mailbox selections were cleared.")
+            self.invalidate(
+                f"Tenant changed. {self._cleared_selections_detail()}"
+            )
 
     def set_exchange_policy(
         self,
@@ -348,11 +435,17 @@ class ExchangePermissionStudio(QDialog):
             return
         if tenant_changed or epoch_changed:
             self.invalidate(
-                "Exchange session changed. Shared mailbox selections were cleared."
+                f"Exchange session changed. {self._cleared_selections_detail()}"
             )
 
+    def _cleared_selections_detail(self) -> str:
+        if self._is_distribution_list_mode():
+            return "Distribution list selections were cleared."
+        return "Shared mailbox selections were cleared."
+
     def set_exchange_executable(self, executable: bool) -> None:
-        self._load_mailboxes_button.setEnabled(executable)
+        self._resources_exchange_executable = executable
+        self._refresh_resource_discovery_controls()
         if not executable:
             self.invalidate("Exchange Online is not available for this tenant.")
 
@@ -374,9 +467,15 @@ class ExchangePermissionStudio(QDialog):
             return
         self._mailboxes.clear()
         self._selected_mailbox_keys.clear()
+        self._groups.clear()
+        self._selected_group_keys.clear()
+        self._group_search_hits.clear()
         self._mailbox_table.setRowCount(0)
+        self._group_table.setRowCount(0)
         self._mailbox_filter.clear()
+        self._group_search_box.clear()
         self._mailbox_status.clear()
+        self._group_selected_summary.clear()
         self._delegate_selector.clear_all()
         self._reset_permission_controls()
         self._plan = None
@@ -396,6 +495,7 @@ class ExchangePermissionStudio(QDialog):
             self._invalidated = False
             self._show_banner("")
             self.reset_workflow()
+            self._apply_resource_mode()
         self.show()
         self.raise_()
         self.activateWindow()
@@ -426,7 +526,7 @@ class ExchangePermissionStudio(QDialog):
         self,
         plan: ActionPlan | None,
         preflight: ActionPreflight | None,
-        scope: SharedMailboxDelegationScope | None,
+        scope,
     ) -> None:
         self._plan = plan
         self._preflight = preflight
@@ -474,7 +574,6 @@ class ExchangePermissionStudio(QDialog):
 
     def _lock_navigation(self, locked: bool) -> None:
         enabled = not locked
-        self._mailbox_continue.setEnabled(enabled and bool(self._selected_mailboxes()))
         self._delegates_back.setEnabled(enabled)
         self._delegate_continue.setEnabled(
             enabled and self._delegate_selector.has_confirmed_delegates()
@@ -482,6 +581,28 @@ class ExchangePermissionStudio(QDialog):
         self._permissions_back.setEnabled(enabled)
         self._review_continue.setEnabled(enabled and self._has_permission_change())
         self._review_back.setEnabled(enabled)
+        self._refresh_resource_discovery_controls()
+
+    def _refresh_resource_discovery_controls(self) -> None:
+        busy = self.is_executing()
+        executable = self._resources_exchange_executable and self._exchange_connected
+        self._resources_back.setEnabled(not busy)
+        self._load_mailboxes_button.setEnabled(
+            executable and not busy and not self._is_distribution_list_mode()
+        )
+        if self._is_distribution_list_mode():
+            self._group_search_box.setEnabled(executable and not busy)
+            self._group_show_all_button.setEnabled(
+                executable and not busy and not self._group_list_all_loading
+            )
+        else:
+            self._group_show_all_button.setEnabled(False)
+        self._update_mailbox_continue()
+
+    def _set_distribution_list_idle_status(self) -> None:
+        self._mailbox_status.setText(
+            "Search for a distribution list or choose Show all."
+        )
 
     def _show_banner(self, message: str) -> None:
         if message:
@@ -495,6 +616,30 @@ class ExchangePermissionStudio(QDialog):
         page = QWidget()
         heading = QLabel("Select shared mailboxes")
         heading.setObjectName("PageTitle")
+        self._resource_heading = heading
+        self._mailbox_page = self._build_shared_mailbox_resource_panel()
+        self._group_page = self._build_distribution_list_resource_panel()
+        self._group_page.hide()
+        self._mailbox_continue = QPushButton("Continue →")
+        self._mailbox_continue.setObjectName("PrimaryAction")
+        self._mailbox_continue.setEnabled(False)
+        self._mailbox_continue.clicked.connect(self._goto_delegates)
+        self._resources_back = QPushButton("← Back to Exchange")
+        self._resources_back.clicked.connect(self._back_to_exchange)
+        footer = QHBoxLayout()
+        footer.addWidget(self._resources_back)
+        footer.addWidget(self._mailbox_status, 1)
+        footer.addWidget(self._mailbox_continue)
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 8, 0, 0)
+        layout.addWidget(heading)
+        layout.addWidget(self._mailbox_page, 1)
+        layout.addWidget(self._group_page, 1)
+        layout.addLayout(footer)
+        return page
+
+    def _build_shared_mailbox_resource_panel(self) -> QWidget:
+        page = QWidget()
         self._mailbox_filter = QLineEdit()
         self._mailbox_filter.setPlaceholderText("Filter by display name or SMTP…")
         self._mailbox_filter.textChanged.connect(self._refresh_mailbox_table)
@@ -508,22 +653,40 @@ class ExchangePermissionStudio(QDialog):
             ["Select", "Display name", "Primary SMTP"]
         )
         self._mailbox_table.itemChanged.connect(self._mailbox_selection_changed)
-        self._mailbox_continue = QPushButton("Continue →")
-        self._mailbox_continue.setObjectName("PrimaryAction")
-        self._mailbox_continue.setEnabled(False)
-        self._mailbox_continue.clicked.connect(self._goto_delegates)
         row = QHBoxLayout()
         row.addWidget(self._mailbox_filter, 1)
         row.addWidget(self._load_mailboxes_button)
-        footer = QHBoxLayout()
-        footer.addWidget(self._mailbox_status, 1)
-        footer.addWidget(self._mailbox_continue)
         layout = QVBoxLayout(page)
-        layout.setContentsMargins(0, 8, 0, 0)
-        layout.addWidget(heading)
+        layout.setContentsMargins(0, 0, 0, 0)
         layout.addLayout(row)
         layout.addWidget(self._mailbox_table, 1)
-        layout.addLayout(footer)
+        return page
+
+    def _build_distribution_list_resource_panel(self) -> QWidget:
+        page = QWidget()
+        self._group_search_box = QLineEdit()
+        self._group_search_box.setPlaceholderText(
+            "Search distribution lists by name, alias, or email…"
+        )
+        self._group_search_box.textChanged.connect(self._on_group_search_text_changed)
+        self._group_show_all_button = QPushButton("Show all")
+        self._group_show_all_button.clicked.connect(self._on_show_all_groups)
+        search_row = QHBoxLayout()
+        search_row.addWidget(self._group_search_box, 1)
+        search_row.addWidget(self._group_show_all_button)
+        self._group_selected_summary = QLabel("")
+        self._group_selected_summary.setObjectName("Muted")
+        self._group_selected_summary.setWordWrap(True)
+        self._group_table = QTableWidget(0, 4)
+        self._group_table.setHorizontalHeaderLabels(
+            ["Select", "Display name", "Type", "Primary SMTP"]
+        )
+        self._group_table.itemChanged.connect(self._group_selection_changed)
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addLayout(search_row)
+        layout.addWidget(self._group_selected_summary)
+        layout.addWidget(self._group_table, 1)
         return page
 
     def _build_delegate_page(self) -> QWidget:
@@ -584,7 +747,8 @@ class ExchangePermissionStudio(QDialog):
         self._send_as.currentIndexChanged.connect(self._update_permissions_footer)
         self._send_on_behalf.currentIndexChanged.connect(self._update_permissions_footer)
         matrix = QVBoxLayout()
-        matrix.addWidget(self._labeled_row("Full Access", self._full_access))
+        self._full_access_row = self._labeled_row("Full Access", self._full_access)
+        matrix.addWidget(self._full_access_row)
         matrix.addWidget(self._labeled_row("Send As", self._send_as))
         matrix.addWidget(self._labeled_row("Send on Behalf", self._send_on_behalf))
         matrix.addWidget(self._auto_mapping)
@@ -614,6 +778,7 @@ class ExchangePermissionStudio(QDialog):
         page = QWidget()
         heading = QLabel("Shared mailbox permissions")
         heading.setObjectName("PageTitle")
+        self._review_heading = heading
         self._review_counts = QLabel("")
         self._review_counts.setObjectName("Muted")
         self._review_meta = QLabel("")
@@ -736,6 +901,11 @@ class ExchangePermissionStudio(QDialog):
         self._update_permissions_footer()
 
     def _sync_automapping(self) -> None:
+        if self._is_distribution_list_mode():
+            self._auto_mapping.setVisible(False)
+            self._auto_help.setVisible(False)
+            self._auto_mapping.setEnabled(False)
+            return
         grant = self._full_access.currentData() is ExchangePermissionOperation.GRANT
         self._auto_mapping.setEnabled(grant)
         self._auto_mapping.setVisible(grant)
@@ -744,36 +914,50 @@ class ExchangePermissionStudio(QDialog):
             self._auto_mapping.setChecked(False)
 
     def _has_permission_change(self) -> bool:
-        for combo in (self._full_access, self._send_as, self._send_on_behalf):
+        combos = (self._send_as, self._send_on_behalf)
+        if not self._is_distribution_list_mode():
+            combos = (self._full_access, *combos)
+        for combo in combos:
             if combo.currentData() is not ExchangePermissionOperation.NO_CHANGE:
                 return True
         return False
 
     def _update_mailbox_continue(self) -> None:
-        self._mailbox_continue.setEnabled(bool(self._selected_mailboxes()) and not self.is_executing())
+        self._mailbox_continue.setEnabled(
+            bool(self._selected_resources()) and not self.is_executing()
+        )
 
     def _update_delegate_header(self) -> None:
-        mailboxes = self._selected_mailboxes()
-        count = len(mailboxes)
-        noun = "shared mailbox" if count == 1 else "shared mailboxes"
+        resources = self._selected_resources()
+        count = len(resources)
+        if self._is_distribution_list_mode():
+            noun = "distribution list" if count == 1 else "distribution lists"
+        else:
+            noun = "shared mailbox" if count == 1 else "shared mailboxes"
         self._delegate_mailbox_count.setText(f"{count} {noun} selected")
         self._delegate_mailbox_names.setText(
-            _format_names(tuple(mailbox.display_name for mailbox in mailboxes))
+            _format_names(tuple(item.display_name for item in resources))
         )
 
     def _update_delegate_footer(self) -> None:
-        mailbox_count = len(self._selected_mailboxes())
+        resource_count = len(self._selected_resources())
         delegate_count = len(self._delegate_selector.build_target_identities())
-        mailbox_noun = "mailbox" if mailbox_count == 1 else "mailboxes"
+        if self._is_distribution_list_mode():
+            resource_noun = "distribution list" if resource_count == 1 else "distribution lists"
+        else:
+            resource_noun = "mailbox" if resource_count == 1 else "mailboxes"
         delegate_noun = "delegate" if delegate_count == 1 else "delegates"
         self._delegate_footer_summary.setText(
-            f"{mailbox_count} {mailbox_noun} · {delegate_count} {delegate_noun}"
+            f"{resource_count} {resource_noun} · {delegate_count} {delegate_noun}"
         )
 
     def _update_permissions_header(self) -> None:
-        mailboxes = self._selected_mailboxes()
+        resources = self._selected_resources()
         delegates = self._delegate_selector.build_target_identities()
-        self._permissions_mailbox_count.setText(f"Mailboxes: {len(mailboxes)}")
+        if self._is_distribution_list_mode():
+            self._permissions_mailbox_count.setText(f"Distribution lists: {len(resources)}")
+        else:
+            self._permissions_mailbox_count.setText(f"Mailboxes: {len(resources)}")
         self._permissions_delegate_count.setText(f"Delegates: {len(delegates)}")
 
     def _update_permissions_footer(self) -> None:
@@ -783,6 +967,11 @@ class ExchangePermissionStudio(QDialog):
             (ExchangePermissionKind.SEND_AS, self._send_as),
             (ExchangePermissionKind.SEND_ON_BEHALF, self._send_on_behalf),
         ):
+            if (
+                self._is_distribution_list_mode()
+                and kind is ExchangePermissionKind.FULL_ACCESS
+            ):
+                continue
             operation = combo.currentData()
             if operation is ExchangePermissionOperation.NO_CHANGE:
                 continue
@@ -861,9 +1050,177 @@ class ExchangePermissionStudio(QDialog):
             by_key[key] for key in self._selected_mailbox_keys if key in by_key
         )
 
+    def _selected_groups(self) -> tuple[DistributionGroupDelegationGroup, ...]:
+        by_key = {self._group_key(group): group for group in self._groups}
+        return tuple(
+            by_key[key] for key in self._selected_group_keys if key in by_key
+        )
+
+    def _selected_resources(self) -> tuple:
+        if self._is_distribution_list_mode():
+            return self._selected_groups()
+        return self._selected_mailboxes()
+
+    def _group_key(self, group) -> str:
+        object_id = getattr(group, "external_directory_object_id", None)
+        if object_id:
+            return object_id.casefold()
+        return group.exchange_identity.casefold()
+
+    def _on_group_search_text_changed(self, _text: str) -> None:
+        self._group_search_timer.start()
+
+    def _run_group_search(self) -> None:
+        if not self._is_distribution_list_mode():
+            return
+        query = self._group_search_box.text().strip()
+        if len(query) < LIVE_DISTRIBUTION_GROUP_SEARCH_MIN_CHARS:
+            self._group_search_hits = []
+            self._refresh_group_table()
+            self._set_distribution_list_idle_status()
+            return
+        if self._group_search is None:
+            self._mailbox_status.setText("Exchange search is not available.")
+            return
+        try:
+            self._group_search.search_groups(query)
+            self._mailbox_status.setText("Searching…")
+        except ValueError as error:
+            self._mailbox_status.setText(str(error))
+
+    def _on_show_all_groups(self) -> None:
+        if not self._is_distribution_list_mode():
+            return
+        if self._group_search is None:
+            self._mailbox_status.setText("Exchange search is not available.")
+            return
+        self._group_list_all_loading = True
+        self._refresh_resource_discovery_controls()
+        self._mailbox_status.setText("Loading distribution lists…")
+        try:
+            self._group_search.load_all_groups()
+        except ValueError as error:
+            self._group_list_all_loading = False
+            self._refresh_resource_discovery_controls()
+            self._mailbox_status.setText(str(error))
+
+    def _on_group_search_completed(self, payload: object) -> None:
+        if not isinstance(payload, ExchangeDistributionGroupSearchPayload):
+            return
+        if payload.list_all:
+            self._group_list_all_loading = False
+            self._refresh_resource_discovery_controls()
+        self._group_search_hits = list(payload.candidates)
+        exact = "@" in payload.query
+        dynamic_only = (
+            not payload.list_all
+            and exact
+            and self._group_search_hits
+            and all(hit.is_dynamic for hit in self._group_search_hits)
+        )
+        self._refresh_group_table()
+        if payload.list_all:
+            if not self._group_search_hits:
+                self._mailbox_status.setText("No distribution lists found.")
+            else:
+                self._mailbox_status.setText(
+                    f"{len(self._group_search_hits)} distribution lists loaded."
+                )
+        elif dynamic_only:
+            self._mailbox_status.setText(DYNAMIC_GROUP_UNSUPPORTED)
+        elif not self._group_search_hits:
+            self._mailbox_status.setText("No matching distribution lists.")
+        else:
+            self._mailbox_status.setText(
+                f"{len(self._group_search_hits)} result(s)."
+            )
+        self._update_group_selected_summary()
+
+    def _on_group_search_failed(self, message: str) -> None:
+        self._group_list_all_loading = False
+        self._refresh_resource_discovery_controls()
+        self._mailbox_status.setText(message)
+
+    def _refresh_group_table(self) -> None:
+        self._group_table.setUpdatesEnabled(False)
+        self._group_table.blockSignals(True)
+        self._group_table.setRowCount(0)
+        for row, hit in enumerate(self._group_search_hits):
+            self._group_table.insertRow(row)
+            selectable = not hit.is_dynamic
+            check = QTableWidgetItem()
+            check.setFlags(
+                Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled
+                if selectable
+                else Qt.ItemFlag.ItemIsEnabled
+            )
+            key = self._group_key(hit)
+            checked = selectable and key in self._selected_group_keys
+            check.setCheckState(
+                Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked
+            )
+            check.setData(Qt.ItemDataRole.UserRole, key)
+            self._group_table.setItem(row, 0, check)
+            name = QTableWidgetItem(hit.display_name)
+            kind = QTableWidgetItem(group_type_label(hit.recipient_type_details))
+            smtp = QTableWidgetItem(hit.primary_smtp_address or "")
+            if not selectable:
+                name.setToolTip(DYNAMIC_GROUP_UNSUPPORTED)
+            self._group_table.setItem(row, 1, name)
+            self._group_table.setItem(row, 2, kind)
+            self._group_table.setItem(row, 3, smtp)
+            if selectable:
+                self._remember_group(hit)
+        self._group_table.blockSignals(False)
+        self._group_table.setUpdatesEnabled(True)
+        self._update_mailbox_continue()
+        self._update_group_selected_summary()
+
+    def _remember_group(self, hit: ExchangeDistributionGroupSearchResult) -> None:
+        group = DistributionGroupDelegationGroup(
+            exchange_identity=hit.exchange_identity,
+            display_name=hit.display_name,
+            alias=hit.alias,
+            primary_smtp_address=hit.primary_smtp_address,
+            external_directory_object_id=hit.external_directory_object_id,
+            recipient_type_details=hit.recipient_type_details,
+            is_dir_synced=hit.is_dir_synced,
+        )
+        key = self._group_key(group)
+        existing = {self._group_key(item): item for item in self._groups}
+        existing[key] = group
+        self._groups = list(existing.values())
+
+    def _group_selection_changed(self, item) -> None:
+        if item.column() != 0:
+            return
+        key = item.data(Qt.ItemDataRole.UserRole)
+        if not key:
+            return
+        if item.checkState() is Qt.CheckState.Checked:
+            if key not in self._selected_group_keys:
+                self._selected_group_keys.append(key)
+        elif key in self._selected_group_keys:
+            self._selected_group_keys.remove(key)
+        self._update_mailbox_continue()
+        self._update_group_selected_summary()
+
+    def _update_group_selected_summary(self) -> None:
+        groups = self._selected_groups()
+        count = len(groups)
+        noun = "distribution list" if count == 1 else "distribution lists"
+        names = _format_names(tuple(group.display_name for group in groups))
+        if count:
+            self._group_selected_summary.setText(f"{count} {noun} selected · {names}")
+        else:
+            self._group_selected_summary.setText("0 distribution lists selected")
+
     def _goto_delegates(self) -> None:
-        if not self._selected_mailboxes():
-            self._mailbox_status.setText("Select at least one shared mailbox.")
+        if not self._selected_resources():
+            if self._is_distribution_list_mode():
+                self._mailbox_status.setText("Select at least one distribution list.")
+            else:
+                self._mailbox_status.setText("Select at least one shared mailbox.")
             return
         self.show_delegates_page()
 
@@ -875,34 +1232,46 @@ class ExchangePermissionStudio(QDialog):
     def _emit_review(self) -> None:
         if not self._has_permission_change():
             return
-        mailboxes = self._selected_mailboxes()
         delegates = self._delegate_selector.build_target_identities()
         if not delegates:
             return
         self._invalidated = False
         self._show_banner("")
-        changes = (
-            SharedMailboxPermissionChange(
-                ExchangePermissionKind.FULL_ACCESS,
-                self._full_access.currentData(),
-                auto_mapping=self._auto_mapping.isChecked(),
-            ),
-            SharedMailboxPermissionChange(
-                ExchangePermissionKind.SEND_AS,
-                self._send_as.currentData(),
-            ),
-            SharedMailboxPermissionChange(
-                ExchangePermissionKind.SEND_ON_BEHALF,
-                self._send_on_behalf.currentData(),
-            ),
+        send_as = SharedMailboxPermissionChange(
+            ExchangePermissionKind.SEND_AS,
+            self._send_as.currentData(),
         )
+        send_on_behalf = SharedMailboxPermissionChange(
+            ExchangePermissionKind.SEND_ON_BEHALF,
+            self._send_on_behalf.currentData(),
+        )
+        if self._is_distribution_list_mode():
+            groups = self._selected_groups()
+            if not groups:
+                return
+            self.review_requested.emit(
+                DistributionListReviewRequest(
+                    groups=groups,
+                    delegate_identities=delegates,
+                    send_as=send_as,
+                    send_on_behalf=send_on_behalf,
+                )
+            )
+            return
+        mailboxes = self._selected_mailboxes()
+        if not mailboxes:
+            return
         self.review_requested.emit(
             SharedMailboxReviewRequest(
                 mailboxes=mailboxes,
                 delegate_identities=delegates,
-                full_access=changes[0],
-                send_as=changes[1],
-                send_on_behalf=changes[2],
+                full_access=SharedMailboxPermissionChange(
+                    ExchangePermissionKind.FULL_ACCESS,
+                    self._full_access.currentData(),
+                    auto_mapping=self._auto_mapping.isChecked(),
+                ),
+                send_as=send_as,
+                send_on_behalf=send_on_behalf,
             )
         )
 
@@ -936,10 +1305,15 @@ class ExchangePermissionStudio(QDialog):
             self._review_meta.setText("")
             self._apply.setEnabled(False)
             return
-        mailbox_ids = {t.mailbox.exchange_identity.casefold() for t in scope.targets}
+        if isinstance(scope, DistributionGroupDelegationScope):
+            resource_ids = {t.group.exchange_identity.casefold() for t in scope.targets}
+            resource_label = "Distribution lists"
+        else:
+            resource_ids = {t.mailbox.exchange_identity.casefold() for t in scope.targets}
+            resource_label = "Mailboxes"
         delegate_ids = {t.delegate.object_id.casefold() for t in scope.targets}
         self._review_counts.setText(
-            f"Mailboxes: {len(mailbox_ids)}    Delegates: {len(delegate_ids)}    "
+            f"{resource_label}: {len(resource_ids)}    Delegates: {len(delegate_ids)}    "
             f"Changes: {len(scope.mutations)}"
         )
         operator = plan.operator.user_principal_name or plan.operator.display_name
@@ -1067,6 +1441,13 @@ class ExchangePermissionStudio(QDialog):
     def _back_to_exchange(self) -> None:
         self.close()
         self.close_to_exchange.emit()
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802
+        if event.key() == Qt.Key.Key_Escape and not self.is_executing():
+            self._back_to_exchange()
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
     def closeEvent(self, event) -> None:  # noqa: N802
         if self.is_executing():

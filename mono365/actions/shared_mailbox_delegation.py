@@ -12,6 +12,38 @@ GATE_BLOCK_MESSAGE = (
     "Shared mailbox permission state changed after preview. "
     "No permissions were modified. Refresh and review again."
 )
+SESSION_CHANGED_BEFORE_MUTATION = (
+    "Exchange Online session changed after review. "
+    "No further permissions were modified. Refresh and review again."
+)
+SESSION_CHANGED_AFTER_MUTATION = (
+    "Exchange session changed after the permission request. "
+    "Verify the target state before retrying."
+)
+
+
+class FrozenExchangeSessionChanged(Exception):
+    """Exchange lifecycle epoch no longer matches the frozen delegation scope."""
+
+
+def exchange_session_matches_frozen(
+    exchange,
+    *,
+    tenant_id: str,
+    exchange_epoch: int,
+) -> bool:
+    return (
+        exchange.lifecycle_epoch == exchange_epoch
+        and exchange.verify_connection_active()
+        and exchange.ensure_connected_for_tenant(tenant_id)
+    )
+
+
+def require_frozen_exchange_session(exchange, frozen_exchange_epoch: int) -> None:
+    if exchange.lifecycle_epoch != frozen_exchange_epoch:
+        raise FrozenExchangeSessionChanged()
+
+
 REMOVAL_WARNING = (
     "This operation removes existing Exchange delegation permissions."
 )

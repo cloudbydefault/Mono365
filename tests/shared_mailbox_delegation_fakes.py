@@ -53,6 +53,7 @@ class FakeWorker:
         self.full_access: dict[str, list[str]] = {}
         self.send_as: dict[str, list[str]] = {}
         self.send_on_behalf: dict[str, list[str]] = {}
+        self.groups: dict[str, dict] = {}
         self.failures: dict[str, ExchangeWorkerResponse] = {}
         self.auto_apply = False
 
@@ -66,6 +67,8 @@ class FakeWorker:
             "remove_recipient_send_as",
             "grant_mailbox_send_on_behalf",
             "remove_mailbox_send_on_behalf",
+            "grant_distribution_group_send_on_behalf",
+            "remove_distribution_group_send_on_behalf",
         }:
             self.mutation_calls.append((operation, args))
         failed = self.failures.get(operation)
@@ -100,6 +103,81 @@ class FakeWorker:
                 True,
                 result={"delegates": _rows(self.send_on_behalf, args)},
             )
+        if operation == "get_distribution_group":
+            identity = str(args.get("identity") or "")
+            row = self.groups.get(identity.casefold())
+            if row is None:
+                return ExchangeWorkerResponse(
+                    "r",
+                    False,
+                    error_code="not_found",
+                    error_message="Distribution group not found.",
+                )
+            return ExchangeWorkerResponse("r", True, result=dict(row))
+        if operation == "get_distribution_group_send_on_behalf_permissions":
+            return ExchangeWorkerResponse(
+                "r",
+                True,
+                result={"delegates": _rows(self.send_on_behalf, args)},
+            )
+        if operation == "search_distribution_groups":
+            query_raw = str(args.get("query") or "").strip()
+            limit = int(args.get("limit") or 25)
+            matches: list[dict] = []
+            if "@" in query_raw:
+                key = query_raw.casefold()
+                for row in self.groups.values():
+                    candidates = (
+                        str(row.get("identity") or ""),
+                        str(row.get("primary_smtp_address") or ""),
+                        str(row.get("alias") or ""),
+                    )
+                    if not any(value.casefold() == key for value in candidates if value):
+                        continue
+                    mapped = dict(row)
+                    mapped["exchange_identity"] = row.get("identity")
+                    matches.append(mapped)
+                    break
+                return ExchangeWorkerResponse("r", True, result={"groups": matches})
+            query = query_raw.casefold()
+            for row in self.groups.values():
+                type_name = str(row.get("recipient_type_details") or "").casefold()
+                if type_name not in {
+                    "mailuniversaldistributiongroup",
+                    "mailuniversalsecuritygroup",
+                }:
+                    continue
+                haystack = " ".join(
+                    filter(
+                        None,
+                        [
+                            str(row.get("display_name") or ""),
+                            str(row.get("primary_smtp_address") or ""),
+                            str(row.get("alias") or ""),
+                        ],
+                    )
+                ).casefold()
+                if query and query not in haystack:
+                    continue
+                mapped = dict(row)
+                mapped["exchange_identity"] = row.get("identity")
+                matches.append(mapped)
+                if len(matches) >= limit:
+                    break
+            return ExchangeWorkerResponse("r", True, result={"groups": matches})
+        if operation == "list_distribution_groups":
+            matches: list[dict] = []
+            for row in self.groups.values():
+                type_name = str(row.get("recipient_type_details") or "").casefold()
+                if type_name not in {
+                    "mailuniversaldistributiongroup",
+                    "mailuniversalsecuritygroup",
+                }:
+                    continue
+                mapped = dict(row)
+                mapped["exchange_identity"] = row.get("identity")
+                matches.append(mapped)
+            return ExchangeWorkerResponse("r", True, result={"groups": matches})
         if operation == "list_shared_mailboxes":
             mailboxes = [
                 dict(row)
@@ -188,6 +266,15 @@ class FakeWorker:
             self.send_on_behalf[mailbox] = [
                 item for item in current if item != delegate
             ]
+        elif operation == "grant_distribution_group_send_on_behalf":
+            group = str(args.get("group_identity") or "").casefold()
+            self.send_on_behalf.setdefault(group, [])
+            if delegate not in self.send_on_behalf[group]:
+                self.send_on_behalf[group].append(delegate)
+        elif operation == "remove_distribution_group_send_on_behalf":
+            group = str(args.get("group_identity") or "").casefold()
+            current = self.send_on_behalf.get(group, [])
+            self.send_on_behalf[group] = [item for item in current if item != delegate]
 
 
 def _rows(store: dict[str, list[str]], args: dict) -> list[dict[str, str | None]]:

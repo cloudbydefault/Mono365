@@ -18,6 +18,7 @@ from mono365.actions.shared_mailbox_delegation_prepare import (
 )
 from tests.shared_mailbox_delegation_fakes import (
     DEL_ID,
+    EPOCH,
     GENERATION,
     MB_ID,
     TENANT,
@@ -60,6 +61,7 @@ def _run(kind: ExchangePermissionKind, worker: FakeWorker):
         item,
         exchange,
         frozen_tenant_id=TENANT,
+        frozen_exchange_epoch=EPOCH,
         sleep=clock.sleep,
         clock=clock,
     )

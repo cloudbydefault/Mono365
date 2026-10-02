@@ -49,11 +49,13 @@ from mono365.actions.definitions import (
     ACTION_DEREGISTER_AUTOPILOT_DEVICES,
     ACTION_DISABLE_USERS,
     ACTION_MANAGE_ACCESS_PACKAGES,
+    ACTION_MANAGE_DISTRIBUTION_LIST_PERMISSIONS,
     ACTION_MANAGE_GROUP_MEMBERSHIPS,
     ACTION_MANAGE_SHARED_MAILBOX_PERMISSIONS,
     ACTION_OFFBOARD_USERS,
     ACTION_RESET_PASSWORD,
     ACTION_REVOKE_SESSIONS,
+    STUDIO_EXCHANGE_ACTION_IDS,
 )
 from mono365.graph.capabilities import GraphCapability
 from mono365.actions.plan import ActionStatus
@@ -92,7 +94,14 @@ from mono365.ui.group_management_state import GroupSearchController
 from mono365.ui.role_compare_state import EntraRoleCompareController
 from mono365.ui.device_resolver_state import DeviceResolverController
 from mono365.ui.exchange_delegate_search_state import ExchangeDelegateSearchController
-from mono365.ui.exchange_permission_studio import ExchangePermissionStudio
+from mono365.ui.exchange_distribution_group_search_state import (
+    ExchangeDistributionGroupSearchController,
+)
+from mono365.ui.exchange_permission_studio import (
+    DistributionListReviewRequest,
+    ExchangePermissionStudio,
+)
+from mono365.actions.shared_mailbox_delegation import ExchangeDelegationResourceKind
 from mono365.ui.upn_resolver_state import UpnResolverController
 from mono365.ui.views.tools import ToolsView
 from mono365.ui.views.devices import DevicesView
@@ -245,6 +254,9 @@ class MainWindow(QMainWindow):
             self._exchange_service,
             graph_service,
         )
+        self._exchange_group_search = ExchangeDistributionGroupSearchController(
+            self._exchange_service,
+        )
         self._exchange_view.shared_mailbox_permissions_view.bind_services(
             graph_service,
             self._exchange_service,
@@ -263,8 +275,9 @@ class MainWindow(QMainWindow):
             self._exchange_upn_resolver,
             self._exchange_delegate_search,
         )
+        self._exchange_studio.bind_group_search(self._exchange_group_search)
         self._exchange_studio.review_requested.connect(
-            self._studio_review_shared_mailbox_permissions
+            self._studio_review_exchange_permissions
         )
         self._exchange_studio.execute_requested.connect(self._execute_exchange_studio)
         self._exchange_studio.close_to_exchange.connect(
@@ -275,6 +288,9 @@ class MainWindow(QMainWindow):
         )
         self._exchange_view.studio_requested.connect(
             self._open_exchange_permission_studio
+        )
+        self._exchange_view.distribution_list_studio_requested.connect(
+            self._open_distribution_list_permission_studio
         )
         self._settings_view = SettingsView(self._paths, self._settings)
         self._report_controller = ReportStateController(
@@ -1204,6 +1220,12 @@ class MainWindow(QMainWindow):
             view.reset_workflow()
 
     def _open_exchange_permission_studio(self) -> None:
+        self._open_permission_studio(ExchangeDelegationResourceKind.SHARED_MAILBOX)
+
+    def _open_distribution_list_permission_studio(self) -> None:
+        self._open_permission_studio(ExchangeDelegationResourceKind.DISTRIBUTION_LIST)
+
+    def _open_permission_studio(self, resource_kind) -> None:
         if self._action_flow.busy:
             inform_action_blocked(
                 self,
@@ -1225,6 +1247,7 @@ class MainWindow(QMainWindow):
             self._exchange_studio.raise_()
             self._exchange_studio.activateWindow()
             return
+        self._exchange_studio.configure(resource_kind)
         self._exchange_studio.open_clean()
 
     def _exchange_studio_should_focus_existing(self) -> bool:
@@ -1269,7 +1292,7 @@ class MainWindow(QMainWindow):
         if plan is None:
             return False
         if self._exchange_studio_prepare_pending_flag():
-            return plan.action_id == ACTION_MANAGE_SHARED_MAILBOX_PERMISSIONS
+            return plan.action_id in STUDIO_EXCHANGE_ACTION_IDS
         return self._studio_owns_operation(plan.operation_id)
 
     def _studio_owns_plan_for_lifecycle(self, plan) -> bool:
@@ -1278,7 +1301,7 @@ class MainWindow(QMainWindow):
         if self._studio_owns_operation(plan.operation_id):
             return True
         if self._exchange_studio_prepare_pending_flag():
-            return plan.action_id == ACTION_MANAGE_SHARED_MAILBOX_PERMISSIONS
+            return plan.action_id in STUDIO_EXCHANGE_ACTION_IDS
         return False
 
     def _should_release_studio_owned_plan(self, plan) -> bool:
@@ -1353,7 +1376,7 @@ class MainWindow(QMainWindow):
 
     def _execute_exchange_studio(self) -> None:
         plan = self._action_flow.plan
-        if plan is None or plan.action_id != ACTION_MANAGE_SHARED_MAILBOX_PERMISSIONS:
+        if plan is None or plan.action_id not in STUDIO_EXCHANGE_ACTION_IDS:
             return
         if not self._studio_owns_operation(plan.operation_id):
             return
@@ -1365,13 +1388,19 @@ class MainWindow(QMainWindow):
         except ValueError as error:
             self._exchange_studio.show_prepare_error(str(error))
 
-    def _studio_review_shared_mailbox_permissions(self, request: object) -> None:
+    def _studio_review_exchange_permissions(self, request: object) -> None:
         self._exchange_studio_prepare_pending = True
         try:
-            self._action_flow.prepare_shared_mailbox_permissions(request)
+            if isinstance(request, DistributionListReviewRequest):
+                self._action_flow.prepare_distribution_list_permissions(request)
+            else:
+                self._action_flow.prepare_shared_mailbox_permissions(request)
         except ValueError as error:
             self._exchange_studio_prepare_pending = False
             inform_action_blocked(self, str(error))
+
+    def _studio_review_shared_mailbox_permissions(self, request: object) -> None:
+        self._studio_review_exchange_permissions(request)
 
     def _review_shared_mailbox_permissions(self, request: object) -> None:
         try:
@@ -1737,7 +1766,7 @@ class MainWindow(QMainWindow):
         self._maybe_prompt_offboarding_options(preflight)
         if (
             plan is not None
-            and plan.action_id == ACTION_MANAGE_SHARED_MAILBOX_PERMISSIONS
+            and plan.action_id in STUDIO_EXCHANGE_ACTION_IDS
             and self._exchange_studio_prepare_pending_flag()
             and preflight is not None
             and preflight.ready_for_preview
@@ -1746,10 +1775,15 @@ class MainWindow(QMainWindow):
             self._exchange_studio_operation_id = plan.operation_id
             self._exchange_studio.set_operation_id(plan.operation_id)
             self._exchange_studio.set_preparing(False)
+            scope = (
+                self._action_flow.distribution_group_delegation_scope
+                if plan.action_id == ACTION_MANAGE_DISTRIBUTION_LIST_PERMISSIONS
+                else self._action_flow.shared_mailbox_delegation_scope
+            )
             self._exchange_studio.present_review(
                 plan,
                 preflight,
-                self._action_flow.shared_mailbox_delegation_scope,
+                scope,
             )
 
     def _action_preparation_started(self) -> None:
@@ -1779,7 +1813,7 @@ class MainWindow(QMainWindow):
         if busy and plan and plan.status is ActionStatus.EXECUTING:
             self._action_center_view.set_busy(True, message="Executing action…")
             if (
-                plan.action_id == ACTION_MANAGE_SHARED_MAILBOX_PERMISSIONS
+                plan.action_id in STUDIO_EXCHANGE_ACTION_IDS
                 and self._studio_owns_operation(plan.operation_id)
             ):
                 self._exchange_studio.set_executing(True)
@@ -1787,7 +1821,7 @@ class MainWindow(QMainWindow):
             self._refresh_action_center()
             if (
                 plan is not None
-                and plan.action_id == ACTION_MANAGE_SHARED_MAILBOX_PERMISSIONS
+                and plan.action_id in STUDIO_EXCHANGE_ACTION_IDS
                 and self._studio_owns_operation(plan.operation_id)
                 and plan.status is not ActionStatus.EXECUTING
             ):
@@ -1859,6 +1893,13 @@ class MainWindow(QMainWindow):
             )
             shared_mailbox_delegation_ready = (
                 self._action_flow.shared_mailbox_delegation_ready
+            )
+        if plan is not None and plan.action_id == ACTION_MANAGE_DISTRIBUTION_LIST_PERMISSIONS:
+            shared_mailbox_delegation_summary = (
+                self._action_flow.distribution_list_delegation_preview_summary
+            )
+            shared_mailbox_delegation_ready = (
+                self._action_flow.distribution_group_delegation_ready
             )
         self._action_center_view.show_plan(
             self._action_flow.plan,
@@ -2113,7 +2154,7 @@ class MainWindow(QMainWindow):
         self._refresh_action_center()
         self._activity_view.refresh()
         if (
-            outcome.plan.action_id == ACTION_MANAGE_SHARED_MAILBOX_PERMISSIONS
+            outcome.plan.action_id in STUDIO_EXCHANGE_ACTION_IDS
             and self._studio_owns_operation(outcome.plan.operation_id)
         ):
             self._exchange_studio.present_results(self._action_flow.last_execution)

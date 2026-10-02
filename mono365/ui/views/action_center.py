@@ -20,6 +20,7 @@ from mono365.actions.definitions import (
     ACTION_DELETE_INTUNE_DEVICES,
     ACTION_DEREGISTER_AUTOPILOT_DEVICES,
     ACTION_MANAGE_ACCESS_PACKAGES,
+    ACTION_MANAGE_DISTRIBUTION_LIST_PERMISSIONS,
     ACTION_MANAGE_GROUP_MEMBERSHIPS,
     ACTION_MANAGE_SHARED_MAILBOX_PERMISSIONS,
     ACTION_OFFBOARD_USERS,
@@ -281,6 +282,11 @@ class ActionCenterView(QWidget):
                 "Changes apply in Exchange Online only. Full Access does not grant "
                 "Send As; Send As does not grant mailbox access."
             )
+        elif plan.action_id == ACTION_MANAGE_DISTRIBUTION_LIST_PERMISSIONS:
+            self._note.setText(
+                "Changes apply in Exchange Online only. Full Access is not available "
+                "for distribution lists."
+            )
         elif plan.action_id == "identity.revoke_sessions":
             self._note.setText(
                 "Microsoft Graph session revocation may take several minutes to take effect."
@@ -355,6 +361,7 @@ class ActionCenterView(QWidget):
                     ACTION_DEREGISTER_AUTOPILOT_DEVICES,
                     ACTION_DELETE_INTUNE_DEVICES,
                     ACTION_MANAGE_SHARED_MAILBOX_PERMISSIONS,
+                    ACTION_MANAGE_DISTRIBUTION_LIST_PERMISSIONS,
                 },
                 device_plan=device_plan,
                 exchange_permission_plan=exchange_permission_plan,
@@ -526,7 +533,10 @@ class ActionCenterView(QWidget):
 def _is_exchange_permission_plan(plan: ActionPlan) -> bool:
     if plan.targets:
         return plan.targets[0].target.target_type == "exchange_permission"
-    return plan.action_id == ACTION_MANAGE_SHARED_MAILBOX_PERMISSIONS
+    return plan.action_id in {
+        ACTION_MANAGE_SHARED_MAILBOX_PERMISSIONS,
+        ACTION_MANAGE_DISTRIBUTION_LIST_PERMISSIONS,
+    }
 
 
 def _is_device_plan(plan: ActionPlan) -> bool:

@@ -188,6 +188,14 @@ def test_studio_starts_on_mailboxes(qapp) -> None:
     assert "Resolve unresolved users…" not in labels
 
 
+def test_shared_mailbox_resource_page_has_back_to_exchange(qapp) -> None:
+    studio = ExchangePermissionStudio()
+    labels = [widget.text() for widget in studio.findChildren(QPushButton)]
+    assert "← Back to Exchange" in labels
+    assert "Load shared mailboxes" in labels
+    assert studio._resources_back.isEnabled()
+
+
 def test_mailbox_continue_requires_selection(qapp) -> None:
     studio = ExchangePermissionStudio()
     _seed_mailbox(studio)
@@ -341,6 +349,14 @@ def test_disconnect_blocks_execution(qapp) -> None:
     studio.set_exchange_policy(connected=False, tenant_id=TENANT, exchange_epoch=1)
     assert not studio._apply.isEnabled()
     assert studio.workflow_page == STUDIO_PAGE_RESOURCES
+
+
+def test_smb_invalidation_mentions_shared_mailboxes(qapp) -> None:
+    studio = ExchangePermissionStudio()
+    studio.set_exchange_policy(connected=True, tenant_id=TENANT, exchange_epoch=1)
+    studio.set_exchange_policy(connected=True, tenant_id=TENANT, exchange_epoch=2)
+    assert "Shared mailbox selections were cleared." in studio._banner.text()
+    assert "Distribution list selections were cleared." not in studio._banner.text()
 
 
 def test_hub_open_requests_studio(qapp) -> None:
