@@ -1314,9 +1314,7 @@ class ActionFlowController(QObject):
         self._pool.start(worker)
 
     def clear_plan(self) -> None:
-        if self._plan is not None and (
-            self._plan.status is ActionStatus.EXECUTING or self._plan.execution_started
-        ):
+        if self._plan is not None and self._plan.status is ActionStatus.EXECUTING:
             raise ValueError("An action is currently executing and cannot be cleared.")
         if self._busy:
             self._preparation_token += 1

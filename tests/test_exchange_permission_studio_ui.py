@@ -160,11 +160,24 @@ def _plan_for_scope(scope, *, status: ActionStatus = ActionStatus.PREVIEW_READY)
     )
 
 
+_TERMINAL_PLAN_STATUSES = frozenset(
+    {
+        ActionStatus.SUCCEEDED,
+        ActionStatus.PARTIAL,
+        ActionStatus.FAILED,
+        ActionStatus.UNCERTAIN,
+    }
+)
+
+
 def _owned_plan(status: ActionStatus, operation_id: str = "op-studio") -> ActionPlan:
-    return replace(
+    plan = replace(
         _plan_for_scope(_prepared_scope(), status=status),
         operation_id=operation_id,
     )
+    if status in _TERMINAL_PLAN_STATUSES:
+        return plan.with_execution_started().with_status(status)
+    return plan
 
 
 def test_studio_starts_on_mailboxes(qapp) -> None:
@@ -668,6 +681,7 @@ def test_reopen_after_results_close_opens_clean(tmp_path: Path, qapp) -> None:
     paths.ensure_directories()
     window = MainWindow(paths, SettingsStore(paths.settings_file))
     plan = _owned_plan(ActionStatus.SUCCEEDED)
+    assert plan.execution_started is True
     window._exchange_studio_operation_id = plan.operation_id
     window._exchange_studio.set_operation_id(plan.operation_id)
     window._action_flow._plan = plan
@@ -697,6 +711,48 @@ def test_workflow_closed_does_not_touch_audit_store(qapp) -> None:
     window._exchange_studio.is_executing = MagicMock(return_value=False)
     window._on_exchange_studio_workflow_closed()
     audit.assert_not_called()
+
+
+def test_studio_workflow_closed_clears_real_terminal_plan(qapp, tmp_path: Path) -> None:
+    paths = AppPaths(tmp_path / "app")
+    paths.ensure_directories()
+    window = MainWindow(paths, SettingsStore(paths.settings_file))
+    for status in (
+        ActionStatus.SUCCEEDED,
+        ActionStatus.PARTIAL,
+        ActionStatus.FAILED,
+        ActionStatus.UNCERTAIN,
+    ):
+        plan = _owned_plan(status)
+        assert plan.execution_started is True
+        window._exchange_studio_operation_id = plan.operation_id
+        window._action_flow._plan = plan
+        window._on_exchange_studio_workflow_closed()
+        assert window._action_flow.plan is None
+        assert window._exchange_studio_operation_id is None
+    window.close()
+
+
+def test_studio_clear_plan_value_error_is_logged_not_raised(
+    qapp, caplog
+) -> None:
+    import logging
+
+    window = _partial_main_window()
+    plan = _owned_plan(ActionStatus.SUCCEEDED)
+    window._exchange_studio_operation_id = plan.operation_id
+    window._action_flow.plan = plan
+    window._exchange_studio.is_executing = MagicMock(return_value=False)
+    window._action_flow.clear_plan = MagicMock(
+        side_effect=ValueError("An action is currently executing and cannot be cleared.")
+    )
+    with caplog.at_level(logging.WARNING):
+        window._on_exchange_studio_workflow_closed()
+    assert window._action_flow.plan is plan
+    assert any(
+        "Could not release Studio-owned ActionFlow plan" in record.message
+        for record in caplog.records
+    )
 
 
 def _result_target(
