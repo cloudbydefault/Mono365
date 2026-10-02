@@ -192,7 +192,7 @@ def test_shared_mailbox_resource_page_has_back_to_exchange(qapp) -> None:
     studio = ExchangePermissionStudio()
     labels = [widget.text() for widget in studio.findChildren(QPushButton)]
     assert "← Back to Exchange" in labels
-    assert "Load shared mailboxes" in labels
+    assert "Show all" in labels
     assert studio._resources_back.isEnabled()
 
 
