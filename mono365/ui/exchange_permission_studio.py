@@ -6,7 +6,7 @@ from collections import OrderedDict
 from dataclasses import dataclass
 
 from PyQt6.QtCore import Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QGuiApplication
+from PyQt6.QtGui import QGuiApplication, QKeyEvent
 from PyQt6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -260,6 +260,8 @@ class ExchangePermissionStudio(QDialog):
         self._selected_group_keys: list[str] = []
         self._group_search_hits: list[ExchangeDistributionGroupSearchResult] = []
         self._group_search: ExchangeDistributionGroupSearchController | None = None
+        self._group_list_all_loading = False
+        self._resources_exchange_executable = True
         self._group_search_timer = QTimer(self)
         self._group_search_timer.setSingleShot(True)
         self._group_search_timer.setInterval(LIVE_DISTRIBUTION_GROUP_SEARCH_DEBOUNCE_MS)
@@ -361,6 +363,8 @@ class ExchangePermissionStudio(QDialog):
             self._full_access_row.hide()
             self._auto_mapping.hide()
             self._auto_help.hide()
+            if not self._group_search_hits:
+                self._set_distribution_list_idle_status()
         else:
             self.setWindowTitle("Shared mailbox permissions")
             self._subtitle.setText(
@@ -440,8 +444,8 @@ class ExchangePermissionStudio(QDialog):
         return "Shared mailbox selections were cleared."
 
     def set_exchange_executable(self, executable: bool) -> None:
-        self._load_mailboxes_button.setEnabled(executable)
-        self._group_search_box.setEnabled(executable)
+        self._resources_exchange_executable = executable
+        self._refresh_resource_discovery_controls()
         if not executable:
             self.invalidate("Exchange Online is not available for this tenant.")
 
@@ -570,7 +574,6 @@ class ExchangePermissionStudio(QDialog):
 
     def _lock_navigation(self, locked: bool) -> None:
         enabled = not locked
-        self._mailbox_continue.setEnabled(enabled and bool(self._selected_resources()))
         self._delegates_back.setEnabled(enabled)
         self._delegate_continue.setEnabled(
             enabled and self._delegate_selector.has_confirmed_delegates()
@@ -578,6 +581,28 @@ class ExchangePermissionStudio(QDialog):
         self._permissions_back.setEnabled(enabled)
         self._review_continue.setEnabled(enabled and self._has_permission_change())
         self._review_back.setEnabled(enabled)
+        self._refresh_resource_discovery_controls()
+
+    def _refresh_resource_discovery_controls(self) -> None:
+        busy = self.is_executing()
+        executable = self._resources_exchange_executable and self._exchange_connected
+        self._resources_back.setEnabled(not busy)
+        self._load_mailboxes_button.setEnabled(
+            executable and not busy and not self._is_distribution_list_mode()
+        )
+        if self._is_distribution_list_mode():
+            self._group_search_box.setEnabled(executable and not busy)
+            self._group_show_all_button.setEnabled(
+                executable and not busy and not self._group_list_all_loading
+            )
+        else:
+            self._group_show_all_button.setEnabled(False)
+        self._update_mailbox_continue()
+
+    def _set_distribution_list_idle_status(self) -> None:
+        self._mailbox_status.setText(
+            "Search for a distribution list or choose Show all."
+        )
 
     def _show_banner(self, message: str) -> None:
         if message:
@@ -599,7 +624,10 @@ class ExchangePermissionStudio(QDialog):
         self._mailbox_continue.setObjectName("PrimaryAction")
         self._mailbox_continue.setEnabled(False)
         self._mailbox_continue.clicked.connect(self._goto_delegates)
+        self._resources_back = QPushButton("← Back to Exchange")
+        self._resources_back.clicked.connect(self._back_to_exchange)
         footer = QHBoxLayout()
+        footer.addWidget(self._resources_back)
         footer.addWidget(self._mailbox_status, 1)
         footer.addWidget(self._mailbox_continue)
         layout = QVBoxLayout(page)
@@ -641,6 +669,11 @@ class ExchangePermissionStudio(QDialog):
             "Search distribution lists by name, alias, or email…"
         )
         self._group_search_box.textChanged.connect(self._on_group_search_text_changed)
+        self._group_show_all_button = QPushButton("Show all")
+        self._group_show_all_button.clicked.connect(self._on_show_all_groups)
+        search_row = QHBoxLayout()
+        search_row.addWidget(self._group_search_box, 1)
+        search_row.addWidget(self._group_show_all_button)
         self._group_selected_summary = QLabel("")
         self._group_selected_summary.setObjectName("Muted")
         self._group_selected_summary.setWordWrap(True)
@@ -651,7 +684,7 @@ class ExchangePermissionStudio(QDialog):
         self._group_table.itemChanged.connect(self._group_selection_changed)
         layout = QVBoxLayout(page)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(self._group_search_box)
+        layout.addLayout(search_row)
         layout.addWidget(self._group_selected_summary)
         layout.addWidget(self._group_table, 1)
         return page
@@ -1044,7 +1077,7 @@ class ExchangePermissionStudio(QDialog):
         if len(query) < LIVE_DISTRIBUTION_GROUP_SEARCH_MIN_CHARS:
             self._group_search_hits = []
             self._refresh_group_table()
-            self._mailbox_status.setText("Enter at least 2 characters.")
+            self._set_distribution_list_idle_status()
             return
         if self._group_search is None:
             self._mailbox_status.setText("Exchange search is not available.")
@@ -1055,16 +1088,45 @@ class ExchangePermissionStudio(QDialog):
         except ValueError as error:
             self._mailbox_status.setText(str(error))
 
+    def _on_show_all_groups(self) -> None:
+        if not self._is_distribution_list_mode():
+            return
+        if self._group_search is None:
+            self._mailbox_status.setText("Exchange search is not available.")
+            return
+        self._group_list_all_loading = True
+        self._refresh_resource_discovery_controls()
+        self._mailbox_status.setText("Loading distribution lists…")
+        try:
+            self._group_search.load_all_groups()
+        except ValueError as error:
+            self._group_list_all_loading = False
+            self._refresh_resource_discovery_controls()
+            self._mailbox_status.setText(str(error))
+
     def _on_group_search_completed(self, payload: object) -> None:
         if not isinstance(payload, ExchangeDistributionGroupSearchPayload):
             return
+        if payload.list_all:
+            self._group_list_all_loading = False
+            self._refresh_resource_discovery_controls()
         self._group_search_hits = list(payload.candidates)
         exact = "@" in payload.query
-        dynamic_only = exact and self._group_search_hits and all(
-            hit.is_dynamic for hit in self._group_search_hits
+        dynamic_only = (
+            not payload.list_all
+            and exact
+            and self._group_search_hits
+            and all(hit.is_dynamic for hit in self._group_search_hits)
         )
         self._refresh_group_table()
-        if dynamic_only:
+        if payload.list_all:
+            if not self._group_search_hits:
+                self._mailbox_status.setText("No distribution lists found.")
+            else:
+                self._mailbox_status.setText(
+                    f"{len(self._group_search_hits)} distribution lists loaded."
+                )
+        elif dynamic_only:
             self._mailbox_status.setText(DYNAMIC_GROUP_UNSUPPORTED)
         elif not self._group_search_hits:
             self._mailbox_status.setText("No matching distribution lists.")
@@ -1075,9 +1137,12 @@ class ExchangePermissionStudio(QDialog):
         self._update_group_selected_summary()
 
     def _on_group_search_failed(self, message: str) -> None:
+        self._group_list_all_loading = False
+        self._refresh_resource_discovery_controls()
         self._mailbox_status.setText(message)
 
     def _refresh_group_table(self) -> None:
+        self._group_table.setUpdatesEnabled(False)
         self._group_table.blockSignals(True)
         self._group_table.setRowCount(0)
         for row, hit in enumerate(self._group_search_hits):
@@ -1107,6 +1172,7 @@ class ExchangePermissionStudio(QDialog):
             if selectable:
                 self._remember_group(hit)
         self._group_table.blockSignals(False)
+        self._group_table.setUpdatesEnabled(True)
         self._update_mailbox_continue()
         self._update_group_selected_summary()
 
@@ -1375,6 +1441,13 @@ class ExchangePermissionStudio(QDialog):
     def _back_to_exchange(self) -> None:
         self.close()
         self.close_to_exchange.emit()
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802
+        if event.key() == Qt.Key.Key_Escape and not self.is_executing():
+            self._back_to_exchange()
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
     def closeEvent(self, event) -> None:  # noqa: N802
         if self.is_executing():

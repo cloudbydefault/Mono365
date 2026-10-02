@@ -13,6 +13,7 @@ from unittest.mock import MagicMock
 
 import pytest
 from PyQt6.QtCore import Qt
+from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QLabel, QPushButton
 
 from mono365.actions.definitions import ACTION_MANAGE_DISTRIBUTION_LIST_PERMISSIONS
@@ -261,6 +262,193 @@ def test_main_window_dl_open_launches_studio(tmp_path: Path, qapp) -> None:
     assert "Distribution List permissions" in window._exchange_studio._subtitle.text()
     window._exchange_studio.close()
     window.close()
+
+
+def _resource_button(studio: ExchangePermissionStudio, text: str) -> QPushButton:
+    for button in studio.findChildren(QPushButton):
+        if button.text() == text:
+            return button
+    raise AssertionError(f"Button {text!r} not found")
+
+
+def test_resource_page_has_back_search_show_all_continue(qapp) -> None:
+    studio = ExchangePermissionStudio()
+    studio.configure(ExchangeDelegationResourceKind.DISTRIBUTION_LIST)
+    assert _resource_button(studio, "← Back to Exchange") is not None
+    assert studio._group_show_all_button.text() == "Show all"
+    assert studio._mailbox_continue.text() == "Continue →"
+    assert "Show all" in studio._mailbox_status.text()
+
+
+def test_back_to_exchange_closes_idle_studio(qapp) -> None:
+    studio = ExchangePermissionStudio()
+    studio.configure(ExchangeDelegationResourceKind.DISTRIBUTION_LIST)
+    studio.show()
+    closed: list[int] = []
+    studio.workflow_closed.connect(lambda: closed.append(1))
+    _resource_button(studio, "← Back to Exchange").click()
+    assert not studio.isVisible()
+    assert closed == [1]
+
+
+def test_show_all_loads_table_and_status(qapp) -> None:
+    studio = ExchangePermissionStudio()
+    studio.configure(ExchangeDelegationResourceKind.DISTRIBUTION_LIST)
+    studio.set_exchange_policy(connected=True, tenant_id=TENANT, exchange_epoch=EPOCH)
+    studio.set_exchange_executable(True)
+    payload = ExchangeDistributionGroupSearchPayload(
+        candidates=(
+            _dl_hit(),
+            _dl_hit(
+                identity="MESG_TEST_MONO365",
+                name="MESG_TEST_MONO365",
+                smtp=MESG_SMTP,
+                object_id=MESG_OID,
+                recipient_type="MailUniversalSecurityGroup",
+            ),
+        ),
+        query="",
+        tenant_id=TENANT,
+        exchange_epoch=EPOCH,
+        search_token=1,
+        list_all=True,
+    )
+    search = MagicMock()
+    search.load_all_groups.side_effect = lambda: studio._on_group_search_completed(
+        payload
+    )
+    studio._group_search = search
+    studio._on_show_all_groups()
+    assert studio._group_table.rowCount() == 2
+    assert "2 distribution lists loaded." in studio._mailbox_status.text()
+    assert studio._group_show_all_button.isEnabled()
+
+
+def test_show_all_preserves_selected_group_keys(qapp) -> None:
+    studio = ExchangePermissionStudio()
+    studio.configure(ExchangeDelegationResourceKind.DISTRIBUTION_LIST)
+    _seed_group_hits(
+        studio,
+        (
+            _dl_hit(),
+            _dl_hit(
+                identity="MESG_TEST_MONO365",
+                name="MESG_TEST_MONO365",
+                smtp=MESG_SMTP,
+                object_id=MESG_OID,
+                recipient_type="MailUniversalSecurityGroup",
+            ),
+        ),
+    )
+    _check_group(studio, 0)
+    selected = list(studio._selected_group_keys)
+    all_payload = ExchangeDistributionGroupSearchPayload(
+        candidates=(
+            _dl_hit(),
+            _dl_hit(
+                identity="MESG_TEST_MONO365",
+                name="MESG_TEST_MONO365",
+                smtp=MESG_SMTP,
+                object_id=MESG_OID,
+                recipient_type="MailUniversalSecurityGroup",
+            ),
+        ),
+        query="",
+        tenant_id=TENANT,
+        exchange_epoch=EPOCH,
+        search_token=2,
+        list_all=True,
+    )
+    studio._on_group_search_completed(all_payload)
+    assert studio._selected_group_keys == selected
+    assert (
+        studio._group_table.item(0, 0).checkState() is Qt.CheckState.Checked
+    )
+
+
+def test_live_search_after_show_all_keeps_selection(qapp) -> None:
+    studio = ExchangePermissionStudio()
+    studio.configure(ExchangeDelegationResourceKind.DISTRIBUTION_LIST)
+    mesg = _dl_hit(
+        identity="MESG_TEST_MONO365",
+        name="MESG_TEST_MONO365",
+        smtp=MESG_SMTP,
+        object_id=MESG_OID,
+        recipient_type="MailUniversalSecurityGroup",
+    )
+    studio._on_group_search_completed(
+        ExchangeDistributionGroupSearchPayload(
+            candidates=(_dl_hit(), mesg),
+            query="",
+            tenant_id=TENANT,
+            exchange_epoch=EPOCH,
+            search_token=1,
+            list_all=True,
+        )
+    )
+    _check_group(studio, 1)
+    selected = list(studio._selected_group_keys)
+    studio._on_group_search_completed(
+        ExchangeDistributionGroupSearchPayload(
+            candidates=(_dl_hit(),),
+            query="dl",
+            tenant_id=TENANT,
+            exchange_epoch=EPOCH,
+            search_token=2,
+        )
+    )
+    assert studio._selected_group_keys == selected
+    studio._on_group_search_completed(
+        ExchangeDistributionGroupSearchPayload(
+            candidates=(_dl_hit(), mesg),
+            query="",
+            tenant_id=TENANT,
+            exchange_epoch=EPOCH,
+            search_token=3,
+            list_all=True,
+        )
+    )
+    assert (
+        studio._group_table.item(1, 0).checkState() is Qt.CheckState.Checked
+    )
+
+
+def test_show_all_button_disabled_while_loading(qapp) -> None:
+    studio = ExchangePermissionStudio()
+    studio.configure(ExchangeDelegationResourceKind.DISTRIBUTION_LIST)
+    studio.set_exchange_policy(connected=True, tenant_id=TENANT, exchange_epoch=EPOCH)
+    studio.set_exchange_executable(True)
+    search = MagicMock()
+
+    def hang() -> None:
+        assert not studio._group_show_all_button.isEnabled()
+
+    search.load_all_groups.side_effect = hang
+    studio._group_search = search
+    studio._on_show_all_groups()
+    assert "Loading distribution lists" in studio._mailbox_status.text()
+
+
+def test_show_all_failure_restores_button(qapp) -> None:
+    studio = ExchangePermissionStudio()
+    studio.configure(ExchangeDelegationResourceKind.DISTRIBUTION_LIST)
+    studio.set_exchange_policy(connected=True, tenant_id=TENANT, exchange_epoch=EPOCH)
+    studio.set_exchange_executable(True)
+    studio._group_list_all_loading = True
+    studio._on_group_search_failed("Exchange Online refused the request.")
+    assert studio._group_show_all_button.isEnabled()
+    assert "refused" in studio._mailbox_status.text()
+
+
+def test_escape_closes_idle_studio(qapp) -> None:
+    studio = ExchangePermissionStudio()
+    studio.configure(ExchangeDelegationResourceKind.DISTRIBUTION_LIST)
+    studio.show()
+    closed: list[int] = []
+    studio.workflow_closed.connect(lambda: closed.append(1))
+    QTest.keyClick(studio, Qt.Key.Key_Escape)
+    assert not studio.isVisible()
+    assert closed == [1]
 
 
 def test_resource_page_searches_groups(qapp) -> None:

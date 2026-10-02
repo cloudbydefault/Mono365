@@ -439,6 +439,25 @@ function Invoke-AllowedOperation {
             }
             return @{ groups = $mapped }
         }
+        "list_distribution_groups" {
+            $groups = @(
+                Get-DistributionGroup `
+                    -ResultSize Unlimited `
+                    -ErrorAction Stop
+            )
+            $mapped = @()
+            foreach ($group in $groups) {
+                $typeName = [string]$group.RecipientTypeDetails
+                if (
+                    $typeName -ne "MailUniversalDistributionGroup" -and
+                    $typeName -ne "MailUniversalSecurityGroup"
+                ) {
+                    continue
+                }
+                $mapped += ConvertTo-DistributionGroupSearchRow -Group $group
+            }
+            return @{ groups = $mapped }
+        }
         "get_distribution_group_send_on_behalf_permissions" {
             $identity = $Arguments["identity"]
             if ([string]::IsNullOrWhiteSpace($identity)) {

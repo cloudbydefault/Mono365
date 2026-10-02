@@ -8,7 +8,10 @@ from dataclasses import dataclass
 
 from PyQt6.QtCore import QObject, Qt, QRunnable, QThreadPool, pyqtSignal, pyqtSlot
 
-from mono365.exchange.distribution_group_permissions import search_distribution_groups
+from mono365.exchange.distribution_group_permissions import (
+    list_distribution_groups,
+    search_distribution_groups,
+)
 from mono365.exchange.errors import ExchangeError
 from mono365.exchange.models import (
     ExchangeDistributionGroupSearchResult,
@@ -30,6 +33,7 @@ class ExchangeDistributionGroupSearchPayload:
     tenant_id: str
     exchange_epoch: int
     search_token: int
+    list_all: bool = False
 
 
 class _WorkerSignals(QObject):
@@ -109,6 +113,42 @@ class ExchangeDistributionGroupSearchController(QObject):
                 tenant_id=tenant_id,
                 exchange_epoch=epoch,
                 search_token=token,
+            )
+
+        worker = _SearchWorker(
+            operation,
+            token=token,
+            exchange_epoch=epoch,
+            tenant_id=tenant_id,
+        )
+        self._workers.add(worker)
+        worker.signals.completed.connect(
+            self._search_done,
+            Qt.ConnectionType.QueuedConnection,
+        )
+        worker.signals.failed.connect(
+            self._search_failed,
+            Qt.ConnectionType.QueuedConnection,
+        )
+        self._pool.start(worker)
+
+    def load_all_groups(self) -> None:
+        tenant_id = self._require_exchange_tenant()
+        epoch = self._exchange.lifecycle_epoch
+        self._search_token += 1
+        token = self._search_token
+
+        def operation() -> ExchangeDistributionGroupSearchPayload:
+            if self._exchange.lifecycle_epoch != epoch:
+                raise ValueError("Exchange session changed.")
+            candidates = list_distribution_groups(self._exchange.worker_client())
+            return ExchangeDistributionGroupSearchPayload(
+                candidates=candidates,
+                query="",
+                tenant_id=tenant_id,
+                exchange_epoch=epoch,
+                search_token=token,
+                list_all=True,
             )
 
         worker = _SearchWorker(

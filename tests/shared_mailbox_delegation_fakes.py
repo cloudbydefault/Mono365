@@ -165,6 +165,19 @@ class FakeWorker:
                 if len(matches) >= limit:
                     break
             return ExchangeWorkerResponse("r", True, result={"groups": matches})
+        if operation == "list_distribution_groups":
+            matches: list[dict] = []
+            for row in self.groups.values():
+                type_name = str(row.get("recipient_type_details") or "").casefold()
+                if type_name not in {
+                    "mailuniversaldistributiongroup",
+                    "mailuniversalsecuritygroup",
+                }:
+                    continue
+                mapped = dict(row)
+                mapped["exchange_identity"] = row.get("identity")
+                matches.append(mapped)
+            return ExchangeWorkerResponse("r", True, result={"groups": matches})
         if operation == "list_shared_mailboxes":
             mailboxes = [
                 dict(row)

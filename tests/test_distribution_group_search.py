@@ -7,18 +7,22 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from mono365.exchange.distribution_group_permissions import search_distribution_groups
+from mono365.exchange.distribution_group_permissions import (
+    list_distribution_groups,
+    search_distribution_groups,
+)
 from mono365.exchange.errors import ExchangeError
 from mono365.exchange.models import ExchangeWorkerResponse
 from mono365.exchange.worker_ops import classify_worker_operation, is_known_worker_operation
 from tests.distribution_group_delegation_fakes import (
     DL_ID,
     DL_SMTP,
+    DYN_ID,
     DYN_SMTP,
     MESG_ID,
     seed_distribution_groups,
 )
-from tests.shared_mailbox_delegation_fakes import FakeWorker, denied
+from tests.shared_mailbox_delegation_fakes import FakeWorker, denied, seed_standard
 
 _WORKER = Path("mono365/exchange/worker.ps1")
 
@@ -170,3 +174,94 @@ def test_max_25_results() -> None:
     )
     results = search_distribution_groups(worker, "DL", limit=25)
     assert len(results) == 25
+
+
+def test_worker_list_distribution_groups_fixed_lookup() -> None:
+    source = _WORKER.read_text(encoding="utf-8")
+    body = _case_body(source, "list_distribution_groups")
+    assert "Get-DistributionGroup" in body
+    assert "-ResultSize Unlimited" in body
+    assert "-Filter" not in body
+    assert "Invoke-Expression" not in source
+    assert "MailUniversalDistributionGroup" in body
+    assert "MailUniversalSecurityGroup" in body
+    assert "ConvertTo-DistributionGroupSearchRow" in body
+    assert is_known_worker_operation("list_distribution_groups")
+    assert classify_worker_operation("list_distribution_groups").value == "read"
+
+
+def test_list_distribution_groups_returns_supported_only() -> None:
+    worker = FakeWorker()
+    seed_distribution_groups(worker)
+    results = list_distribution_groups(worker)
+    identities = {item.exchange_identity for item in results}
+    assert DL_ID in identities
+    assert MESG_ID in identities
+    assert DYN_ID not in identities
+    assert all(not item.is_dynamic for item in results)
+
+
+def test_list_distribution_groups_mail_enabled_security_group() -> None:
+    worker = FakeWorker()
+    seed_distribution_groups(worker)
+    results = list_distribution_groups(worker)
+    assert any(
+        item.recipient_type_details == "MailUniversalSecurityGroup" for item in results
+    )
+
+
+def test_list_distribution_groups_dedupes_by_object_id() -> None:
+    worker = MagicMock()
+    worker.request.return_value = ExchangeWorkerResponse(
+        "r",
+        True,
+        result={
+            "groups": [
+                {
+                    "exchange_identity": "DL1",
+                    "display_name": "One",
+                    "alias": "one",
+                    "primary_smtp_address": "one@contoso.com",
+                    "external_directory_object_id": "same-id",
+                    "recipient_type_details": "MailUniversalDistributionGroup",
+                },
+                {
+                    "exchange_identity": "DL2",
+                    "display_name": "Two",
+                    "alias": "two",
+                    "primary_smtp_address": "two@contoso.com",
+                    "external_directory_object_id": "same-id",
+                    "recipient_type_details": "MailUniversalDistributionGroup",
+                },
+            ]
+        },
+    )
+    results = list_distribution_groups(worker)
+    assert len(results) == 1
+
+
+def test_list_distribution_groups_empty_tenant() -> None:
+    worker = FakeWorker()
+    seed_standard(worker)
+    results = list_distribution_groups(worker)
+    assert results == ()
+
+
+def test_list_distribution_groups_rbac_error_propagates() -> None:
+    worker = MagicMock()
+    worker.request.return_value = denied()
+    with pytest.raises(ExchangeError):
+        list_distribution_groups(worker)
+
+
+def test_list_distribution_groups_session_error_propagates() -> None:
+    worker = MagicMock()
+    worker.request.return_value = ExchangeWorkerResponse(
+        "r",
+        False,
+        error_code="session",
+        error_message="Exchange session is broken.",
+        ambiguity=True,
+    )
+    with pytest.raises(ExchangeError):
+        list_distribution_groups(worker)

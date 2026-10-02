@@ -41,30 +41,12 @@ def is_dynamic_distribution_group(recipient_type_details: str | None, *, is_dyna
     return (recipient_type_details or "").casefold() == _DYNAMIC
 
 
-def search_distribution_groups(
-    worker: ExchangeWorkerClient,
-    query: str,
+def _parse_distribution_group_rows(
+    rows: object,
     *,
-    limit: int = _GROUP_SEARCH_MAX,
+    limit: int | None = None,
+    include_dynamic: bool = True,
 ) -> tuple[ExchangeDistributionGroupSearchResult, ...]:
-    needle = query.strip()
-    if not needle:
-        raise ValueError("Enter at least 2 characters.")
-    if len(needle) < 2:
-        raise ValueError("Enter at least 2 characters.")
-    cap = max(1, min(int(limit), _GROUP_SEARCH_MAX))
-    response = worker.request(
-        "search_distribution_groups",
-        {"query": needle, "limit": cap},
-        timeout_s=60.0,
-    )
-    if not response.ok or response.result is None:
-        raise ExchangeError(
-            response.error_message or "Distribution lists could not be searched.",
-            code=response.error_code or "distribution_group_search_failed",
-            ambiguity=response.ambiguity,
-        )
-    rows = response.result.get("groups")
     if not isinstance(rows, list):
         return ()
     results: list[ExchangeDistributionGroupSearchResult] = []
@@ -76,7 +58,10 @@ def search_distribution_groups(
         dynamic = bool(row.get("is_dynamic")) or is_dynamic_distribution_group(
             recipient_type
         )
-        if not dynamic and not is_supported_distribution_group(recipient_type):
+        if dynamic:
+            if not include_dynamic:
+                continue
+        elif not is_supported_distribution_group(recipient_type):
             continue
         exchange_identity = str(
             row.get("exchange_identity") or row.get("identity") or ""
@@ -108,9 +93,56 @@ def search_distribution_groups(
                 is_dynamic=dynamic,
             )
         )
-        if len(results) >= cap:
+        if limit is not None and len(results) >= limit:
             break
     return tuple(results)
+
+
+def search_distribution_groups(
+    worker: ExchangeWorkerClient,
+    query: str,
+    *,
+    limit: int = _GROUP_SEARCH_MAX,
+) -> tuple[ExchangeDistributionGroupSearchResult, ...]:
+    needle = query.strip()
+    if not needle:
+        raise ValueError("Enter at least 2 characters.")
+    if len(needle) < 2:
+        raise ValueError("Enter at least 2 characters.")
+    cap = max(1, min(int(limit), _GROUP_SEARCH_MAX))
+    response = worker.request(
+        "search_distribution_groups",
+        {"query": needle, "limit": cap},
+        timeout_s=60.0,
+    )
+    if not response.ok or response.result is None:
+        raise ExchangeError(
+            response.error_message or "Distribution lists could not be searched.",
+            code=response.error_code or "distribution_group_search_failed",
+            ambiguity=response.ambiguity,
+        )
+    return _parse_distribution_group_rows(
+        response.result.get("groups"),
+        limit=cap,
+        include_dynamic=True,
+    )
+
+
+def list_distribution_groups(
+    worker: ExchangeWorkerClient,
+) -> tuple[ExchangeDistributionGroupSearchResult, ...]:
+    response = worker.request("list_distribution_groups", {}, timeout_s=120.0)
+    if not response.ok or response.result is None:
+        raise ExchangeError(
+            response.error_message or "Distribution lists could not be loaded.",
+            code=response.error_code or "distribution_group_list_failed",
+            ambiguity=response.ambiguity,
+        )
+    return _parse_distribution_group_rows(
+        response.result.get("groups"),
+        limit=None,
+        include_dynamic=False,
+    )
 
 
 def fetch_distribution_group_send_on_behalf_delegates(

@@ -188,6 +188,14 @@ def test_studio_starts_on_mailboxes(qapp) -> None:
     assert "Resolve unresolved users…" not in labels
 
 
+def test_shared_mailbox_resource_page_has_back_to_exchange(qapp) -> None:
+    studio = ExchangePermissionStudio()
+    labels = [widget.text() for widget in studio.findChildren(QPushButton)]
+    assert "← Back to Exchange" in labels
+    assert "Load shared mailboxes" in labels
+    assert studio._resources_back.isEnabled()
+
+
 def test_mailbox_continue_requires_selection(qapp) -> None:
     studio = ExchangePermissionStudio()
     _seed_mailbox(studio)
