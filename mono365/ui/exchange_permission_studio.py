@@ -168,24 +168,26 @@ def _group_results(
 
 
 def _result_mark(result: ActionTargetResult) -> str:
-    if result.outcome is TargetOutcome.SUCCEEDED:
+    if result.verification is VerificationState.VERIFIED_SUCCESS:
         return "✓"
     if result.outcome is TargetOutcome.NO_CHANGE:
         return "–"
+    if result.verification is VerificationState.ACKNOWLEDGED_DELAYED:
+        return "…"
     if result.outcome is TargetOutcome.FAILED:
         return "✕"
     if result.outcome is TargetOutcome.UNCERTAIN:
         return "?"
     if result.outcome is TargetOutcome.SKIPPED:
         return "–"
-    if result.verification is VerificationState.ACKNOWLEDGED_DELAYED:
+    if result.outcome is TargetOutcome.SUCCEEDED:
         return "…"
     return "✕"
 
 
 def _result_state_label(result: ActionTargetResult) -> str:
     if result.verification is VerificationState.ACKNOWLEDGED_DELAYED:
-        return "Delayed"
+        return "Not verified"
     if result.outcome is TargetOutcome.NO_CHANGE:
         return "No change"
     if result.outcome is TargetOutcome.SUCCEEDED:
@@ -1435,7 +1437,10 @@ class ExchangePermissionStudio(QDialog):
             "skipped": 0,
         }
         for item in execution.target_results:
-            if item.outcome is TargetOutcome.SUCCEEDED:
+            if (
+                item.outcome is TargetOutcome.SUCCEEDED
+                and item.verification is VerificationState.VERIFIED_SUCCESS
+            ):
                 counts["success"] += 1
             elif item.outcome is TargetOutcome.FAILED:
                 counts["failed"] += 1
@@ -1483,10 +1488,18 @@ class ExchangePermissionStudio(QDialog):
                             f"{_escape(item.safe_error)}</p>"
                         )
                     if self._results_details_toggle.isChecked():
+                        mutation_ack = (
+                            "yes"
+                            if item.outcome is not TargetOutcome.BLOCKED
+                            and item.outcome is not TargetOutcome.SKIPPED
+                            and item.outcome is not TargetOutcome.NO_CHANGE
+                            else "n/a"
+                        )
                         html.append(
                             "<p style='opacity:0.75; margin-left:12px'>"
                             f"Outcome: {_escape(item.outcome.value)}<br>"
-                            f"Verification: {_escape(item.verification.value)}<br>"
+                            f"Verification: {_escape(_verification_short(item) or item.verification.value)}<br>"
+                            f"Mutation acknowledged: {_escape(mutation_ack)}<br>"
                             f"Exchange request ID: {_escape(item.request_id or '—')}<br>"
                             f"Operation ID: {_escape(execution.operation_id)}<br>"
                             f"Pre-state: {_escape(item.pre_state or '—')}<br>"

@@ -4,7 +4,10 @@ from __future__ import annotations
 
 from mono365.exchange.errors import ExchangeError
 from mono365.exchange.models import ExchangeDistributionGroupSearchResult
-from mono365.exchange.shared_mailbox_permissions import _parse_delegate_rows
+from mono365.exchange.shared_mailbox_permissions import (
+    _parse_delegate_rows,
+    permission_list_contains_delegate,
+)
 from mono365.exchange.worker import ExchangeWorkerClient
 
 _SUPPORTED_TYPES = frozenset(
@@ -160,3 +163,46 @@ def fetch_distribution_group_send_on_behalf_delegates(
             ambiguity=response.ambiguity,
         )
     return _parse_delegate_rows(response.result.get("delegates"))
+
+
+def verify_recipient_send_as_for_delegate(
+    worker: ExchangeWorkerClient,
+    *,
+    recipient_identity: str,
+    delegate_exchange_identity: str,
+) -> bool | None:
+    response = worker.request(
+        "verify_recipient_send_as_permission",
+        {
+            "identity": recipient_identity,
+            "trustee_identity": delegate_exchange_identity,
+        },
+    )
+    if not response.ok or response.result is None:
+        return None
+    return bool(response.result.get("granted"))
+
+
+def verify_distribution_group_send_on_behalf_for_delegate(
+    worker: ExchangeWorkerClient,
+    *,
+    group_identity: str,
+    delegate_exchange_identity: str,
+    delegate_object_id: str | None,
+    delegate_primary_smtp: str | None,
+    delegate_user_principal_name: str | None = None,
+) -> bool | None:
+    response = worker.request(
+        "verify_distribution_group_send_on_behalf_delegate",
+        {"identity": group_identity},
+    )
+    if not response.ok or response.result is None:
+        return None
+    rows = _parse_delegate_rows(response.result.get("delegates"))
+    return permission_list_contains_delegate(
+        rows,
+        delegate_exchange_identity=delegate_exchange_identity,
+        delegate_object_id=delegate_object_id,
+        delegate_primary_smtp=delegate_primary_smtp,
+        delegate_user_principal_name=delegate_user_principal_name,
+    )

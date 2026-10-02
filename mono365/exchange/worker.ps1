@@ -103,6 +103,62 @@ function Test-IsRecipientNotFoundError {
     return $false
 }
 
+function New-PermissionMutationResult {
+    param(
+        [hashtable]$Payload,
+        [object[]]$Warnings
+    )
+    $messages = @()
+    foreach ($item in @($Warnings)) {
+        if ($null -eq $item) { continue }
+        $text = [string]$item
+        if (-not [string]::IsNullOrWhiteSpace($text)) {
+            $messages += $text
+        }
+    }
+    $result = @{ warnings = $messages }
+    foreach ($key in $Payload.Keys) {
+        $result[$key] = $Payload[$key]
+    }
+    return $result
+}
+
+function Convert-SendOnBehalfDelegateRow {
+    param([object]$Delegate)
+    $identity = [string]$Delegate
+    $displayName = $null
+    $smtp = $null
+    $objectId = $null
+    try {
+        $recipient = Get-Recipient -Identity $identity -ErrorAction Stop
+        $identity = [string]$recipient.Identity
+        $displayName = [string]$recipient.DisplayName
+        if ($recipient.PrimarySmtpAddress) {
+            $smtp = [string]$recipient.PrimarySmtpAddress
+        }
+        if ($recipient.ExternalDirectoryObjectId) {
+            $objectId = [string]$recipient.ExternalDirectoryObjectId
+        }
+    }
+    catch {
+        if (Test-IsRecipientNotFoundError -ErrorRecord $_) {
+            return @{
+                identity = $identity
+                display_name = $null
+                primary_smtp_address = $null
+                external_directory_object_id = $null
+            }
+        }
+        throw
+    }
+    return @{
+        identity = $identity
+        display_name = $displayName
+        primary_smtp_address = $smtp
+        external_directory_object_id = $objectId
+    }
+}
+
 function Invoke-AllowedOperation {
     param(
         [string]$Operation,
@@ -458,6 +514,57 @@ function Invoke-AllowedOperation {
             }
             return @{ groups = $mapped }
         }
+        "verify_recipient_send_as_permission" {
+            $identity = $Arguments["identity"]
+            $trustee = $Arguments["trustee_identity"]
+            if ([string]::IsNullOrWhiteSpace($identity) -or [string]::IsNullOrWhiteSpace($trustee)) {
+                throw "identity and trustee_identity are required."
+            }
+            try {
+                $permissions = @(
+                    Get-RecipientPermission `
+                        -Identity $identity `
+                        -Trustee $trustee `
+                        -ErrorAction Stop
+                )
+            }
+            catch {
+                if (Test-IsRecipientNotFoundError -ErrorRecord $_) {
+                    return @{
+                        granted = $false
+                        identity = $identity
+                        trustee_identity = $trustee
+                    }
+                }
+                throw
+            }
+            $granted = $false
+            foreach ($permission in $permissions) {
+                if ($permission.AccessRights -notcontains "SendAs") { continue }
+                if ($permission.IsInherited -eq $true) { continue }
+                $granted = $true
+            }
+            return @{
+                granted = $granted
+                identity = $identity
+                trustee_identity = $trustee
+            }
+        }
+        "verify_distribution_group_send_on_behalf_delegate" {
+            $identity = $Arguments["identity"]
+            if ([string]::IsNullOrWhiteSpace($identity)) {
+                throw "identity is required."
+            }
+            $group = Get-DistributionGroup -Identity $identity -ErrorAction Stop
+            $delegates = @()
+            if ($group.GrantSendOnBehalfTo) {
+                foreach ($delegate in @($group.GrantSendOnBehalfTo)) {
+                    if ([string]::IsNullOrWhiteSpace([string]$delegate)) { continue }
+                    $delegates += Convert-SendOnBehalfDelegateRow -Delegate $delegate
+                }
+            }
+            return @{ delegates = $delegates }
+        }
         "get_distribution_group_send_on_behalf_permissions" {
             $identity = $Arguments["identity"]
             if ([string]::IsNullOrWhiteSpace($identity)) {
@@ -519,13 +626,20 @@ function Invoke-AllowedOperation {
             if ([string]::IsNullOrWhiteSpace($mailboxIdentity) -or [string]::IsNullOrWhiteSpace($delegateIdentity)) {
                 throw "mailbox_identity and delegate_identity are required."
             }
+            $mutationWarnings = @()
             $null = Add-RecipientPermission `
                 -Identity $mailboxIdentity `
                 -Trustee $delegateIdentity `
                 -AccessRights SendAs `
                 -Confirm:$false `
-                -ErrorAction Stop
-            return @{ granted = $true }
+                -ErrorAction Stop `
+                -WarningVariable mutationWarnings `
+                -WarningAction Continue
+            return New-PermissionMutationResult @{
+                granted = $true
+                target_identity = $mailboxIdentity
+                delegate_identity = $delegateIdentity
+            } -Warnings $mutationWarnings
         }
         "remove_recipient_send_as" {
             $mailboxIdentity = $Arguments["mailbox_identity"]
@@ -533,13 +647,20 @@ function Invoke-AllowedOperation {
             if ([string]::IsNullOrWhiteSpace($mailboxIdentity) -or [string]::IsNullOrWhiteSpace($delegateIdentity)) {
                 throw "mailbox_identity and delegate_identity are required."
             }
+            $mutationWarnings = @()
             $null = Remove-RecipientPermission `
                 -Identity $mailboxIdentity `
                 -Trustee $delegateIdentity `
                 -AccessRights SendAs `
                 -Confirm:$false `
-                -ErrorAction Stop
-            return @{ removed = $true }
+                -ErrorAction Stop `
+                -WarningVariable mutationWarnings `
+                -WarningAction Continue
+            return New-PermissionMutationResult @{
+                removed = $true
+                target_identity = $mailboxIdentity
+                delegate_identity = $delegateIdentity
+            } -Warnings $mutationWarnings
         }
         "grant_mailbox_send_on_behalf" {
             $mailboxIdentity = $Arguments["mailbox_identity"]
@@ -571,11 +692,18 @@ function Invoke-AllowedOperation {
             if ([string]::IsNullOrWhiteSpace($groupIdentity) -or [string]::IsNullOrWhiteSpace($delegateIdentity)) {
                 throw "group_identity and delegate_identity are required."
             }
+            $mutationWarnings = @()
             $null = Set-DistributionGroup `
                 -Identity $groupIdentity `
                 -GrantSendOnBehalfTo @{Add=$delegateIdentity} `
-                -ErrorAction Stop
-            return @{ granted = $true }
+                -ErrorAction Stop `
+                -WarningVariable mutationWarnings `
+                -WarningAction Continue
+            return New-PermissionMutationResult @{
+                granted = $true
+                target_identity = $groupIdentity
+                delegate_identity = $delegateIdentity
+            } -Warnings $mutationWarnings
         }
         "remove_distribution_group_send_on_behalf" {
             $groupIdentity = $Arguments["group_identity"]
@@ -583,11 +711,18 @@ function Invoke-AllowedOperation {
             if ([string]::IsNullOrWhiteSpace($groupIdentity) -or [string]::IsNullOrWhiteSpace($delegateIdentity)) {
                 throw "group_identity and delegate_identity are required."
             }
+            $mutationWarnings = @()
             $null = Set-DistributionGroup `
                 -Identity $groupIdentity `
                 -GrantSendOnBehalfTo @{Remove=$delegateIdentity} `
-                -ErrorAction Stop
-            return @{ removed = $true }
+                -ErrorAction Stop `
+                -WarningVariable mutationWarnings `
+                -WarningAction Continue
+            return New-PermissionMutationResult @{
+                removed = $true
+                target_identity = $groupIdentity
+                delegate_identity = $delegateIdentity
+            } -Warnings $mutationWarnings
         }
         default {
             throw "Unknown operation."

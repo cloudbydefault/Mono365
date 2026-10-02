@@ -56,6 +56,10 @@ class FakeWorker:
         self.groups: dict[str, dict] = {}
         self.failures: dict[str, ExchangeWorkerResponse] = {}
         self.auto_apply = False
+        self.mutation_warnings: dict[str, tuple[str, ...]] = {}
+        self.send_on_behalf_delegate_rows: dict[str, list[dict]] = {}
+        self.verify_poll_count = 0
+        self.apply_grant_on_verify_poll: int | None = None
 
     def request(self, operation: str, arguments=None, timeout_s=None):
         args = dict(arguments or {})
@@ -236,6 +240,69 @@ class FakeWorker:
                 if len(matches) >= limit:
                     break
             return ExchangeWorkerResponse("r", True, result={"recipients": matches})
+        if operation == "verify_recipient_send_as_permission":
+            identity = str(args.get("identity") or "").casefold()
+            trustee = str(args.get("trustee_identity") or "")
+            self.verify_poll_count += 1
+            if (
+                self.apply_grant_on_verify_poll is not None
+                and self.verify_poll_count >= self.apply_grant_on_verify_poll
+            ):
+                self._apply(
+                    "grant_recipient_send_as",
+                    {
+                        "mailbox_identity": identity,
+                        "delegate_identity": trustee,
+                    },
+                )
+            rows = _permission_rows(self.send_as, identity)
+            granted = _delegate_present(
+                rows,
+                trustee,
+            )
+            return ExchangeWorkerResponse(
+                "r",
+                True,
+                result={
+                    "granted": granted,
+                    "identity": identity,
+                    "trustee_identity": trustee,
+                },
+            )
+        if operation == "verify_distribution_group_send_on_behalf_delegate":
+            identity = str(args.get("identity") or "").casefold()
+            rows = self.send_on_behalf_delegate_rows.get(identity)
+            if rows is None:
+                rows = _permission_rows(self.send_on_behalf, identity)
+            return ExchangeWorkerResponse("r", True, result={"delegates": rows})
+        if operation in {
+            "grant_mailbox_full_access",
+            "remove_mailbox_full_access",
+            "grant_recipient_send_as",
+            "remove_recipient_send_as",
+            "grant_mailbox_send_on_behalf",
+            "remove_mailbox_send_on_behalf",
+            "grant_distribution_group_send_on_behalf",
+            "remove_distribution_group_send_on_behalf",
+        }:
+            warnings = list(self.mutation_warnings.get(operation, ()))
+            if self.auto_apply:
+                self._apply(operation, args)
+            target = (
+                args.get("mailbox_identity")
+                or args.get("group_identity")
+                or ""
+            )
+            payload = {
+                "warnings": warnings,
+                "target_identity": target,
+                "delegate_identity": args.get("delegate_identity"),
+            }
+            if operation.startswith("remove"):
+                payload["removed"] = True
+            else:
+                payload["granted"] = True
+            return ExchangeWorkerResponse("r", True, result=payload)
         if self.auto_apply:
             self._apply(operation, args)
         return ExchangeWorkerResponse("r", True, result={"ok": True})
@@ -280,6 +347,32 @@ class FakeWorker:
 def _rows(store: dict[str, list[str]], args: dict) -> list[dict[str, str | None]]:
     identity = str(args.get("identity") or "").casefold()
     return [{"identity": item} for item in store.get(identity, [])]
+
+
+def _permission_rows(store: dict[str, list[str]], identity: str) -> list[dict]:
+    return [{"identity": item} for item in store.get(identity.casefold(), [])]
+
+
+def _delegate_present(rows: list[dict], trustee: str) -> bool:
+    from mono365.exchange.models import ExchangeDelegatePermissionIdentity
+    from mono365.exchange.shared_mailbox_permissions import permission_list_contains_delegate
+
+    parsed = tuple(
+        ExchangeDelegatePermissionIdentity(
+            identity=str(row.get("identity") or ""),
+            display_name=row.get("display_name"),
+            primary_smtp_address=row.get("primary_smtp_address"),
+            external_directory_object_id=row.get("external_directory_object_id"),
+        )
+        for row in rows
+        if row.get("identity")
+    )
+    return permission_list_contains_delegate(
+        parsed,
+        delegate_exchange_identity=trustee,
+        delegate_object_id=None,
+        delegate_primary_smtp=trustee if "@" in trustee else None,
+    )
 
 
 class FakeExchange:

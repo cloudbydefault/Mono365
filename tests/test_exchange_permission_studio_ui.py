@@ -841,6 +841,31 @@ def test_no_change_result_not_failure_mark(qapp) -> None:
     assert "No change" in text
 
 
+def test_acknowledged_delayed_does_not_count_as_successful(qapp) -> None:
+    item = _result_item(
+        TargetOutcome.UNCERTAIN,
+        verification=VerificationState.ACKNOWLEDGED_DELAYED,
+        requested_change="Grant Send As",
+        permission_kind=ExchangePermissionKind.SEND_AS,
+    )
+    assert _result_mark(item) != "✓"
+    assert "Successful: 0" in _studio_results_summary_text(item)
+
+
+def _studio_results_summary_text(item: ActionTargetResult) -> str:
+    studio = ExchangePermissionStudio()
+    plan = _plan_for_scope(_prepared_scope())
+    execution = ActionExecutionResult(
+        operation_id=plan.operation_id,
+        action_id=plan.action_id,
+        status=ActionStatus.SUCCEEDED,
+        completed_at=NOW,
+        target_results=(item,),
+    )
+    studio.present_results(execution)
+    return studio._results_summary.text()
+
+
 def test_succeeded_grant_result_rendering(qapp) -> None:
     item = _result_item(
         TargetOutcome.SUCCEEDED,

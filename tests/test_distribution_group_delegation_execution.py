@@ -132,8 +132,7 @@ def test_send_on_behalf_removal_verified() -> None:
 def test_verification_failure_when_reread_unavailable() -> None:
     worker = FakeWorker()
     seed_distribution_groups(worker)
-    worker.auto_apply = True
-    worker.failures["get_recipient_send_as_permissions"] = ExchangeWorkerResponse(
+    worker.failures["verify_recipient_send_as_permission"] = ExchangeWorkerResponse(
         "r", False, error_message="read unavailable"
     )
     mutation = dl_mutation(
@@ -154,7 +153,7 @@ def test_verification_failure_when_reread_unavailable() -> None:
     assert result.systemic_stop is True
 
 
-def test_delayed_visibility() -> None:
+def test_mutation_acknowledged_but_state_never_changes_is_not_success() -> None:
     worker = FakeWorker()
     seed_distribution_groups(worker)
     clock = FakeClock()
@@ -170,7 +169,30 @@ def test_delayed_visibility() -> None:
         sleep=clock.sleep,
         clock=clock,
     )
+    assert result.result.outcome is TargetOutcome.UNCERTAIN
     assert result.result.verification is VerificationState.ACKNOWLEDGED_DELAYED
+    assert "could not verify" in (result.result.safe_error or "").casefold()
+
+
+def test_delayed_real_success_becomes_verified() -> None:
+    worker = FakeWorker()
+    seed_distribution_groups(worker)
+    worker.apply_grant_on_verify_poll = 2
+    clock = FakeClock()
+    mutation = dl_mutation(
+        ExchangePermissionKind.SEND_AS, ExchangePermissionOperation.GRANT
+    )
+    result = execute_distribution_group_permission_mutation(
+        _action_target(mutation),
+        mutation,
+        FakeExchange(worker),
+        frozen_tenant_id=TENANT,
+        frozen_exchange_epoch=EPOCH,
+        sleep=clock.sleep,
+        clock=clock,
+    )
+    assert result.result.outcome is TargetOutcome.SUCCEEDED
+    assert result.result.verification is VerificationState.VERIFIED_SUCCESS
 
 
 def test_ambiguous_mutation_resolved_by_reread() -> None:

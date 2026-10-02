@@ -2,13 +2,64 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 from mono365.exchange.errors import ExchangeError, ExchangePermissionError
+from mono365.exchange.safe_errors import sanitize_exchange_error
 from mono365.exchange.worker import ExchangeWorkerClient, mutation_timeout_s
 
 _RBAC_MESSAGE = (
     "Exchange Online did not permit this permission change. The signed-in "
     "Exchange administrator may not have permission to modify this delegation."
 )
+
+
+@dataclass(frozen=True, slots=True)
+class ExchangePermissionMutationAck:
+    request_id: str | None
+    warnings: tuple[str, ...]
+    target_identity: str | None = None
+    delegate_identity: str | None = None
+
+
+def _parse_mutation_ack(response) -> ExchangePermissionMutationAck:
+    result = response.result if isinstance(response.result, dict) else {}
+    warnings: list[str] = []
+    raw_warnings = result.get("warnings")
+    if isinstance(raw_warnings, list):
+        for item in raw_warnings:
+            if not item:
+                continue
+            warnings.append(sanitize_exchange_error(str(item)))
+    return ExchangePermissionMutationAck(
+        request_id=response.request_id,
+        warnings=tuple(warnings),
+        target_identity=(
+            str(result.get("target_identity"))
+            if result.get("target_identity")
+            else None
+        ),
+        delegate_identity=(
+            str(result.get("delegate_identity"))
+            if result.get("delegate_identity")
+            else None
+        ),
+    )
+
+
+def execute_permission_mutation(
+    worker: ExchangeWorkerClient,
+    operation: str,
+    arguments: dict,
+) -> ExchangePermissionMutationAck:
+    response = worker.request(
+        operation,
+        arguments,
+        timeout_s=mutation_timeout_s(),
+    )
+    if not response.ok:
+        _raise_from_response(response)
+    return _parse_mutation_ack(response)
 
 
 def _raise_from_response(response) -> None:
@@ -35,17 +86,14 @@ def grant_distribution_group_send_on_behalf(
     group_identity: str,
     delegate_identity: str,
 ) -> None:
-    response = worker.request(
+    execute_permission_mutation(
+        worker,
         "grant_distribution_group_send_on_behalf",
         {
             "group_identity": group_identity,
             "delegate_identity": delegate_identity,
         },
-        timeout_s=mutation_timeout_s(),
     )
-    if response.ok:
-        return
-    _raise_from_response(response)
 
 
 def remove_distribution_group_send_on_behalf(
@@ -54,17 +102,14 @@ def remove_distribution_group_send_on_behalf(
     group_identity: str,
     delegate_identity: str,
 ) -> None:
-    response = worker.request(
+    execute_permission_mutation(
+        worker,
         "remove_distribution_group_send_on_behalf",
         {
             "group_identity": group_identity,
             "delegate_identity": delegate_identity,
         },
-        timeout_s=mutation_timeout_s(),
     )
-    if response.ok:
-        return
-    _raise_from_response(response)
 
 
 def grant_mailbox_full_access(
@@ -117,17 +162,14 @@ def grant_recipient_send_as(
     identity = recipient_identity or mailbox_identity
     if not identity:
         raise ValueError("recipient_identity is required.")
-    response = worker.request(
+    execute_permission_mutation(
+        worker,
         "grant_recipient_send_as",
         {
             "mailbox_identity": identity,
             "delegate_identity": delegate_identity,
         },
-        timeout_s=mutation_timeout_s(),
     )
-    if response.ok:
-        return
-    _raise_from_response(response)
 
 
 def remove_recipient_send_as(
@@ -140,17 +182,14 @@ def remove_recipient_send_as(
     identity = recipient_identity or mailbox_identity
     if not identity:
         raise ValueError("recipient_identity is required.")
-    response = worker.request(
+    execute_permission_mutation(
+        worker,
         "remove_recipient_send_as",
         {
             "mailbox_identity": identity,
             "delegate_identity": delegate_identity,
         },
-        timeout_s=mutation_timeout_s(),
     )
-    if response.ok:
-        return
-    _raise_from_response(response)
 
 
 def grant_mailbox_send_on_behalf(
