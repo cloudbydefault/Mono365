@@ -86,11 +86,8 @@ def test_exchange_hub_cards(qapp) -> None:
     assert "Shared mailbox permissions" in labels
     assert "Distribution List permissions" in labels
     assert "Open" in buttons
-    assert "Planned" in buttons
-    planned = next(
-        widget for widget in view.findChildren(QPushButton) if widget.text() == "Planned"
-    )
-    assert planned.isEnabled() is False
+    assert buttons.count("Open") >= 2
+    assert "Planned" not in buttons
 
 
 def test_automapping_only_for_new_full_access_grant(qapp) -> None:

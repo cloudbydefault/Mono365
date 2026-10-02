@@ -27,7 +27,7 @@ Status definitions:
 - Manage Group Memberships — **IMPLEMENTED** (v0.15: add/remove direct memberships for basket user targets; Microsoft Graph static groups and Exchange distribution / mail-enabled security groups when Exchange is connected; preview and typed GROUPS confirmation)
 - Manage user access packages — **IMPLEMENTED** (v0.16: direct administrator assignment policies; delivered-assignment removal; approval/request/automatic policies visible but not manually assignable; no interactive policy-question answering; asynchronous Entra requests may show Acknowledged delayed)
 - Shared mailbox permissions (Full Access, Send As, Send on Behalf) — **IMPLEMENTED** (v0.21; Exchange Online PowerShell; Action Center preview)
-- Distribution list Send As / Send on Behalf — **PLANNED** (v0.22)
+- Distribution list Send As / Send on Behalf — **IMPLEMENTED** (v0.22; Exchange Permission Studio; MailUniversalDistributionGroup and MailUniversalSecurityGroup; no Dynamic Distribution Groups; no Full Access)
 
 ## Device operations
 

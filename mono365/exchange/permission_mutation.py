@@ -29,6 +29,44 @@ def _raise_from_response(response) -> None:
     )
 
 
+def grant_distribution_group_send_on_behalf(
+    worker: ExchangeWorkerClient,
+    *,
+    group_identity: str,
+    delegate_identity: str,
+) -> None:
+    response = worker.request(
+        "grant_distribution_group_send_on_behalf",
+        {
+            "group_identity": group_identity,
+            "delegate_identity": delegate_identity,
+        },
+        timeout_s=mutation_timeout_s(),
+    )
+    if response.ok:
+        return
+    _raise_from_response(response)
+
+
+def remove_distribution_group_send_on_behalf(
+    worker: ExchangeWorkerClient,
+    *,
+    group_identity: str,
+    delegate_identity: str,
+) -> None:
+    response = worker.request(
+        "remove_distribution_group_send_on_behalf",
+        {
+            "group_identity": group_identity,
+            "delegate_identity": delegate_identity,
+        },
+        timeout_s=mutation_timeout_s(),
+    )
+    if response.ok:
+        return
+    _raise_from_response(response)
+
+
 def grant_mailbox_full_access(
     worker: ExchangeWorkerClient,
     *,
@@ -72,13 +110,17 @@ def remove_mailbox_full_access(
 def grant_recipient_send_as(
     worker: ExchangeWorkerClient,
     *,
-    mailbox_identity: str,
+    mailbox_identity: str | None = None,
+    recipient_identity: str | None = None,
     delegate_identity: str,
 ) -> None:
+    identity = recipient_identity or mailbox_identity
+    if not identity:
+        raise ValueError("recipient_identity is required.")
     response = worker.request(
         "grant_recipient_send_as",
         {
-            "mailbox_identity": mailbox_identity,
+            "mailbox_identity": identity,
             "delegate_identity": delegate_identity,
         },
         timeout_s=mutation_timeout_s(),
@@ -91,13 +133,17 @@ def grant_recipient_send_as(
 def remove_recipient_send_as(
     worker: ExchangeWorkerClient,
     *,
-    mailbox_identity: str,
+    mailbox_identity: str | None = None,
+    recipient_identity: str | None = None,
     delegate_identity: str,
 ) -> None:
+    identity = recipient_identity or mailbox_identity
+    if not identity:
+        raise ValueError("recipient_identity is required.")
     response = worker.request(
         "remove_recipient_send_as",
         {
-            "mailbox_identity": mailbox_identity,
+            "mailbox_identity": identity,
             "delegate_identity": delegate_identity,
         },
         timeout_s=mutation_timeout_s(),

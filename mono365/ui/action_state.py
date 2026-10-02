@@ -15,6 +15,7 @@ from mono365.actions.definitions import (
     ACTION_DELETE_INTUNE_DEVICES,
     ACTION_DEREGISTER_AUTOPILOT_DEVICES,
     ACTION_MANAGE_ACCESS_PACKAGES,
+    ACTION_MANAGE_DISTRIBUTION_LIST_PERMISSIONS,
     ACTION_MANAGE_GROUP_MEMBERSHIPS,
     ACTION_MANAGE_SHARED_MAILBOX_PERMISSIONS,
     ACTION_OFFBOARD_USERS,
@@ -55,6 +56,13 @@ from mono365.actions.shared_mailbox_delegation_prepare import (
 )
 from mono365.actions.shared_mailbox_delegation_preview import (
     format_shared_mailbox_preview_summary,
+)
+from mono365.actions.distribution_group_delegation import DistributionGroupDelegationScope
+from mono365.actions.distribution_group_delegation_prepare import (
+    build_distribution_group_delegation_scope,
+)
+from mono365.actions.distribution_group_delegation_preview import (
+    format_distribution_list_preview_summary,
 )
 from mono365.actions.group_management_preview import format_group_management_preview_summary
 from mono365.actions.group_membership_management import (
@@ -190,6 +198,7 @@ class PreparationResult:
     autopilot_deregistration_scope: AutopilotDeregistrationScope | None = None
     intune_device_delete_scope: IntuneDeviceDeleteScope | None = None
     shared_mailbox_delegation_scope: SharedMailboxDelegationScope | None = None
+    distribution_group_delegation_scope: DistributionGroupDelegationScope | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -255,6 +264,7 @@ class ActionFlowController(QObject):
         self._autopilot_deregistration_scope: AutopilotDeregistrationScope | None = None
         self._intune_device_delete_scope: IntuneDeviceDeleteScope | None = None
         self._shared_mailbox_delegation_scope: SharedMailboxDelegationScope | None = None
+        self._distribution_group_delegation_scope: DistributionGroupDelegationScope | None = None
 
     @property
     def plan(self) -> ActionPlan | None:
@@ -524,6 +534,97 @@ class ActionFlowController(QObject):
     def clear_shared_mailbox_delegation_configuration(self) -> None:
         self._shared_mailbox_delegation_scope = None
 
+    @property
+    def distribution_group_delegation_scope(self) -> DistributionGroupDelegationScope | None:
+        return self._distribution_group_delegation_scope
+
+    @property
+    def distribution_group_delegation_ready(self) -> bool:
+        plan = self._plan
+        if plan is None or plan.action_id != ACTION_MANAGE_DISTRIBUTION_LIST_PERMISSIONS:
+            return True
+        return self._distribution_group_delegation_scope is not None
+
+    @property
+    def distribution_list_delegation_preview_summary(self) -> str | None:
+        if self._distribution_group_delegation_scope is None:
+            return None
+        return format_distribution_list_preview_summary(
+            self._distribution_group_delegation_scope
+        )
+
+    def clear_distribution_group_delegation_configuration(self) -> None:
+        self._distribution_group_delegation_scope = None
+
+    def prepare_distribution_list_permissions(self, request) -> None:
+        if self._busy:
+            raise ValueError(_BUSY_ACTION_MESSAGE)
+        session = self._require_session()
+        if not session.allows_production_actions:
+            raise ValueError(
+                "Deployment authentication is required for production actions."
+            )
+
+        def operation() -> PreparationResult:
+            worker = self._exchange.worker_client()
+            users = self._graph.graph_users()
+            delegates = resolve_delegates_from_identities(
+                worker,
+                users,
+                request.delegate_identities,
+            )
+            if isinstance(delegates, str):
+                raise ValueError(delegates)
+            requested_by_pair: dict[tuple[str, str], tuple] = {}
+            changes = (request.send_as, request.send_on_behalf)
+            for group in request.groups:
+                group_key = group.exchange_identity.casefold()
+                for delegate in delegates:
+                    del_key = delegate.object_id.casefold()
+                    requested_by_pair[(group_key, del_key)] = changes
+            prepared = build_distribution_group_delegation_scope(
+                self._exchange,
+                tenant_id=session.tenant_id,
+                graph_generation=self._graph.generation,
+                groups=request.groups,
+                delegates=delegates,
+                requested_by_pair=requested_by_pair,
+            )
+            if prepared.block_message or prepared.scope is None:
+                raise ValueError(
+                    prepared.block_message
+                    or "Distribution list review could not be prepared."
+                )
+            plan = self._engine.create_distribution_list_permissions_plan(
+                session,
+                prepared.scope,
+            )
+            plan, preflight = self._engine.run_preflight(plan, session)
+            return PreparationResult(
+                plan=plan,
+                preflight=preflight,
+                distribution_group_delegation_scope=prepared.scope,
+            )
+
+        self._preparation_token += 1
+        self._last_execution = None
+        self._ephemeral.clear()
+        self.clear_password_reset_configuration()
+        self.clear_tap_configuration()
+        self.clear_offboarding_configuration()
+        self.clear_group_copy_configuration()
+        self.clear_group_management_configuration()
+        self.clear_access_package_management_configuration()
+        self.clear_autopilot_deregistration_configuration()
+        self.clear_intune_device_delete_configuration()
+        self.clear_shared_mailbox_delegation_configuration()
+        self.clear_distribution_group_delegation_configuration()
+        self._start_preparation(
+            operation,
+            generation=self._graph.generation,
+            worker_kind="prepare",
+        )
+
     def prepare_shared_mailbox_permissions(self, request) -> None:
         if self._busy:
             raise ValueError(_BUSY_ACTION_MESSAGE)
@@ -589,6 +690,7 @@ class ActionFlowController(QObject):
         self.clear_autopilot_deregistration_configuration()
         self.clear_intune_device_delete_configuration()
         self.clear_shared_mailbox_delegation_configuration()
+        self.clear_distribution_group_delegation_configuration()
         self._start_preparation(
             operation,
             generation=self._graph.generation,
@@ -645,6 +747,7 @@ class ActionFlowController(QObject):
         self.clear_autopilot_deregistration_configuration()
         self.clear_intune_device_delete_configuration()
         self.clear_shared_mailbox_delegation_configuration()
+        self.clear_distribution_group_delegation_configuration()
         self._start_preparation(
             operation,
             generation=self._graph.generation,
@@ -700,6 +803,7 @@ class ActionFlowController(QObject):
         self.clear_autopilot_deregistration_configuration()
         self.clear_intune_device_delete_configuration()
         self.clear_shared_mailbox_delegation_configuration()
+        self.clear_distribution_group_delegation_configuration()
         self._start_preparation(
             operation,
             generation=self._graph.generation,
@@ -786,6 +890,7 @@ class ActionFlowController(QObject):
         self.clear_autopilot_deregistration_configuration()
         self.clear_intune_device_delete_configuration()
         self.clear_shared_mailbox_delegation_configuration()
+        self.clear_distribution_group_delegation_configuration()
         self._start_preparation(
             operation,
             generation=self._graph.generation,
@@ -1207,6 +1312,14 @@ class ActionFlowController(QObject):
                 "Shared mailbox permission scope is missing. "
                 "Return to Exchange and review again."
             )
+        if (
+            plan.action_id == ACTION_MANAGE_DISTRIBUTION_LIST_PERMISSIONS
+            and self._distribution_group_delegation_scope is None
+        ):
+            raise ValueError(
+                "Distribution list permission scope is missing. "
+                "Return to Exchange and review again."
+            )
         session = self._require_session()
         if session.tenant_id.casefold() != plan.tenant_id.casefold():
             raise ValueError("Authenticated tenant does not match the action plan.")
@@ -1275,6 +1388,11 @@ class ActionFlowController(QObject):
             if plan.action_id == ACTION_MANAGE_SHARED_MAILBOX_PERMISSIONS
             else None
         )
+        distribution_group_delegation_scope = (
+            self._distribution_group_delegation_scope
+            if plan.action_id == ACTION_MANAGE_DISTRIBUTION_LIST_PERMISSIONS
+            else None
+        )
 
         bound = BoundActionExecution(
             plan=executing,
@@ -1295,6 +1413,7 @@ class ActionFlowController(QObject):
             autopilot_deregistration_scope=autopilot_deregistration_scope,
             intune_device_delete_scope=intune_device_delete_scope,
             shared_mailbox_delegation_scope=shared_mailbox_delegation_scope,
+            distribution_group_delegation_scope=distribution_group_delegation_scope,
         )
         worker = _ActionWorker(
             lambda: self._run_execution(bound),
@@ -1331,6 +1450,7 @@ class ActionFlowController(QObject):
         self.clear_autopilot_deregistration_configuration()
         self.clear_intune_device_delete_configuration()
         self.clear_shared_mailbox_delegation_configuration()
+        self.clear_distribution_group_delegation_configuration()
         if self._busy:
             self._set_busy(False)
         self.plan_changed.emit(None)
@@ -1462,6 +1582,7 @@ class ActionFlowController(QObject):
                 autopilot_deregistration_scope=bound.autopilot_deregistration_scope,
                 intune_device_delete_scope=bound.intune_device_delete_scope,
                 shared_mailbox_delegation_scope=bound.shared_mailbox_delegation_scope,
+                distribution_group_delegation_scope=bound.distribution_group_delegation_scope,
                 graph_generation=bound.graph_generation,
             )
             return self._finalize_execution(finished, execution, credentials)
@@ -1563,6 +1684,10 @@ class ActionFlowController(QObject):
             self._intune_device_delete_scope = value.intune_device_delete_scope
         if value.shared_mailbox_delegation_scope is not None:
             self._shared_mailbox_delegation_scope = value.shared_mailbox_delegation_scope
+        if value.distribution_group_delegation_scope is not None:
+            self._distribution_group_delegation_scope = (
+                value.distribution_group_delegation_scope
+            )
         self._set_busy(False)
         self.plan_changed.emit(value.plan)
         self.preflight_changed.emit(value.preflight)

@@ -52,6 +52,19 @@ class ExchangeGroupSnapshot:
     is_dynamic: bool
     external_directory_object_id: str | None = None
     is_dir_synced: bool = False
+    alias: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ExchangeDistributionGroupSearchResult:
+    exchange_identity: str
+    display_name: str
+    alias: str | None
+    primary_smtp_address: str | None
+    external_directory_object_id: str | None
+    recipient_type_details: str
+    is_dir_synced: bool = False
+    is_dynamic: bool = False
 
 
 @dataclass(frozen=True, slots=True)

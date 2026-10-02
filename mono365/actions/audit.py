@@ -10,6 +10,7 @@ from pathlib import Path
 from mono365.actions.definitions import (
     ACTION_DELETE_INTUNE_DEVICES,
     ACTION_DEREGISTER_AUTOPILOT_DEVICES,
+    ACTION_MANAGE_DISTRIBUTION_LIST_PERMISSIONS,
     ACTION_MANAGE_SHARED_MAILBOX_PERMISSIONS,
 )
 from mono365.actions.plan import ActionExecutionResult, ActionPlan, ActionTargetResult
@@ -93,12 +94,18 @@ class ActionAuditStore:
                     else "windows_autopilot"
                     if plan.action_id == ACTION_DEREGISTER_AUTOPILOT_DEVICES
                     else "exchange_online"
-                    if plan.action_id == ACTION_MANAGE_SHARED_MAILBOX_PERMISSIONS
+                    if plan.action_id
+                    in {
+                        ACTION_MANAGE_SHARED_MAILBOX_PERMISSIONS,
+                        ACTION_MANAGE_DISTRIBUTION_LIST_PERMISSIONS,
+                    }
                     else None
                 ),
                 exchange_resource_type=(
                     "shared_mailbox"
                     if plan.action_id == ACTION_MANAGE_SHARED_MAILBOX_PERMISSIONS
+                    else "distribution_list"
+                    if plan.action_id == ACTION_MANAGE_DISTRIBUTION_LIST_PERMISSIONS
                     else None
                 ),
                 exchange_resource_identity=target.exchange_mailbox_identity,

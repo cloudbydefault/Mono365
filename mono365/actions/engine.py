@@ -18,6 +18,7 @@ from mono365.actions.definitions import (
     ACTION_DEREGISTER_AUTOPILOT_DEVICES,
     ACTION_DISABLE_USERS,
     ACTION_MANAGE_ACCESS_PACKAGES,
+    ACTION_MANAGE_DISTRIBUTION_LIST_PERMISSIONS,
     ACTION_MANAGE_GROUP_MEMBERSHIPS,
     ACTION_MANAGE_SHARED_MAILBOX_PERMISSIONS,
     ACTION_OFFBOARD_USERS,
@@ -62,6 +63,11 @@ from mono365.actions.intune_device_delete_execution import (
     execute_delete_intune_devices_scope,
     no_change_already_removed as intune_no_change_already_removed,
 )
+from mono365.actions.distribution_group_delegation import DistributionGroupDelegationScope
+from mono365.actions.distribution_group_delegation_execution import (
+    execute_distribution_group_delegation_scope,
+)
+from mono365.actions.distribution_group_delegation_preview import plan_targets_for_dl_scope
 from mono365.actions.shared_mailbox_delegation import SharedMailboxDelegationScope
 from mono365.actions.shared_mailbox_delegation_execution import (
     execute_shared_mailbox_delegation_scope,
@@ -397,6 +403,15 @@ class ActionEngine:
         preview_targets = plan_targets_for_scope(scope)
         return plan.with_targets(preview_targets).with_status(ActionStatus.DRAFT)
 
+    def create_distribution_list_permissions_plan(
+        self,
+        session: GraphSession,
+        scope: DistributionGroupDelegationScope,
+    ) -> ActionPlan:
+        plan = self.create_plan(ACTION_MANAGE_DISTRIBUTION_LIST_PERMISSIONS, session)
+        preview_targets = plan_targets_for_dl_scope(scope)
+        return plan.with_targets(preview_targets).with_status(ActionStatus.DRAFT)
+
     def add_manual_targets(
         self,
         plan: ActionPlan,
@@ -556,6 +571,7 @@ class ActionEngine:
         autopilot_deregistration_scope: AutopilotDeregistrationScope | None = None,
         intune_device_delete_scope: IntuneDeviceDeleteScope | None = None,
         shared_mailbox_delegation_scope: SharedMailboxDelegationScope | None = None,
+        distribution_group_delegation_scope: DistributionGroupDelegationScope | None = None,
         graph_generation: int = 0,
     ) -> tuple[ActionPlan, ActionExecutionResult, tuple[EphemeralCredential, ...]]:
         if plan.execution_started:
@@ -590,6 +606,13 @@ class ActionEngine:
         ):
             raise ValueError(
                 "Shared mailbox delegation scope is missing for execution."
+            )
+        elif (
+            plan.action_id == ACTION_MANAGE_DISTRIBUTION_LIST_PERMISSIONS
+            and distribution_group_delegation_scope is None
+        ):
+            raise ValueError(
+                "Distribution list delegation scope is missing for execution."
             )
         else:
             running = plan.with_execution_started()
@@ -711,6 +734,40 @@ class ActionEngine:
                 results.extend(
                     execute_shared_mailbox_delegation_scope(
                         shared_mailbox_delegation_scope,
+                        exchange,
+                        session_tenant_id=session.tenant_id,
+                        graph_generation=graph_generation,
+                    )
+                )
+        elif running.action_id == ACTION_MANAGE_DISTRIBUTION_LIST_PERMISSIONS:
+            if distribution_group_delegation_scope is None:
+                raise ValueError("Distribution list delegation scope is missing.")
+            if exchange is None:
+                raise ValueError(
+                    "Exchange session is required for distribution list permissions."
+                )
+            if any(
+                item.eligibility
+                not in {TargetEligibility.ELIGIBLE, TargetEligibility.NO_CHANGE}
+                for item in running.targets
+            ):
+                raise ValueError("Plan is not eligible for execution.")
+            for item in running.targets:
+                if item.eligibility is TargetEligibility.NO_CHANGE:
+                    results.append(
+                        ActionTargetResult(
+                            target=item.target,
+                            outcome=TargetOutcome.NO_CHANGE,
+                            verification=VerificationState.NOT_APPLICABLE,
+                            pre_state=item.current_state,
+                            requested_change=item.planned_change,
+                            step_label=item.planned_change,
+                        )
+                    )
+            if distribution_group_delegation_scope.mutations:
+                results.extend(
+                    execute_distribution_group_delegation_scope(
+                        distribution_group_delegation_scope,
                         exchange,
                         session_tenant_id=session.tenant_id,
                         graph_generation=graph_generation,
@@ -1045,6 +1102,7 @@ def _preview_targets(
             ACTION_DEREGISTER_AUTOPILOT_DEVICES,
             ACTION_DELETE_INTUNE_DEVICES,
             ACTION_MANAGE_SHARED_MAILBOX_PERMISSIONS,
+            ACTION_MANAGE_DISTRIBUTION_LIST_PERMISSIONS,
         }:
             if missing_capabilities:
                 preview.append(
