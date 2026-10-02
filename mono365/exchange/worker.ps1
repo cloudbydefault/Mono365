@@ -379,7 +379,7 @@ function Invoke-AllowedOperation {
             if ($null -ne $autoMapping) {
                 $auto = [bool]$autoMapping
             }
-            Add-MailboxPermission `
+            $null = Add-MailboxPermission `
                 -Identity $mailboxIdentity `
                 -User $delegateIdentity `
                 -AccessRights FullAccess `
@@ -395,7 +395,7 @@ function Invoke-AllowedOperation {
             if ([string]::IsNullOrWhiteSpace($mailboxIdentity) -or [string]::IsNullOrWhiteSpace($delegateIdentity)) {
                 throw "mailbox_identity and delegate_identity are required."
             }
-            Remove-MailboxPermission `
+            $null = Remove-MailboxPermission `
                 -Identity $mailboxIdentity `
                 -User $delegateIdentity `
                 -AccessRights FullAccess `
@@ -410,7 +410,7 @@ function Invoke-AllowedOperation {
             if ([string]::IsNullOrWhiteSpace($mailboxIdentity) -or [string]::IsNullOrWhiteSpace($delegateIdentity)) {
                 throw "mailbox_identity and delegate_identity are required."
             }
-            Add-RecipientPermission `
+            $null = Add-RecipientPermission `
                 -Identity $mailboxIdentity `
                 -Trustee $delegateIdentity `
                 -AccessRights SendAs `
@@ -424,7 +424,7 @@ function Invoke-AllowedOperation {
             if ([string]::IsNullOrWhiteSpace($mailboxIdentity) -or [string]::IsNullOrWhiteSpace($delegateIdentity)) {
                 throw "mailbox_identity and delegate_identity are required."
             }
-            Remove-RecipientPermission `
+            $null = Remove-RecipientPermission `
                 -Identity $mailboxIdentity `
                 -Trustee $delegateIdentity `
                 -AccessRights SendAs `
@@ -438,7 +438,7 @@ function Invoke-AllowedOperation {
             if ([string]::IsNullOrWhiteSpace($mailboxIdentity) -or [string]::IsNullOrWhiteSpace($delegateIdentity)) {
                 throw "mailbox_identity and delegate_identity are required."
             }
-            Set-Mailbox `
+            $null = Set-Mailbox `
                 -Identity $mailboxIdentity `
                 -GrantSendOnBehalfTo @{Add=$delegateIdentity} `
                 -ErrorAction Stop
@@ -450,7 +450,7 @@ function Invoke-AllowedOperation {
             if ([string]::IsNullOrWhiteSpace($mailboxIdentity) -or [string]::IsNullOrWhiteSpace($delegateIdentity)) {
                 throw "mailbox_identity and delegate_identity are required."
             }
-            Set-Mailbox `
+            $null = Set-Mailbox `
                 -Identity $mailboxIdentity `
                 -GrantSendOnBehalfTo @{Remove=$delegateIdentity} `
                 -ErrorAction Stop
@@ -460,6 +460,10 @@ function Invoke-AllowedOperation {
             throw "Unknown operation."
         }
     }
+}
+
+if ($env:MONO365_EXCHANGE_WORKER_SKIP_MAIN -eq "1") {
+    return
 }
 
 while ($true) {

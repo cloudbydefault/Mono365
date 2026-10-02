@@ -145,6 +145,8 @@ def _group_results(
 def _result_mark(result: ActionTargetResult) -> str:
     if result.outcome is TargetOutcome.SUCCEEDED:
         return "✓"
+    if result.outcome is TargetOutcome.NO_CHANGE:
+        return "–"
     if result.outcome is TargetOutcome.FAILED:
         return "✕"
     if result.outcome is TargetOutcome.UNCERTAIN:
@@ -159,10 +161,15 @@ def _result_mark(result: ActionTargetResult) -> str:
 def _result_state_label(result: ActionTargetResult) -> str:
     if result.verification is VerificationState.ACKNOWLEDGED_DELAYED:
         return "Delayed"
+    if result.outcome is TargetOutcome.NO_CHANGE:
+        return "No change"
     if result.outcome is TargetOutcome.SUCCEEDED:
-        return "Added" if (result.requested_change or "").startswith("Grant") else (
-            result.requested_change or "Succeeded"
-        )
+        change = result.requested_change or ""
+        if change.startswith("Grant"):
+            return "Added"
+        if change.startswith("Remove"):
+            return "Removed"
+        return change or "Succeeded"
     if result.outcome is TargetOutcome.FAILED:
         return "Failed"
     if result.outcome is TargetOutcome.UNCERTAIN:
@@ -175,6 +182,8 @@ def _result_state_label(result: ActionTargetResult) -> str:
 
 
 def _verification_short(result: ActionTargetResult) -> str:
+    if result.outcome is TargetOutcome.NO_CHANGE:
+        return ""
     if result.verification is VerificationState.VERIFIED_SUCCESS:
         return "Verified"
     if result.verification is VerificationState.ACKNOWLEDGED_DELAYED:
@@ -1021,11 +1030,18 @@ class ExchangePermissionStudio(QDialog):
                         _permission_kind(item.target.exchange_permission_kind)
                     )
                     mark = _result_mark(item)
-                    html.append(
-                        f"<p>{mark} <b>{_escape(kind)}</b><br>"
-                        f"{_escape(_result_state_label(item))}<br>"
-                        f"{_escape(_verification_short(item))}</p>"
-                    )
+                    state_line = _escape(_result_state_label(item))
+                    verify_line = _verification_short(item)
+                    if verify_line:
+                        html.append(
+                            f"<p>{mark} <b>{_escape(kind)}</b><br>"
+                            f"{state_line}<br>"
+                            f"{_escape(verify_line)}</p>"
+                        )
+                    else:
+                        html.append(
+                            f"<p>{mark} <b>{_escape(kind)}</b><br>{state_line}</p>"
+                        )
                     if item.safe_error:
                         html.append(
                             "<p style='white-space:pre-wrap; margin-left:12px'>"
