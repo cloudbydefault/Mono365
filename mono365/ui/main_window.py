@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import logging
 import sys
+
+logger = logging.getLogger(__name__)
 
 from PyQt6.QtCore import QTimer
 from PyQt6.QtGui import QKeySequence, QShortcut
@@ -1289,7 +1292,14 @@ class MainWindow(QMainWindow):
         plan = self._action_flow.plan
         if not self._should_release_studio_owned_plan(plan):
             return
-        self._action_flow.clear_plan()
+        try:
+            self._action_flow.clear_plan()
+        except ValueError as error:
+            logger.warning(
+                "Could not release Studio-owned ActionFlow plan on close: %s",
+                error,
+            )
+            return
         self._refresh_action_center()
 
     def _on_exchange_studio_workflow_closed(self) -> None:

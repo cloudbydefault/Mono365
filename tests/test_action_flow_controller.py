@@ -232,6 +232,89 @@ def test_unexpected_worker_failure_becomes_uncertain(qapp) -> None:
         controller.execute()
 
 
+def _terminal_plan(status: ActionStatus) -> ActionPlan:
+    return _preview_plan().with_execution_started().with_status(status)
+
+
+def test_clear_plan_rejects_executing_status(qapp) -> None:
+    controller = ActionFlowController(FakeGraphService(), MagicMock())
+    controller._plan = _preview_plan().with_execution_started()
+    assert controller.plan.status is ActionStatus.EXECUTING
+    assert controller.plan.execution_started is True
+    with pytest.raises(ValueError, match="currently executing"):
+        controller.clear_plan()
+    assert controller.plan is not None
+
+
+@pytest.mark.parametrize(
+    "status",
+    [
+        ActionStatus.SUCCEEDED,
+        ActionStatus.PARTIAL,
+        ActionStatus.FAILED,
+        ActionStatus.UNCERTAIN,
+    ],
+)
+def test_clear_plan_allows_terminal_execution_started(qapp, status: ActionStatus) -> None:
+    controller = ActionFlowController(FakeGraphService(), MagicMock())
+    controller._plan = _terminal_plan(status)
+    assert controller.plan.execution_started is True
+    controller.clear_plan()
+    assert controller.plan is None
+
+
+def test_clear_plan_allows_preview_ready(qapp) -> None:
+    controller = ActionFlowController(FakeGraphService(), MagicMock())
+    controller._plan = _preview_plan()
+    assert controller.plan.execution_started is False
+    controller.clear_plan()
+    assert controller.plan is None
+
+
+def test_clear_plan_busy_preparation_still_clears(qapp) -> None:
+    controller = ActionFlowController(FakeGraphService(), MagicMock())
+    controller._plan = _preview_plan()
+    controller._set_busy(True)
+    token_before = controller._preparation_token
+    controller.clear_plan()
+    assert controller.plan is None
+    assert controller._preparation_token > token_before
+    assert controller.busy is False
+
+
+def test_clear_plan_terminal_does_not_touch_audit_store(qapp) -> None:
+    audit = MagicMock()
+    controller = ActionFlowController(FakeGraphService(), audit)
+    controller._plan = _terminal_plan(ActionStatus.SUCCEEDED)
+    controller.clear_plan()
+    audit.append_execution.assert_not_called()
+    audit.clear.assert_not_called()
+
+
+def test_new_plan_after_clear_has_independent_operation_id(qapp) -> None:
+    controller = ActionFlowController(FakeGraphService(), MagicMock())
+    first = _terminal_plan(ActionStatus.SUCCEEDED)
+    controller._plan = first
+    controller.clear_plan()
+    second = _preview_plan().with_status(ActionStatus.PREVIEW_READY)
+    second = ActionPlan(
+        operation_id="op-2",
+        action_id=second.action_id,
+        action_label=second.action_label,
+        tenant_id=second.tenant_id,
+        operator=second.operator,
+        created_at=second.created_at,
+        targets=second.targets,
+        risk_level=second.risk_level,
+        status=second.status,
+        required_capabilities=second.required_capabilities,
+        confirmed=second.confirmed,
+        execution_started=second.execution_started,
+    )
+    controller._plan = second
+    assert controller.plan.operation_id != first.operation_id
+
+
 def test_generation_change_blocks_graph_calls(qapp) -> None:
     service = FakeGraphService()
 
