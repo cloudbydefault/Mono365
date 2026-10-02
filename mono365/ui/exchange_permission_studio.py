@@ -229,6 +229,7 @@ class ExchangePermissionStudio(QDialog):
     execute_requested = pyqtSignal()
     close_to_exchange = pyqtSignal()
     workflow_closed = pyqtSignal()
+    exchange_connect_requested = pyqtSignal()
 
     def __init__(self, *, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -262,6 +263,9 @@ class ExchangePermissionStudio(QDialog):
         self._group_search: ExchangeDistributionGroupSearchController | None = None
         self._group_list_all_loading = False
         self._resources_exchange_executable = True
+        self._exchange_connecting = False
+        self._exchange_graph_signed_in = False
+        self._exchange_connection_status_line = "Exchange Online is not connected."
         self._group_search_timer = QTimer(self)
         self._group_search_timer.setSingleShot(True)
         self._group_search_timer.setInterval(LIVE_DISTRIBUTION_GROUP_SEARCH_DEBOUNCE_MS)
@@ -432,11 +436,15 @@ class ExchangePermissionStudio(QDialog):
         epoch_changed = previous_epoch is not None and previous_epoch != exchange_epoch
         if not connected:
             self.invalidate("Exchange Online disconnected. The workflow was reset.")
+            self._refresh_exchange_connection_display()
             return
         if tenant_changed or epoch_changed:
             self.invalidate(
                 f"Exchange session changed. {self._cleared_selections_detail()}"
             )
+            return
+        self._refresh_resource_discovery_controls()
+        self._refresh_exchange_connection_display()
 
     def _cleared_selections_detail(self) -> str:
         if self._is_distribution_list_mode():
@@ -446,8 +454,22 @@ class ExchangePermissionStudio(QDialog):
     def set_exchange_executable(self, executable: bool) -> None:
         self._resources_exchange_executable = executable
         self._refresh_resource_discovery_controls()
-        if not executable:
-            self.invalidate("Exchange Online is not available for this tenant.")
+        self._refresh_exchange_connection_display()
+
+    def set_exchange_connecting(self, connecting: bool) -> None:
+        self._exchange_connecting = connecting
+        self._refresh_exchange_connection_display()
+        self._refresh_resource_discovery_controls()
+
+    def apply_exchange_connection_status(
+        self,
+        *,
+        status_line: str,
+        graph_signed_in: bool,
+    ) -> None:
+        self._exchange_connection_status_line = status_line
+        self._exchange_graph_signed_in = graph_signed_in
+        self._refresh_exchange_connection_display()
 
     def invalidate(self, message: str) -> None:
         self._invalidated = True
@@ -496,6 +518,8 @@ class ExchangePermissionStudio(QDialog):
             self._show_banner("")
             self.reset_workflow()
             self._apply_resource_mode()
+            self._refresh_exchange_connection_display()
+            self._refresh_resource_discovery_controls()
         self.show()
         self.raise_()
         self.activateWindow()
@@ -583,9 +607,14 @@ class ExchangePermissionStudio(QDialog):
         self._review_back.setEnabled(enabled)
         self._refresh_resource_discovery_controls()
 
+    def _resource_discovery_available(self) -> bool:
+        if self._exchange_connecting:
+            return False
+        return self._resources_exchange_executable and self._exchange_connected
+
     def _refresh_resource_discovery_controls(self) -> None:
         busy = self.is_executing()
-        executable = self._resources_exchange_executable and self._exchange_connected
+        executable = self._resource_discovery_available()
         self._resources_back.setEnabled(not busy)
         self._load_mailboxes_button.setEnabled(
             executable and not busy and not self._is_distribution_list_mode()
@@ -598,6 +627,27 @@ class ExchangePermissionStudio(QDialog):
         else:
             self._group_show_all_button.setEnabled(False)
         self._update_mailbox_continue()
+
+    def _refresh_exchange_connection_display(self) -> None:
+        if self._exchange_connecting:
+            self._exchange_connection_status.setText("Connecting…")
+            self._exchange_connect_button.setText("Connecting…")
+            self._exchange_connect_button.setEnabled(False)
+            self._exchange_connect_button.show()
+            return
+        if self._resource_discovery_available():
+            self._exchange_connection_status.setText(
+                self._exchange_connection_status_line
+            )
+            self._exchange_connect_button.hide()
+            return
+        self._exchange_connection_status.setText(self._exchange_connection_status_line)
+        self._exchange_connect_button.setText("Connect Exchange Online")
+        self._exchange_connect_button.show()
+        self._exchange_connect_button.setEnabled(
+            self._exchange_graph_signed_in
+            and not self.is_executing()
+        )
 
     def _set_distribution_list_idle_status(self) -> None:
         self._mailbox_status.setText(
@@ -626,6 +676,16 @@ class ExchangePermissionStudio(QDialog):
         self._mailbox_continue.clicked.connect(self._goto_delegates)
         self._resources_back = QPushButton("← Back to Exchange")
         self._resources_back.clicked.connect(self._back_to_exchange)
+        self._exchange_connection_status = QLabel("Exchange Online is not connected.")
+        self._exchange_connection_status.setObjectName("Muted")
+        self._exchange_connection_status.setWordWrap(True)
+        self._exchange_connect_button = QPushButton("Connect Exchange Online")
+        self._exchange_connect_button.clicked.connect(
+            lambda: self.exchange_connect_requested.emit()
+        )
+        connection_row = QHBoxLayout()
+        connection_row.addWidget(self._exchange_connection_status, 1)
+        connection_row.addWidget(self._exchange_connect_button)
         footer = QHBoxLayout()
         footer.addWidget(self._resources_back)
         footer.addWidget(self._mailbox_status, 1)
@@ -633,6 +693,7 @@ class ExchangePermissionStudio(QDialog):
         layout = QVBoxLayout(page)
         layout.setContentsMargins(0, 8, 0, 0)
         layout.addWidget(heading)
+        layout.addLayout(connection_row)
         layout.addWidget(self._mailbox_page, 1)
         layout.addWidget(self._group_page, 1)
         layout.addLayout(footer)
@@ -643,7 +704,7 @@ class ExchangePermissionStudio(QDialog):
         self._mailbox_filter = QLineEdit()
         self._mailbox_filter.setPlaceholderText("Filter by display name or SMTP…")
         self._mailbox_filter.textChanged.connect(self._refresh_mailbox_table)
-        self._load_mailboxes_button = QPushButton("Load shared mailboxes")
+        self._load_mailboxes_button = QPushButton("Show all")
         self._load_mailboxes_button.clicked.connect(self._load_mailboxes)
         self._mailbox_status = QLabel()
         self._mailbox_status.setObjectName("Muted")

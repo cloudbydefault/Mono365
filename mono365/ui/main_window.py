@@ -286,6 +286,9 @@ class MainWindow(QMainWindow):
         self._exchange_studio.workflow_closed.connect(
             self._on_exchange_studio_workflow_closed
         )
+        self._exchange_studio.exchange_connect_requested.connect(
+            self._handle_exchange_connect
+        )
         self._exchange_view.studio_requested.connect(
             self._open_exchange_permission_studio
         )
@@ -450,7 +453,7 @@ class MainWindow(QMainWindow):
             self._sync_manage_group_exchange_binding
         )
         self._exchange_controller.state_changed.connect(
-            self._sync_exchange_shared_mailbox_binding
+            self._sync_exchange_permission_binding
         )
         self._exchange_controller.operation_started.connect(
             self._handle_exchange_operation_started
@@ -892,9 +895,13 @@ class MainWindow(QMainWindow):
 
     def _handle_exchange_operation_started(self, operation: str) -> None:
         self._settings_view.set_exchange_operation_started(operation)
+        if operation == "connect":
+            self._exchange_studio.set_exchange_connecting(True)
 
     def _handle_exchange_operation_failed(self, _name: str, message: str) -> None:
+        self._exchange_studio.set_exchange_connecting(False)
         self._refresh_exchange_settings(self._exchange_service.state)
+        self._sync_exchange_permission_binding()
         if message:
             self._settings_view.update_exchange_status(
                 self._exchange_settings_lines() + (message,)
@@ -1181,7 +1188,7 @@ class MainWindow(QMainWindow):
         self._tools_view.compare_entra_roles_view.set_graph_connected(connected)
         self._refresh_manage_memberships_policy(session)
         self._sync_manage_group_exchange_binding()
-        self._sync_exchange_shared_mailbox_binding()
+        self._sync_exchange_permission_binding()
         self._refresh_compare_copy_policy(session)
         self._refresh_upn_resolver_policy(session)
         self._refresh_device_resolver_policy(session)
@@ -1200,11 +1207,38 @@ class MainWindow(QMainWindow):
             self._exchange_executable_for_graph_tenant()
         )
 
-    def _sync_exchange_shared_mailbox_binding(self, _state: object = None) -> None:
+    def _exchange_permission_studio_connection_status(
+        self,
+        *,
+        graph_signed_in: bool,
+        discovery_available: bool,
+    ) -> str:
+        if not graph_signed_in:
+            return "Sign in to Microsoft Graph before connecting Exchange Online."
+        if discovery_available:
+            connection = self._exchange_service.state.connection
+            upn = connection.user_principal_name if connection else ""
+            if upn:
+                return f"Exchange Online · Connected · {upn}"
+            return "Exchange Online · Connected"
+        if (
+            self._exchange_service.state.status is ExchangeSessionStatus.WRONG_TENANT
+        ):
+            return (
+                "Exchange Online is not available for the current Microsoft Graph tenant."
+            )
+        return "Exchange Online is not connected."
+
+    def _sync_exchange_permission_binding(self, _state: object = None) -> None:
         executable = self._exchange_executable_for_graph_tenant()
+        session = self._graph_controller.service.session
+        graph_signed_in = session is not None and session.operator is not None
+        status_line = self._exchange_permission_studio_connection_status(
+            graph_signed_in=graph_signed_in,
+            discovery_available=executable,
+        )
         view = self._exchange_view.shared_mailbox_permissions_view
         view.set_exchange_executable(executable)
-        session = self._graph_controller.service.session
         view.set_exchange_policy(
             connected=executable,
             tenant_id=session.tenant_id if session else None,
@@ -1216,6 +1250,12 @@ class MainWindow(QMainWindow):
             tenant_id=session.tenant_id if session else None,
             exchange_epoch=self._exchange_service.lifecycle_epoch,
         )
+        self._exchange_studio.apply_exchange_connection_status(
+            status_line=status_line,
+            graph_signed_in=graph_signed_in,
+        )
+        if _state is not None:
+            self._exchange_studio.set_exchange_connecting(False)
         if not executable:
             view.reset_workflow()
 
@@ -1247,6 +1287,7 @@ class MainWindow(QMainWindow):
             self._exchange_studio.raise_()
             self._exchange_studio.activateWindow()
             return
+        self._sync_exchange_permission_binding()
         self._exchange_studio.configure(resource_kind)
         self._exchange_studio.open_clean()
 
