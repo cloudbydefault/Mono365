@@ -10,6 +10,7 @@ from mono365.actions.distribution_group_delegation import (
     DistributionGroupDelegationScope,
     DistributionGroupDelegationTarget,
 )
+from mono365.actions.shared_mailbox_delegation import exchange_session_matches_frozen
 from mono365.actions.distribution_group_delegation_prepare import (
     build_distribution_group_delegation_scope,
 )
@@ -131,5 +132,13 @@ def run_distribution_group_delegation_gate(
         if not _targets_match(frozen_target, live_target):
             return DistributionGroupGateResult(GATE_BLOCK_MESSAGE)
     if not _mutations_match(frozen.mutations, live_scope.mutations):
+        return DistributionGroupGateResult(GATE_BLOCK_MESSAGE)
+    if live_scope.exchange_epoch != frozen.exchange_epoch:
+        return DistributionGroupGateResult(GATE_BLOCK_MESSAGE)
+    if not exchange_session_matches_frozen(
+        exchange,
+        tenant_id=frozen.tenant_id,
+        exchange_epoch=frozen.exchange_epoch,
+    ):
         return DistributionGroupGateResult(GATE_BLOCK_MESSAGE)
     return DistributionGroupGateResult(None, scope=live_scope)

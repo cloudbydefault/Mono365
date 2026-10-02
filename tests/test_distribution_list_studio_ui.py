@@ -519,3 +519,12 @@ def test_shared_mailbox_mode_remains_unchanged(qapp) -> None:
     labels = [widget.text() for widget in studio.findChildren(QLabel)]
     assert "Full Access" in labels
     assert studio._review_heading.text() == "Shared mailbox permissions"
+
+
+def test_dl_invalidation_mentions_distribution_lists(qapp) -> None:
+    studio = ExchangePermissionStudio()
+    studio.configure(ExchangeDelegationResourceKind.DISTRIBUTION_LIST)
+    studio.set_exchange_policy(connected=True, tenant_id=TENANT, exchange_epoch=1)
+    studio.set_exchange_policy(connected=True, tenant_id=TENANT, exchange_epoch=2)
+    assert "Distribution list selections were cleared." in studio._banner.text()
+    assert "Shared mailbox selections were cleared." not in studio._banner.text()

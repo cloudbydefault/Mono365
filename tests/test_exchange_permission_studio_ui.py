@@ -343,6 +343,14 @@ def test_disconnect_blocks_execution(qapp) -> None:
     assert studio.workflow_page == STUDIO_PAGE_RESOURCES
 
 
+def test_smb_invalidation_mentions_shared_mailboxes(qapp) -> None:
+    studio = ExchangePermissionStudio()
+    studio.set_exchange_policy(connected=True, tenant_id=TENANT, exchange_epoch=1)
+    studio.set_exchange_policy(connected=True, tenant_id=TENANT, exchange_epoch=2)
+    assert "Shared mailbox selections were cleared." in studio._banner.text()
+    assert "Distribution list selections were cleared." not in studio._banner.text()
+
+
 def test_hub_open_requests_studio(qapp) -> None:
     view = ExchangeView()
     seen: list[int] = []

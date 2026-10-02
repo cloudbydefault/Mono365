@@ -9,6 +9,7 @@ from mono365.actions.shared_mailbox_delegation import (
     SharedMailboxDelegationMutation,
     SharedMailboxDelegationScope,
     SharedMailboxDelegationTarget,
+    exchange_session_matches_frozen,
 )
 from mono365.actions.shared_mailbox_delegation_prepare import (
     build_shared_mailbox_delegation_scope,
@@ -140,5 +141,13 @@ def run_shared_mailbox_delegation_gate(
         if not _targets_match(frozen_target, live_target):
             return SharedMailboxGateResult(GATE_BLOCK_MESSAGE)
     if not _mutations_match(frozen.mutations, live_scope.mutations):
+        return SharedMailboxGateResult(GATE_BLOCK_MESSAGE)
+    if live_scope.exchange_epoch != frozen.exchange_epoch:
+        return SharedMailboxGateResult(GATE_BLOCK_MESSAGE)
+    if not exchange_session_matches_frozen(
+        exchange,
+        tenant_id=frozen.tenant_id,
+        exchange_epoch=frozen.exchange_epoch,
+    ):
         return SharedMailboxGateResult(GATE_BLOCK_MESSAGE)
     return SharedMailboxGateResult(None, scope=live_scope)

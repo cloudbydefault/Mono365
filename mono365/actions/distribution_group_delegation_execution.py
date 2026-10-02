@@ -92,6 +92,7 @@ def execute_distribution_group_delegation_scope(
             mutation,
             exchange,
             frozen_tenant_id=live_scope.tenant_id,
+            frozen_exchange_epoch=live_scope.exchange_epoch,
             sleep=sleep,
             clock=clock,
         )

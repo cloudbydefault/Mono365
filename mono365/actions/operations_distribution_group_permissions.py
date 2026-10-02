@@ -14,9 +14,13 @@ from mono365.actions.plan import ActionTargetResult, TargetOutcome, Verification
 from mono365.actions.shared_mailbox_delegation import (
     EXCHANGE_PERMISSION_VERIFY_INTERVAL_SECONDS,
     EXCHANGE_PERMISSION_VERIFY_TIMEOUT_SECONDS,
+    SESSION_CHANGED_AFTER_MUTATION,
+    SESSION_CHANGED_BEFORE_MUTATION,
     ExchangePermissionKind,
     ExchangePermissionOperation,
+    FrozenExchangeSessionChanged,
     permission_label,
+    require_frozen_exchange_session,
 )
 from mono365.actions.targets import ActionTarget
 from mono365.exchange.distribution_group_permissions import (
@@ -56,11 +60,17 @@ def execute_distribution_group_permission_mutation(
     exchange: ExchangeSessionService,
     *,
     frozen_tenant_id: str,
+    frozen_exchange_epoch: int,
     sleep,
     clock=None,
 ) -> PermissionMutationExecution:
     label = dl_mutation_step_label(mutation)
     pre_state = _pre_state_label(mutation)
+    if exchange.lifecycle_epoch != frozen_exchange_epoch:
+        return PermissionMutationExecution(
+            _blocked(target, label, pre_state, SESSION_CHANGED_BEFORE_MUTATION),
+            systemic_stop=True,
+        )
     if not exchange.verify_connection_active():
         return PermissionMutationExecution(
             _blocked(target, label, pre_state, "Exchange Online is not connected."),
@@ -92,6 +102,7 @@ def execute_distribution_group_permission_mutation(
                 label,
                 pre_state,
                 error.message,
+                frozen_exchange_epoch=frozen_exchange_epoch,
             )
             return PermissionMutationExecution(verified, systemic_stop=True)
         return PermissionMutationExecution(
@@ -105,6 +116,7 @@ def execute_distribution_group_permission_mutation(
         pre_state,
         sleep,
         clock,
+        frozen_exchange_epoch=frozen_exchange_epoch,
     )
 
 
@@ -146,7 +158,10 @@ def _desired_granted(mutation: DistributionGroupDelegationMutation) -> bool:
 def _read_granted(
     exchange: ExchangeSessionService,
     mutation: DistributionGroupDelegationMutation,
+    *,
+    frozen_exchange_epoch: int,
 ) -> bool | None:
+    require_frozen_exchange_session(exchange, frozen_exchange_epoch)
     worker = exchange.worker_client()
     group_id = mutation.group.exchange_identity
     delegate = mutation.delegate
@@ -173,22 +188,33 @@ def _verify_mutation(
     pre_state: str,
     sleep,
     clock,
+    *,
+    frozen_exchange_epoch: int,
 ) -> PermissionMutationExecution:
+    if exchange.lifecycle_epoch != frozen_exchange_epoch:
+        return _uncertain_after_session_change(target, label, pre_state)
     desired = _desired_granted(mutation)
     last: bool | None = None
 
     def predicate() -> bool:
         nonlocal last
-        last = _read_granted(exchange, mutation)
+        require_frozen_exchange_session(exchange, frozen_exchange_epoch)
+        last = _read_granted(
+            exchange, mutation, frozen_exchange_epoch=frozen_exchange_epoch
+        )
         return last is desired
 
-    if poll_until(
-        predicate,
-        timeout_s=EXCHANGE_PERMISSION_VERIFY_TIMEOUT_SECONDS,
-        interval_s=EXCHANGE_PERMISSION_VERIFY_INTERVAL_SECONDS,
-        sleep=sleep,
-        clock=clock if clock is not None else time.monotonic,
-    ):
+    try:
+        matched = poll_until(
+            predicate,
+            timeout_s=EXCHANGE_PERMISSION_VERIFY_TIMEOUT_SECONDS,
+            interval_s=EXCHANGE_PERMISSION_VERIFY_INTERVAL_SECONDS,
+            sleep=sleep,
+            clock=clock if clock is not None else time.monotonic,
+        )
+    except FrozenExchangeSessionChanged:
+        return _uncertain_after_session_change(target, label, pre_state)
+    if matched:
         return PermissionMutationExecution(
             ActionTargetResult(
                 target=target,
@@ -232,9 +258,18 @@ def _verify_after_ambiguity(
     label: str,
     pre_state: str,
     message: str,
+    *,
+    frozen_exchange_epoch: int,
 ) -> ActionTargetResult:
+    if exchange.lifecycle_epoch != frozen_exchange_epoch:
+        return _uncertain_after_session_change(target, label, pre_state).result
     desired = _desired_granted(mutation)
-    current = _read_granted(exchange, mutation)
+    try:
+        current = _read_granted(
+            exchange, mutation, frozen_exchange_epoch=frozen_exchange_epoch
+        )
+    except FrozenExchangeSessionChanged:
+        return _uncertain_after_session_change(target, label, pre_state).result
     if current is desired:
         return ActionTargetResult(
             target=target,
@@ -263,6 +298,25 @@ def _verify_after_ambiguity(
         pre_state=pre_state,
         safe_error=message,
         step_label=label,
+    )
+
+
+def _uncertain_after_session_change(
+    target: ActionTarget,
+    label: str,
+    pre_state: str,
+) -> PermissionMutationExecution:
+    return PermissionMutationExecution(
+        ActionTargetResult(
+            target=target,
+            outcome=TargetOutcome.UNCERTAIN,
+            verification=VerificationState.UNCERTAIN,
+            requested_change=label,
+            pre_state=pre_state,
+            safe_error=SESSION_CHANGED_AFTER_MUTATION,
+            step_label=label,
+        ),
+        systemic_stop=True,
     )
 
 

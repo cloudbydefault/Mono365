@@ -26,6 +26,7 @@ from tests.distribution_group_delegation_fakes import (
     seed_distribution_groups,
 )
 from tests.shared_mailbox_delegation_fakes import (
+    EPOCH,
     GENERATION,
     TENANT,
     FakeClock,
@@ -57,6 +58,7 @@ def test_send_as_grant_verified() -> None:
         mutation,
         FakeExchange(worker),
         frozen_tenant_id=TENANT,
+        frozen_exchange_epoch=EPOCH,
         sleep=clock.sleep,
         clock=clock,
     )
@@ -78,6 +80,7 @@ def test_send_as_removal_verified() -> None:
         mutation,
         FakeExchange(worker),
         frozen_tenant_id=TENANT,
+        frozen_exchange_epoch=EPOCH,
         sleep=clock.sleep,
         clock=clock,
     )
@@ -97,6 +100,7 @@ def test_send_on_behalf_grant_verified() -> None:
         mutation,
         FakeExchange(worker),
         frozen_tenant_id=TENANT,
+        frozen_exchange_epoch=EPOCH,
         sleep=clock.sleep,
         clock=clock,
     )
@@ -118,6 +122,7 @@ def test_send_on_behalf_removal_verified() -> None:
         mutation,
         FakeExchange(worker),
         frozen_tenant_id=TENANT,
+        frozen_exchange_epoch=EPOCH,
         sleep=clock.sleep,
         clock=clock,
     )
@@ -140,6 +145,7 @@ def test_verification_failure_when_reread_unavailable() -> None:
         mutation,
         FakeExchange(worker),
         frozen_tenant_id=TENANT,
+        frozen_exchange_epoch=EPOCH,
         sleep=clock.sleep,
         clock=clock,
     )
@@ -160,6 +166,7 @@ def test_delayed_visibility() -> None:
         mutation,
         FakeExchange(worker),
         frozen_tenant_id=TENANT,
+        frozen_exchange_epoch=EPOCH,
         sleep=clock.sleep,
         clock=clock,
     )
@@ -179,6 +186,7 @@ def test_ambiguous_mutation_resolved_by_reread() -> None:
         mutation,
         FakeExchange(worker),
         frozen_tenant_id=TENANT,
+        frozen_exchange_epoch=EPOCH,
         sleep=lambda _s: None,
         clock=FakeClock(),
     )

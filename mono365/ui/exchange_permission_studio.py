@@ -398,7 +398,9 @@ class ExchangePermissionStudio(QDialog):
             and tenant_id.casefold() != previous_tenant.casefold()
         )
         if tenant_changed:
-            self.invalidate("Tenant changed. Shared mailbox selections were cleared.")
+            self.invalidate(
+                f"Tenant changed. {self._cleared_selections_detail()}"
+            )
 
     def set_exchange_policy(
         self,
@@ -429,8 +431,13 @@ class ExchangePermissionStudio(QDialog):
             return
         if tenant_changed or epoch_changed:
             self.invalidate(
-                "Exchange session changed. Shared mailbox selections were cleared."
+                f"Exchange session changed. {self._cleared_selections_detail()}"
             )
+
+    def _cleared_selections_detail(self) -> str:
+        if self._is_distribution_list_mode():
+            return "Distribution list selections were cleared."
+        return "Shared mailbox selections were cleared."
 
     def set_exchange_executable(self, executable: bool) -> None:
         self._load_mailboxes_button.setEnabled(executable)
