@@ -28,6 +28,8 @@ _READ_OPERATIONS = frozenset(
         "search_distribution_groups",
         "list_distribution_groups",
         "get_distribution_group_send_on_behalf_permissions",
+        "verify_recipient_send_as_permission",
+        "verify_distribution_group_send_on_behalf_delegate",
     }
 )
 

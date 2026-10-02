@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 from mono365.exchange.errors import ExchangeError
 from mono365.exchange.models import (
     ExchangeDelegatePermissionIdentity,
@@ -253,30 +255,51 @@ def fetch_mailbox_send_on_behalf_delegates(
     return _parse_delegate_rows(response.result.get("delegates"))
 
 
+_GUID_PATTERN = re.compile(
+    r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
+    re.IGNORECASE,
+)
+
+
+def _delegate_identity_tokens(*values: str | None) -> set[str]:
+    tokens: set[str] = set()
+    for value in values:
+        if not value:
+            continue
+        folded = value.strip().casefold()
+        if not folded:
+            continue
+        tokens.add(folded)
+        for match in _GUID_PATTERN.findall(value):
+            tokens.add(match.casefold())
+    return tokens
+
+
 def delegate_identity_matches(
     permission_row: ExchangeDelegatePermissionIdentity,
     *,
     delegate_exchange_identity: str,
     delegate_object_id: str | None,
     delegate_primary_smtp: str | None,
+    delegate_user_principal_name: str | None = None,
 ) -> bool:
-    row_id = permission_row.identity.casefold()
-    if row_id == delegate_exchange_identity.casefold():
+    row_tokens = _delegate_identity_tokens(
+        permission_row.identity,
+        permission_row.primary_smtp_address,
+        permission_row.external_directory_object_id,
+        permission_row.display_name,
+    )
+    delegate_tokens = _delegate_identity_tokens(
+        delegate_exchange_identity,
+        delegate_object_id,
+        delegate_primary_smtp,
+        delegate_user_principal_name,
+    )
+    if row_tokens & delegate_tokens:
         return True
-    if delegate_primary_smtp and permission_row.primary_smtp_address:
-        if (
-            permission_row.primary_smtp_address.casefold()
-            == delegate_primary_smtp.casefold()
-        ):
-            return True
-    if delegate_object_id and permission_row.external_directory_object_id:
-        if (
-            permission_row.external_directory_object_id.casefold()
-            == delegate_object_id.casefold()
-        ):
-            return True
-    if delegate_primary_smtp and "@" in row_id:
-        if row_id == delegate_primary_smtp.casefold():
+    row_id = permission_row.identity.casefold()
+    for token in delegate_tokens:
+        if token and token in row_id:
             return True
     return False
 
@@ -287,6 +310,7 @@ def permission_list_contains_delegate(
     delegate_exchange_identity: str,
     delegate_object_id: str | None,
     delegate_primary_smtp: str | None,
+    delegate_user_principal_name: str | None = None,
 ) -> bool:
     for row in rows:
         if delegate_identity_matches(
@@ -294,6 +318,7 @@ def permission_list_contains_delegate(
             delegate_exchange_identity=delegate_exchange_identity,
             delegate_object_id=delegate_object_id,
             delegate_primary_smtp=delegate_primary_smtp,
+            delegate_user_principal_name=delegate_user_principal_name,
         ):
             return True
     return False

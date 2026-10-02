@@ -24,27 +24,23 @@ from mono365.actions.shared_mailbox_delegation import (
 )
 from mono365.actions.targets import ActionTarget
 from mono365.exchange.distribution_group_permissions import (
-    fetch_distribution_group_send_on_behalf_delegates,
+    verify_distribution_group_send_on_behalf_for_delegate,
+    verify_recipient_send_as_for_delegate,
 )
 from mono365.exchange.errors import ExchangeError, ExchangePermissionError
 from mono365.exchange.permission_mutation import (
-    grant_distribution_group_send_on_behalf,
-    grant_recipient_send_as,
-    remove_distribution_group_send_on_behalf,
-    remove_recipient_send_as,
+    ExchangePermissionMutationAck,
+    execute_permission_mutation,
 )
 from mono365.exchange.session import ExchangeSessionService
-from mono365.exchange.shared_mailbox_permissions import (
-    fetch_recipient_send_as_trustees,
-    permission_list_contains_delegate,
-)
 
 _UNCERTAIN_MESSAGE = (
     "Exchange Online did not return a definitive permission state. "
     "Verify the target before retrying."
 )
-_DELAYED_MESSAGE = (
-    "Exchange accepted the change, but the updated permission is not visible yet."
+_UNVERIFIED_MESSAGE = (
+    "Exchange accepted the command, but Mono365 could not verify that the "
+    "permission was applied. The permission is not currently visible in Exchange."
 )
 
 
@@ -88,7 +84,7 @@ def execute_distribution_group_permission_mutation(
         )
     worker = exchange.worker_client()
     try:
-        _run_mutation(worker, mutation)
+        mutation_ack = _run_mutation(worker, mutation)
     except ExchangePermissionError as error:
         return PermissionMutationExecution(
             _failed(target, label, pre_state, error.message)
@@ -117,37 +113,49 @@ def execute_distribution_group_permission_mutation(
         sleep,
         clock,
         frozen_exchange_epoch=frozen_exchange_epoch,
+        mutation_ack=mutation_ack,
     )
 
 
-def _run_mutation(worker, mutation: DistributionGroupDelegationMutation) -> None:
+def _run_mutation(
+    worker, mutation: DistributionGroupDelegationMutation
+) -> ExchangePermissionMutationAck:
     group_id = mutation.group.exchange_identity
     delegate_id = mutation.delegate.exchange_identity
     if mutation.permission is ExchangePermissionKind.SEND_AS:
         if mutation.operation is ExchangePermissionOperation.GRANT:
-            grant_recipient_send_as(
+            return execute_permission_mutation(
                 worker,
-                recipient_identity=group_id,
-                delegate_identity=delegate_id,
+                "grant_recipient_send_as",
+                {
+                    "mailbox_identity": group_id,
+                    "delegate_identity": delegate_id,
+                },
             )
-            return
-        remove_recipient_send_as(
+        return execute_permission_mutation(
             worker,
-            recipient_identity=group_id,
-            delegate_identity=delegate_id,
+            "remove_recipient_send_as",
+            {
+                "mailbox_identity": group_id,
+                "delegate_identity": delegate_id,
+            },
         )
-        return
     if mutation.operation is ExchangePermissionOperation.GRANT:
-        grant_distribution_group_send_on_behalf(
+        return execute_permission_mutation(
             worker,
-            group_identity=group_id,
-            delegate_identity=delegate_id,
+            "grant_distribution_group_send_on_behalf",
+            {
+                "group_identity": group_id,
+                "delegate_identity": delegate_id,
+            },
         )
-        return
-    remove_distribution_group_send_on_behalf(
+    return execute_permission_mutation(
         worker,
-        group_identity=group_id,
-        delegate_identity=delegate_id,
+        "remove_distribution_group_send_on_behalf",
+        {
+            "group_identity": group_id,
+            "delegate_identity": delegate_id,
+        },
     )
 
 
@@ -165,18 +173,19 @@ def _read_granted(
     worker = exchange.worker_client()
     group_id = mutation.group.exchange_identity
     delegate = mutation.delegate
-    try:
-        if mutation.permission is ExchangePermissionKind.SEND_AS:
-            rows = fetch_recipient_send_as_trustees(worker, group_id)
-        else:
-            rows = fetch_distribution_group_send_on_behalf_delegates(worker, group_id)
-    except ExchangeError:
-        return None
-    return permission_list_contains_delegate(
-        rows,
+    if mutation.permission is ExchangePermissionKind.SEND_AS:
+        return verify_recipient_send_as_for_delegate(
+            worker,
+            recipient_identity=group_id,
+            delegate_exchange_identity=delegate.exchange_identity,
+        )
+    return verify_distribution_group_send_on_behalf_for_delegate(
+        worker,
+        group_identity=group_id,
         delegate_exchange_identity=delegate.exchange_identity,
         delegate_object_id=delegate.object_id,
         delegate_primary_smtp=delegate.primary_smtp_address,
+        delegate_user_principal_name=delegate.user_principal_name,
     )
 
 
@@ -190,6 +199,7 @@ def _verify_mutation(
     clock,
     *,
     frozen_exchange_epoch: int,
+    mutation_ack: ExchangePermissionMutationAck,
 ) -> PermissionMutationExecution:
     if exchange.lifecycle_epoch != frozen_exchange_epoch:
         return _uncertain_after_session_change(target, label, pre_state)
@@ -223,6 +233,7 @@ def _verify_mutation(
                 requested_change=label,
                 pre_state=pre_state,
                 step_label=label,
+                request_id=mutation_ack.request_id,
             )
         )
     if last is None:
@@ -233,20 +244,30 @@ def _verify_mutation(
                 verification=VerificationState.UNCERTAIN,
                 requested_change=label,
                 pre_state=pre_state,
-                safe_error=_UNCERTAIN_MESSAGE,
+                safe_error=_compose_safe_error(
+                    _UNCERTAIN_MESSAGE,
+                    mutation_ack,
+                    post_state=_post_state_label(mutation, last),
+                ),
                 step_label=label,
+                request_id=mutation_ack.request_id,
             ),
             systemic_stop=True,
         )
     return PermissionMutationExecution(
         ActionTargetResult(
             target=target,
-            outcome=TargetOutcome.SUCCEEDED,
+            outcome=TargetOutcome.UNCERTAIN,
             verification=VerificationState.ACKNOWLEDGED_DELAYED,
             requested_change=label,
             pre_state=pre_state,
-            safe_error=_DELAYED_MESSAGE,
+            safe_error=_compose_safe_error(
+                _UNVERIFIED_MESSAGE,
+                mutation_ack,
+                post_state=_post_state_label(mutation, last),
+            ),
             step_label=label,
+            request_id=mutation_ack.request_id,
         )
     )
 
@@ -318,6 +339,28 @@ def _uncertain_after_session_change(
         ),
         systemic_stop=True,
     )
+
+
+def _post_state_label(
+    mutation: DistributionGroupDelegationMutation,
+    granted: bool | None,
+) -> str:
+    if granted is None:
+        return "Unknown"
+    state = "Granted" if granted else "Not granted"
+    return f"{permission_label(mutation.permission)}: {state}"
+
+
+def _compose_safe_error(
+    message: str,
+    ack: ExchangePermissionMutationAck,
+    *,
+    post_state: str,
+) -> str:
+    parts = [message, f"Post-state: {post_state}"]
+    if ack.warnings:
+        parts.append("Exchange warning: " + "; ".join(ack.warnings))
+    return "\n".join(parts)
 
 
 def _pre_state_label(mutation: DistributionGroupDelegationMutation) -> str:
