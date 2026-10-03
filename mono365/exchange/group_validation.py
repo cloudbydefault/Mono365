@@ -53,6 +53,31 @@ def validate_exchange_group_for_membership_change(
     return None
 
 
+def validate_dl_group_membership_mutation(
+    snapshot: ExchangeGroupSnapshot,
+    *,
+    frozen_external_directory_object_id: str | None,
+) -> str | None:
+    """Preflight for optional DL delegate membership (no Graph group id required)."""
+    if snapshot.is_dir_synced:
+        return _DIR_SYNC_MESSAGE
+    if snapshot.is_dynamic:
+        return "Dynamic Distribution Group membership cannot be changed directly."
+    type_key = (snapshot.recipient_type_details or "").casefold().replace(" ", "")
+    if type_key == _RECIPIENT_DYNAMIC:
+        return "Dynamic Distribution Group membership cannot be changed directly."
+    if type_key not in {_RECIPIENT_DISTRIBUTION, _RECIPIENT_MAIL_SECURITY}:
+        return _UNSUPPORTED_TYPE_MESSAGE
+    exchange_oid = snapshot.external_directory_object_id
+    if exchange_oid and frozen_external_directory_object_id:
+        if (
+            exchange_oid.casefold()
+            != frozen_external_directory_object_id.casefold()
+        ):
+            return _IDENTITY_MISMATCH_MESSAGE
+    return None
+
+
 def validate_exchange_group_for_removal(
     snapshot: ExchangeGroupSnapshot,
     *,

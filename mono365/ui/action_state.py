@@ -589,6 +589,7 @@ class ActionFlowController(QObject):
                 groups=request.groups,
                 delegates=delegates,
                 requested_by_pair=requested_by_pair,
+                add_delegates_as_members=request.add_delegates_as_members,
             )
             if prepared.block_message or prepared.scope is None:
                 raise ValueError(

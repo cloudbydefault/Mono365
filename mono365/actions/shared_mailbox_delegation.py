@@ -67,6 +67,7 @@ class ExchangePermissionKind(str, Enum):
     FULL_ACCESS = "full_access"
     SEND_AS = "send_as"
     SEND_ON_BEHALF = "send_on_behalf"
+    GROUP_MEMBERSHIP = "group_membership"
 
 
 class ExchangePermissionOperation(str, Enum):
@@ -137,6 +138,8 @@ def permission_label(kind: ExchangePermissionKind) -> str:
         return "Full Access"
     if kind is ExchangePermissionKind.SEND_AS:
         return "Send As"
+    if kind is ExchangePermissionKind.GROUP_MEMBERSHIP:
+        return "Group membership"
     return "Send on Behalf"
 
 

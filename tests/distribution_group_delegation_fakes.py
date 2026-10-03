@@ -9,7 +9,11 @@ from mono365.actions.distribution_group_delegation import (
     DistributionGroupDelegationTarget,
     ExchangeDelegationResourceKind,
 )
-from mono365.actions.distribution_group_delegation_prepare import build_dl_scope_mutations
+from mono365.actions.distribution_group_delegation_prepare import (
+    build_dl_execution_steps,
+    build_dl_membership_mutations,
+    build_dl_scope_mutations,
+)
 from mono365.actions.shared_mailbox_delegation import (
     ExchangePermissionKind,
     ExchangePermissionOperation,
@@ -158,12 +162,25 @@ def dl_scope_from_targets(
     tenant: str = TENANT,
     generation: int = GENERATION,
     epoch: int = EPOCH,
+    add_delegates_as_members: bool = False,
 ) -> DistributionGroupDelegationScope:
+    mutations = build_dl_scope_mutations(targets)
+    membership_mutations = build_dl_membership_mutations(
+        targets,
+        add_delegates_as_members=add_delegates_as_members,
+    )
     return DistributionGroupDelegationScope(
         tenant_id=tenant,
         graph_generation=generation,
         exchange_epoch=epoch,
         resource_kind=ExchangeDelegationResourceKind.DISTRIBUTION_LIST,
+        add_delegates_as_members=add_delegates_as_members,
         targets=targets,
-        mutations=build_dl_scope_mutations(targets),
+        mutations=mutations,
+        membership_mutations=membership_mutations,
+        execution_steps=build_dl_execution_steps(
+            targets,
+            membership_mutations,
+            mutations,
+        ),
     )

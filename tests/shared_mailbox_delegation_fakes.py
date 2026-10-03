@@ -54,6 +54,7 @@ class FakeWorker:
         self.send_as: dict[str, list[str]] = {}
         self.send_on_behalf: dict[str, list[str]] = {}
         self.groups: dict[str, dict] = {}
+        self.group_members: dict[str, list[dict]] = {}
         self.failures: dict[str, ExchangeWorkerResponse] = {}
         self.auto_apply = False
         self.mutation_warnings: dict[str, tuple[str, ...]] = {}
@@ -106,6 +107,23 @@ class FakeWorker:
                 "r",
                 True,
                 result={"delegates": _rows(self.send_on_behalf, args)},
+            )
+        if operation == "get_distribution_group_members":
+            identity = str(args.get("identity") or "").casefold()
+            members = list(self.group_members.get(identity, []))
+            return ExchangeWorkerResponse("r", True, result={"members": members})
+        if operation == "add_distribution_group_member":
+            group_identity = str(args.get("group_identity") or "").casefold()
+            member_identity = str(args.get("member_identity") or "")
+            if self.auto_apply:
+                self._apply_add_group_member(group_identity, member_identity)
+            return ExchangeWorkerResponse(
+                "r",
+                True,
+                result={
+                    "group_identity": group_identity,
+                    "member_identity": member_identity,
+                },
             )
         if operation == "get_distribution_group":
             identity = str(args.get("identity") or "")
@@ -342,6 +360,49 @@ class FakeWorker:
             group = str(args.get("group_identity") or "").casefold()
             current = self.send_on_behalf.get(group, [])
             self.send_on_behalf[group] = [item for item in current if item != delegate]
+
+    def _apply_add_group_member(self, group_identity: str, member_identity: str) -> None:
+        row = self.recipients.get(member_identity.casefold())
+        if row is None:
+            for candidate in self.recipients.values():
+                for key in (
+                    candidate.get("identity"),
+                    candidate.get("user_principal_name"),
+                    candidate.get("primary_smtp_address"),
+                ):
+                    if key and str(key).casefold() == member_identity.casefold():
+                        row = candidate
+                        break
+                if row is not None:
+                    break
+        member_row = {
+            "external_directory_object_id": row.get("external_directory_object_id")
+            if row
+            else None,
+            "primary_smtp_address": (
+                row.get("primary_smtp_address") or row.get("user_principal_name")
+                if row
+                else member_identity
+            ),
+            "display_name": row.get("display_name") if row else member_identity,
+        }
+        members = self.group_members.setdefault(group_identity, [])
+        if not any(
+            member_list_entry_matches(member_row, existing) for existing in members
+        ):
+            members.append(member_row)
+
+
+def member_list_entry_matches(left: dict, right: dict) -> bool:
+    left_oid = left.get("external_directory_object_id")
+    right_oid = right.get("external_directory_object_id")
+    if left_oid and right_oid and str(left_oid).casefold() == str(right_oid).casefold():
+        return True
+    left_mail = left.get("primary_smtp_address")
+    right_mail = right.get("primary_smtp_address")
+    if left_mail and right_mail and str(left_mail).casefold() == str(right_mail).casefold():
+        return True
+    return False
 
 
 def _rows(store: dict[str, list[str]], args: dict) -> list[dict[str, str | None]]:

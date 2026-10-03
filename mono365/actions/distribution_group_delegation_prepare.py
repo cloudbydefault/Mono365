@@ -9,6 +9,8 @@ from mono365.actions.distribution_group_delegation import (
     DistributionGroupDelegationGroup,
     DistributionGroupDelegationScope,
     DistributionGroupDelegationTarget,
+    DistributionGroupExecutionStep,
+    DistributionGroupMembershipMutation,
     ExchangeDelegationResourceKind,
 )
 from mono365.actions.shared_mailbox_delegation import (
@@ -23,7 +25,11 @@ from mono365.actions.shared_mailbox_delegation_prepare import (
     _dedupe_delegates,
     _optional_text_match,
 )
-from mono365.exchange.discovery import fetch_distribution_group
+from mono365.exchange.discovery import (
+    fetch_distribution_group,
+    fetch_distribution_group_members,
+    member_list_contains_user,
+)
 from mono365.exchange.distribution_group_permissions import (
     fetch_distribution_group_send_on_behalf_delegates,
     is_dynamic_distribution_group,
@@ -66,6 +72,7 @@ def build_distribution_group_delegation_scope(
         tuple[str, str],
         tuple[SharedMailboxPermissionChange, SharedMailboxPermissionChange],
     ],
+    add_delegates_as_members: bool = False,
 ) -> DistributionGroupPrepareResult:
     if not groups:
         return DistributionGroupPrepareResult(None, "Select at least one distribution list.")
@@ -83,6 +90,7 @@ def build_distribution_group_delegation_scope(
     unique_groups = _dedupe_groups(groups)
     unique_delegates = _dedupe_delegates(delegates)
     targets: list[DistributionGroupDelegationTarget] = []
+    members_by_group: dict[str, tuple] = {}
     for group in unique_groups:
         try:
             live_group = fetch_distribution_group(worker, group.exchange_identity)
@@ -163,12 +171,32 @@ def build_distribution_group_delegation_scope(
                 delegate_object_id=frozen_delegate.object_id,
                 delegate_primary_smtp=frozen_delegate.primary_smtp_address,
             )
+            is_member = False
+            if add_delegates_as_members and any(
+                change.operation is ExchangePermissionOperation.GRANT
+                for change in changes
+            ):
+                group_key = frozen_group.exchange_identity.casefold()
+                if group_key not in members_by_group:
+                    try:
+                        members_by_group[group_key] = fetch_distribution_group_members(
+                            worker, frozen_group.exchange_identity
+                        )
+                    except ExchangeError as error:
+                        return DistributionGroupPrepareResult(None, error.message)
+                is_member = member_list_contains_user(
+                    members_by_group[group_key],
+                    user_object_id=frozen_delegate.object_id,
+                    user_mail=frozen_delegate.primary_smtp_address
+                    or frozen_delegate.user_principal_name,
+                )
             targets.append(
                 DistributionGroupDelegationTarget(
                     group=frozen_group,
                     delegate=frozen_delegate,
                     current_send_as=has_send_as,
                     current_send_on_behalf=has_behalf,
+                    current_is_member=is_member,
                     requested_changes=changes,
                 )
             )
@@ -187,18 +215,30 @@ def build_distribution_group_delegation_scope(
             "Select at least one permission change other than No change.",
         )
     mutations = build_dl_scope_mutations(tuple(targets))
-    if not mutations:
+    membership_mutations = build_dl_membership_mutations(
+        tuple(targets),
+        add_delegates_as_members=add_delegates_as_members,
+    )
+    if not mutations and not membership_mutations:
         return DistributionGroupPrepareResult(
             None,
             "All selected changes are already satisfied in Exchange.",
         )
+    execution_steps = build_dl_execution_steps(
+        tuple(targets),
+        membership_mutations,
+        mutations,
+    )
     scope = DistributionGroupDelegationScope(
         tenant_id=tenant_id,
         graph_generation=graph_generation,
         exchange_epoch=epoch,
         resource_kind=ExchangeDelegationResourceKind.DISTRIBUTION_LIST,
+        add_delegates_as_members=add_delegates_as_members,
         targets=tuple(targets),
         mutations=mutations,
+        membership_mutations=membership_mutations,
+        execution_steps=execution_steps,
     )
     return DistributionGroupPrepareResult(scope)
 
@@ -256,6 +296,92 @@ def build_dl_scope_mutations(targets: tuple[DistributionGroupDelegationTarget, .
             if mutation is not None:
                 ordered.append(mutation)
     return tuple(ordered)
+
+
+def target_pair_has_grant_mutation(
+    target: DistributionGroupDelegationTarget,
+) -> bool:
+    return any(
+        mutation.operation is ExchangePermissionOperation.GRANT
+        for mutation in build_dl_mutations_for_target(target)
+    )
+
+
+def build_dl_membership_mutations(
+    targets: tuple[DistributionGroupDelegationTarget, ...],
+    *,
+    add_delegates_as_members: bool,
+) -> tuple[DistributionGroupMembershipMutation, ...]:
+    if not add_delegates_as_members:
+        return ()
+    planned: list[DistributionGroupMembershipMutation] = []
+    for target in targets:
+        if not target_pair_has_grant_mutation(target):
+            continue
+        if target.current_is_member:
+            continue
+        if target.group.is_dir_synced:
+            continue
+        planned.append(
+            DistributionGroupMembershipMutation(
+                group=target.group,
+                delegate=target.delegate,
+            )
+        )
+    return tuple(planned)
+
+
+def build_dl_execution_steps(
+    targets: tuple[DistributionGroupDelegationTarget, ...],
+    membership_mutations: tuple[DistributionGroupMembershipMutation, ...],
+    permission_mutations: tuple,
+) -> tuple[DistributionGroupExecutionStep, ...]:
+    membership_by_pair = {
+        (
+            item.group.exchange_identity.casefold(),
+            item.delegate.object_id.casefold(),
+        ): item
+        for item in membership_mutations
+    }
+    permissions_by_pair: dict[tuple[str, str], list] = {}
+    permission_order = (
+        ExchangePermissionKind.SEND_AS,
+        ExchangePermissionKind.SEND_ON_BEHALF,
+    )
+    for mutation in permission_mutations:
+        key = (
+            mutation.group.exchange_identity.casefold(),
+            mutation.delegate.object_id.casefold(),
+        )
+        permissions_by_pair.setdefault(key, []).append(mutation)
+    steps: list[DistributionGroupExecutionStep] = []
+    for target in targets:
+        key = (
+            target.group.exchange_identity.casefold(),
+            target.delegate.object_id.casefold(),
+        )
+        membership = membership_by_pair.get(key)
+        if membership is not None:
+            steps.append(
+                DistributionGroupExecutionStep(
+                    kind="membership",
+                    membership=membership,
+                )
+            )
+        by_permission = {
+            mutation.permission: mutation
+            for mutation in permissions_by_pair.get(key, [])
+        }
+        for permission in permission_order:
+            mutation = by_permission.get(permission)
+            if mutation is not None:
+                steps.append(
+                    DistributionGroupExecutionStep(
+                        kind="permission",
+                        permission=mutation,
+                    )
+                )
+    return tuple(steps)
 
 
 def _dedupe_groups(

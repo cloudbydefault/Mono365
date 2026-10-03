@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Literal
 
 from mono365.actions.shared_mailbox_delegation import (
     CONFIRMATION_TOKEN,
@@ -28,6 +29,8 @@ REMOVAL_WARNING = (
 DYNAMIC_GROUP_UNSUPPORTED = (
     "Dynamic Distribution Groups are not supported in this version."
 )
+MEMBERSHIP_ADD_LABEL = "Add group membership"
+MEMBERSHIP_ALREADY_MEMBER_LABEL = "Already a member"
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,6 +51,7 @@ class DistributionGroupDelegationTarget:
     current_send_as: bool
     current_send_on_behalf: bool
     requested_changes: tuple[SharedMailboxPermissionChange, ...]
+    current_is_member: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,13 +63,29 @@ class DistributionGroupDelegationMutation:
 
 
 @dataclass(frozen=True, slots=True)
+class DistributionGroupMembershipMutation:
+    group: DistributionGroupDelegationGroup
+    delegate: SharedMailboxDelegate
+
+
+@dataclass(frozen=True, slots=True)
+class DistributionGroupExecutionStep:
+    kind: Literal["membership", "permission"]
+    membership: DistributionGroupMembershipMutation | None = None
+    permission: DistributionGroupDelegationMutation | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class DistributionGroupDelegationScope:
     tenant_id: str
     graph_generation: int
     exchange_epoch: int
     resource_kind: ExchangeDelegationResourceKind
+    add_delegates_as_members: bool
     targets: tuple[DistributionGroupDelegationTarget, ...]
     mutations: tuple[DistributionGroupDelegationMutation, ...]
+    membership_mutations: tuple[DistributionGroupMembershipMutation, ...]
+    execution_steps: tuple[DistributionGroupExecutionStep, ...]
 
 
 def capabilities_for_distribution_group_scope() -> frozenset[GraphCapability]:
@@ -82,3 +102,18 @@ def dl_target_object_id(
     permission: ExchangePermissionKind,
 ) -> str:
     return target_object_id(group_identity, delegate_object_id, permission)
+
+
+def dl_membership_target_object_id(
+    group_identity: str,
+    delegate_object_id: str,
+) -> str:
+    return target_object_id(
+        group_identity,
+        delegate_object_id,
+        ExchangePermissionKind.GROUP_MEMBERSHIP,
+    )
+
+
+def dl_membership_step_label() -> str:
+    return MEMBERSHIP_ADD_LABEL
