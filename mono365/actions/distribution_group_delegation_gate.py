@@ -9,6 +9,8 @@ from mono365.actions.distribution_group_delegation import (
     DistributionGroupDelegationMutation,
     DistributionGroupDelegationScope,
     DistributionGroupDelegationTarget,
+    DistributionGroupExecutionStep,
+    DistributionGroupMembershipMutation,
 )
 from mono365.actions.shared_mailbox_delegation import exchange_session_matches_frozen
 from mono365.actions.distribution_group_delegation_prepare import (
@@ -55,7 +57,58 @@ def _targets_match(
         == right.delegate.exchange_identity.casefold()
         and _permission_tuple(left) == _permission_tuple(right)
         and left.requested_changes == right.requested_changes
+        and left.current_is_member == right.current_is_member
     )
+
+
+def _membership_mutations_match(
+    frozen: tuple[DistributionGroupMembershipMutation, ...],
+    live: tuple[DistributionGroupMembershipMutation, ...],
+) -> bool:
+    if len(frozen) != len(live):
+        return False
+    for left, right in zip(frozen, live, strict=True):
+        if (
+            left.group.exchange_identity.casefold()
+            != right.group.exchange_identity.casefold()
+            or left.delegate.object_id.casefold() != right.delegate.object_id.casefold()
+        ):
+            return False
+    return True
+
+
+def _execution_steps_match(
+    frozen: tuple[DistributionGroupExecutionStep, ...],
+    live: tuple[DistributionGroupExecutionStep, ...],
+) -> bool:
+    if len(frozen) != len(live):
+        return False
+    for left, right in zip(frozen, live, strict=True):
+        if left.kind != right.kind:
+            return False
+        if left.kind == "membership":
+            if left.membership is None or right.membership is None:
+                return False
+            if (
+                left.membership.group.exchange_identity.casefold()
+                != right.membership.group.exchange_identity.casefold()
+                or left.membership.delegate.object_id.casefold()
+                != right.membership.delegate.object_id.casefold()
+            ):
+                return False
+        elif left.kind == "permission":
+            if left.permission is None or right.permission is None:
+                return False
+            if (
+                left.permission.group.exchange_identity.casefold()
+                != right.permission.group.exchange_identity.casefold()
+                or left.permission.delegate.object_id.casefold()
+                != right.permission.delegate.object_id.casefold()
+                or left.permission.permission != right.permission.permission
+                or left.permission.operation != right.permission.operation
+            ):
+                return False
+    return True
 
 
 def _mutations_match(
@@ -119,6 +172,7 @@ def run_distribution_group_delegation_gate(
         groups=tuple(groups),
         delegates=tuple(delegates),
         requested_by_pair=requested_by_pair,
+        add_delegates_as_members=frozen.add_delegates_as_members,
     )
     if refreshed.block_message or refreshed.scope is None:
         return DistributionGroupGateResult(GATE_BLOCK_MESSAGE)
@@ -131,7 +185,15 @@ def run_distribution_group_delegation_gate(
     ):
         if not _targets_match(frozen_target, live_target):
             return DistributionGroupGateResult(GATE_BLOCK_MESSAGE)
+    if frozen.add_delegates_as_members != live_scope.add_delegates_as_members:
+        return DistributionGroupGateResult(GATE_BLOCK_MESSAGE)
     if not _mutations_match(frozen.mutations, live_scope.mutations):
+        return DistributionGroupGateResult(GATE_BLOCK_MESSAGE)
+    if not _membership_mutations_match(
+        frozen.membership_mutations, live_scope.membership_mutations
+    ):
+        return DistributionGroupGateResult(GATE_BLOCK_MESSAGE)
+    if not _execution_steps_match(frozen.execution_steps, live_scope.execution_steps):
         return DistributionGroupGateResult(GATE_BLOCK_MESSAGE)
     if live_scope.exchange_epoch != frozen.exchange_epoch:
         return DistributionGroupGateResult(GATE_BLOCK_MESSAGE)

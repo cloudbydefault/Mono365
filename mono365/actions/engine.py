@@ -764,7 +764,7 @@ class ActionEngine:
                             step_label=item.planned_change,
                         )
                     )
-            if distribution_group_delegation_scope.mutations:
+            if distribution_group_delegation_scope.execution_steps:
                 results.extend(
                     execute_distribution_group_delegation_scope(
                         distribution_group_delegation_scope,

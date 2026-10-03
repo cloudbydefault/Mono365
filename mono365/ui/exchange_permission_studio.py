@@ -79,6 +79,7 @@ class DistributionListReviewRequest:
     delegate_identities: tuple
     send_as: SharedMailboxPermissionChange
     send_on_behalf: SharedMailboxPermissionChange
+    add_delegates_as_members: bool = True
 
 def _permission_kind(value: str | None) -> ExchangePermissionKind:
     try:
@@ -87,7 +88,16 @@ def _permission_kind(value: str | None) -> ExchangePermissionKind:
         return ExchangePermissionKind.FULL_ACCESS
 
 
-_NO_CHANGE_PLANNED = frozenset({"No change", "Already granted", "Already absent"})
+def _result_kind_label(result: ActionTargetResult) -> str:
+    kind = _permission_kind(result.target.exchange_permission_kind)
+    if kind is ExchangePermissionKind.GROUP_MEMBERSHIP:
+        return "Group membership"
+    return permission_label(kind)
+
+
+_NO_CHANGE_PLANNED = frozenset(
+    {"No change", "Already granted", "Already absent", "Already a member"}
+)
 
 
 class _StudioStepIndicator(QWidget):
@@ -141,6 +151,27 @@ def _planned_verb(planned: str) -> str:
     return planned
 
 
+def _result_kind_label_from_plan(item: ActionPlanTarget) -> str:
+    kind = _permission_kind(item.target.exchange_permission_kind)
+    if kind is ExchangePermissionKind.GROUP_MEMBERSHIP:
+        return "Group membership"
+    return permission_label(kind)
+
+
+def _sort_exchange_result_rows(
+    rows: list,
+) -> list:
+    order = {
+        ExchangePermissionKind.GROUP_MEMBERSHIP.value: 0,
+        ExchangePermissionKind.SEND_AS.value: 1,
+        ExchangePermissionKind.SEND_ON_BEHALF.value: 2,
+    }
+    return sorted(
+        rows,
+        key=lambda item: order.get(item.target.exchange_permission_kind or "", 99),
+    )
+
+
 def _group_plan_targets(
     targets: tuple[ActionPlanTarget, ...],
 ) -> OrderedDict[str, OrderedDict[str, list[ActionPlanTarget]]]:
@@ -189,6 +220,8 @@ def _result_state_label(result: ActionTargetResult) -> str:
     if result.verification is VerificationState.ACKNOWLEDGED_DELAYED:
         return "Not verified"
     if result.outcome is TargetOutcome.NO_CHANGE:
+        if result.requested_change == "Already a member":
+            return "Already a member"
         return "No change"
     if result.outcome is TargetOutcome.SUCCEEDED:
         change = result.requested_change or ""
@@ -212,7 +245,7 @@ def _verification_short(result: ActionTargetResult) -> str:
     if result.outcome is TargetOutcome.NO_CHANGE:
         return ""
     if result.verification is VerificationState.VERIFIED_SUCCESS:
-        return "Verified"
+        return "Verified in Exchange"
     if result.verification is VerificationState.ACKNOWLEDGED_DELAYED:
         return "Delayed"
     if result.verification is VerificationState.VERIFICATION_FAILED:
@@ -369,6 +402,8 @@ class ExchangePermissionStudio(QDialog):
             self._full_access_row.hide()
             self._auto_mapping.hide()
             self._auto_help.hide()
+            self._add_delegates_as_members.show()
+            self._add_delegates_as_members_help.show()
             if not self._group_search_hits:
                 self._set_distribution_list_idle_status()
         else:
@@ -384,6 +419,8 @@ class ExchangePermissionStudio(QDialog):
             self._group_page.hide()
             self._mailbox_page.show()
             self._full_access_row.show()
+            self._add_delegates_as_members.hide()
+            self._add_delegates_as_members_help.hide()
             self._sync_automapping()
 
     def set_graph_policy(
@@ -806,6 +843,16 @@ class ExchangePermissionStudio(QDialog):
         self._auto_help = QLabel("Applies to new Full Access grants only.")
         self._auto_help.setObjectName("Muted")
         self._auto_help.setWordWrap(True)
+        self._add_delegates_as_members = QCheckBox(
+            "Also add selected delegates as group members"
+        )
+        self._add_delegates_as_members.setChecked(True)
+        self._add_delegates_as_members_help = QLabel(
+            "Membership is separate from Send As / Send on Behalf. Enable this if the "
+            "delegate should also appear under Members in Exchange Admin Center."
+        )
+        self._add_delegates_as_members_help.setObjectName("Muted")
+        self._add_delegates_as_members_help.setWordWrap(True)
         self._full_access.currentIndexChanged.connect(self._on_permission_changed)
         self._send_as.currentIndexChanged.connect(self._update_permissions_footer)
         self._send_on_behalf.currentIndexChanged.connect(self._update_permissions_footer)
@@ -814,6 +861,8 @@ class ExchangePermissionStudio(QDialog):
         matrix.addWidget(self._full_access_row)
         matrix.addWidget(self._labeled_row("Send As", self._send_as))
         matrix.addWidget(self._labeled_row("Send on Behalf", self._send_on_behalf))
+        matrix.addWidget(self._add_delegates_as_members)
+        matrix.addWidget(self._add_delegates_as_members_help)
         matrix.addWidget(self._auto_mapping)
         matrix.addWidget(self._auto_help)
         self._permissions_back = QPushButton("← Delegates")
@@ -1318,6 +1367,7 @@ class ExchangePermissionStudio(QDialog):
                     delegate_identities=delegates,
                     send_as=send_as,
                     send_on_behalf=send_on_behalf,
+                    add_delegates_as_members=self._add_delegates_as_members.isChecked(),
                 )
             )
             return
@@ -1389,22 +1439,30 @@ class ExchangePermissionStudio(QDialog):
         else:
             self._review_blocked.clear()
         html = ["<div>"]
+        if isinstance(scope, DistributionGroupDelegationScope):
+            checked = "☑" if scope.add_delegates_as_members else "☐"
+            html.append("<h3>Group membership</h3>")
+            html.append(
+                f"<p>{checked} Also add selected delegates as group members</p>"
+            )
+            html.append(
+                "<p><span>Members receive the group's mail according to the group's "
+                "delivery configuration. Delegation does not require membership.</span></p>"
+            )
         grouped = _group_plan_targets(plan.targets)
         for mailbox, delegates in grouped.items():
             html.append(f"<h3>{_escape(mailbox)}</h3>")
             for delegate, rows in delegates.items():
                 html.append(f"<p><b>{_escape(delegate)}</b></p>")
                 html.append("<ul>")
-                for item in rows:
+                for item in _sort_exchange_result_rows(rows):
+                    kind = _result_kind_label_from_plan(item)
                     if item.planned_change in _NO_CHANGE_PLANNED:
                         html.append(
-                            f"<li style='opacity:0.55'>{_escape(permission_label(_permission_kind(item.target.exchange_permission_kind)))}"
+                            f"<li style='opacity:0.55'>{_escape(kind)}"
                             f" — {_escape(item.planned_change)}</li>"
                         )
                         continue
-                    kind = permission_label(
-                        _permission_kind(item.target.exchange_permission_kind)
-                    )
                     warning = ""
                     if item.warnings:
                         warning = f"<br><span>{_escape(' · '.join(item.warnings))}</span>"
@@ -1465,10 +1523,15 @@ class ExchangePermissionStudio(QDialog):
             html.append(f"<h3>{_escape(mailbox)}</h3>")
             for delegate, rows in delegates.items():
                 html.append(f"<p><b>{_escape(delegate)}</b></p>")
-                for item in rows:
-                    kind = permission_label(
-                        _permission_kind(item.target.exchange_permission_kind)
-                    )
+                for item in _sort_exchange_result_rows(rows):
+                    if (
+                        isinstance(self._scope, DistributionGroupDelegationScope)
+                        and not self._scope.add_delegates_as_members
+                        and _permission_kind(item.target.exchange_permission_kind)
+                        is ExchangePermissionKind.GROUP_MEMBERSHIP
+                    ):
+                        continue
+                    kind = _result_kind_label(item)
                     mark = _result_mark(item)
                     state_line = _escape(_result_state_label(item))
                     verify_line = _verification_short(item)
@@ -1506,6 +1569,13 @@ class ExchangePermissionStudio(QDialog):
                             f"Requested change: {_escape(item.requested_change or '—')}"
                             "</p>"
                         )
+        if isinstance(self._scope, DistributionGroupDelegationScope):
+            html.append(
+                "<p style='opacity:0.75; margin-top:16px'>"
+                "Exchange Admin Center shows membership and delegation separately. "
+                "Members appear under Members; Send As / Send on Behalf appear under "
+                "Settings → Manage delegates.</p>"
+            )
         html.append("</div>")
         self._results_browser.setHtml("".join(html))
 
