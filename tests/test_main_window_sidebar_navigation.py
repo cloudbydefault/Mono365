@@ -12,6 +12,7 @@ from PyQt6.QtWidgets import QApplication, QLabel
 from mono365.core.paths import AppPaths
 from mono365.core.settings import SettingsStore
 from mono365.ui.main_window import MainWindow
+from mono365.ui.qt_labels import escape_ampersand_for_button
 from mono365.ui.views.groups import GroupsView
 
 
@@ -84,6 +85,20 @@ def test_exchange_view_registered_once_on_stack(tmp_path: Path, qapp: QApplicati
     ]
     assert len(exchange_instances) == 1
     assert window._view_indexes["exchange"] == window._stack.indexOf(window._exchange_view)
+    window.close()
+
+
+def test_devices_sidebar_button_shows_literal_ampersand(
+    tmp_path: Path,
+    qapp: QApplication,
+) -> None:
+    window = _main_window(tmp_path)
+    assert window._section_titles["devices"] == "Devices & Assets"
+    assert window._navigation_buttons["devices"].text() == escape_ampersand_for_button(
+        "Devices & Assets"
+    )
+    window.navigate_to("devices")
+    assert window._title.text() == "Devices & Assets"
     window.close()
 
 

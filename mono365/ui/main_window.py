@@ -79,6 +79,7 @@ from mono365.ui.current_data_state import CurrentDataController
 from mono365.ui.current_search import CurrentDataSearchDialog
 from mono365.ui.deployment_setup import DeploymentSetupDialog
 from mono365.ui.graph_state import GraphStateController
+from mono365.ui.qt_labels import escape_ampersand_for_button
 from mono365.ui.exchange_state import ExchangeStateController
 from mono365.exchange.session import ExchangeSessionService
 from mono365.exchange.models import ExchangeSessionStatus
@@ -754,7 +755,7 @@ class MainWindow(QMainWindow):
         self._view_indexes[key] = index
         self._section_titles[key] = label
 
-        button = QPushButton(label)
+        button = QPushButton(escape_ampersand_for_button(label))
         button.setObjectName("NavigationButton")
         button.setCheckable(True)
         button.clicked.connect(lambda _checked=False, section=key: self.navigate_to(section))

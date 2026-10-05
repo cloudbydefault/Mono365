@@ -9,6 +9,7 @@ from PyQt6.QtWidgets import (
     QCheckBox,
     QDialog,
     QFormLayout,
+    QFrame,
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
@@ -19,6 +20,8 @@ from PyQt6.QtWidgets import (
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
+    QScrollArea,
+    QSizePolicy,
     QSpinBox,
     QSplitter,
     QStackedWidget,
@@ -61,6 +64,7 @@ from mono365.ui.asset_handover_state import (
     LIVE_HANDOVER_SEARCH_MIN_CHARS,
     AssetHandoverSearchController,
 )
+from mono365.ui.asset_handover_geometry import apply_asset_handover_initial_geometry
 from mono365.ui.signature_pad import SignaturePad
 
 PAGE_EMPLOYEE = 0
@@ -90,7 +94,7 @@ class AssetHandoverStudio(QDialog):
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Asset Handover")
-        self.resize(1100, 760)
+        apply_asset_handover_initial_geometry(self, parent)
         self._service = service
         self._handover_dir = handover_dir
         self._tenant_id = tenant_id
@@ -136,15 +140,19 @@ class AssetHandoverStudio(QDialog):
         self._steps = QLabel("1 · Employee   2 · Assets   3 · Details   4 · Signatures   5 · Review")
         self._workspace = QStackedWidget()
         self._wizard = QStackedWidget()
-        self._wizard.addWidget(self._build_employee_page())
-        self._wizard.addWidget(self._build_assets_page())
-        self._wizard.addWidget(self._build_details_page())
-        self._wizard.addWidget(self._build_signatures_page())
-        self._wizard.addWidget(self._build_review_page())
-        self._wizard.addWidget(self._build_result_page())
-        self._history_page = self._build_history_page()
+        self._wizard.addWidget(self._scrollable_page(self._build_employee_page()))
+        self._wizard.addWidget(self._scrollable_page(self._build_assets_page()))
+        self._wizard.addWidget(self._scrollable_page(self._build_details_page()))
+        self._wizard.addWidget(self._scrollable_page(self._build_signatures_page()))
+        self._wizard.addWidget(self._scrollable_page(self._build_review_page()))
+        self._wizard.addWidget(self._scrollable_page(self._build_result_page()))
+        self._history_page = self._scrollable_page(self._build_history_page())
         self._workspace.addWidget(self._wizard)
         self._workspace.addWidget(self._history_page)
+        self._workspace.setSizePolicy(
+            QSizePolicy.Policy.Expanding,
+            QSizePolicy.Policy.Expanding,
+        )
 
         self._back = QPushButton("Back")
         self._next = QPushButton("Continue")
@@ -272,6 +280,18 @@ class AssetHandoverStudio(QDialog):
             it_signature_kind=self._it_pad.signature_kind(),
         )
 
+    def _scrollable_page(self, page: QWidget) -> QScrollArea:
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setWidget(page)
+        scroll.setSizePolicy(
+            QSizePolicy.Policy.Expanding,
+            QSizePolicy.Policy.Expanding,
+        )
+        return scroll
+
     def _build_employee_page(self) -> QWidget:
         page = QWidget()
         self._employee_search = QLineEdit()
@@ -279,6 +299,11 @@ class AssetHandoverStudio(QDialog):
         self._employee_search.setObjectName("EmployeeSearch")
         self._employee_search.textChanged.connect(self._on_employee_query)
         self._user_results = QListWidget()
+        self._user_results.setMinimumHeight(72)
+        self._user_results.setSizePolicy(
+            QSizePolicy.Policy.Expanding,
+            QSizePolicy.Policy.Expanding,
+        )
         self._user_results.itemClicked.connect(self._on_user_clicked)
         self._employee_summary = QLabel("No employee selected.")
         self._employee_summary.setWordWrap(True)
