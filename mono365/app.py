@@ -10,6 +10,7 @@ from PyQt6.QtWidgets import QApplication
 
 from mono365.core.logging import configure_logging
 from mono365.core.paths import get_app_paths
+from mono365.core.tls import configure_native_tls_trust
 from mono365.core.settings import AppSettings, SettingsStore
 from mono365.resources import configure_application_icon
 from mono365.ui.main_window import MainWindow
@@ -19,6 +20,7 @@ from mono365.ui.theme import apply_theme
 def main(arguments: Sequence[str] | None = None) -> int:
     """Initialize runtime services and enter the desktop event loop."""
 
+    configure_native_tls_trust()
     paths = get_app_paths()
     paths.ensure_directories()
     configure_logging(paths.logs)

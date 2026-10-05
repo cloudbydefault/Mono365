@@ -34,6 +34,7 @@ from mono365.graph.models import (
 from mono365.graph.resolver import LiveTargetResolver
 from mono365.graph.store import LiveResolutionStore
 from mono365.graph.users import GraphUsers
+from mono365.core.tls import safe_graph_sign_in_message_for_exception
 from mono365.powershell.test_sign_in import PowerShellSignInRunner, session_from_sign_in_result
 
 logger = logging.getLogger(__name__)
@@ -239,12 +240,22 @@ class GraphSessionService:
                 auth_mode=mode,
             )
             return self.connection
-        except Exception:
-            logger.exception("Deployment Microsoft Graph sign-in failed unexpectedly")
+        except Exception as error:
+            safe_message = safe_graph_sign_in_message_for_exception(error)
+            if safe_message is None:
+                logger.exception(
+                    "Deployment Microsoft Graph sign-in failed unexpectedly"
+                )
+                safe_message = UNEXPECTED_DEPLOYMENT_SIGN_IN_MESSAGE
+            else:
+                logger.warning(
+                    "Deployment Microsoft Graph sign-in TLS verification failed",
+                    exc_info=True,
+                )
             self.connection = GraphConnection(
                 GraphConnectionState.ERROR,
                 configured_tenant_id=tenant_id,
-                safe_message=UNEXPECTED_DEPLOYMENT_SIGN_IN_MESSAGE,
+                safe_message=safe_message,
                 auth_mode=mode,
             )
             return self.connection
