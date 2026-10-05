@@ -389,13 +389,21 @@ class AssetHandoverStudio(QDialog):
         page = QWidget()
         heading = QLabel("Outstanding assets")
         heading.setObjectName("PanelValue")
-        self._outstanding_table = QTableWidget(0, 5)
+        self._outstanding_table = QTableWidget(0, 6)
         self._outstanding_table.setHorizontalHeaderLabels(
-            ("Return", "Item", "Serial / tag", "Supplied", "Remaining")
+            (
+                "Return",
+                "Item",
+                "Serial / tag",
+                "Supplied",
+                "Outstanding",
+                "Return qty",
+            )
         )
         self._outstanding_table.horizontalHeader().setSectionResizeMode(
             QHeaderView.ResizeMode.Stretch
         )
+        self._outstanding_table.itemChanged.connect(self._on_outstanding_item_changed)
         self._unrecorded = QCheckBox("Return without recorded supply")
         self._unrecorded.setObjectName("UnrecordedReturn")
         self._unrecorded.toggled.connect(self._toggle_unrecorded)
@@ -725,6 +733,7 @@ class AssetHandoverStudio(QDialog):
             employee_upn=employee.upn or None,
             employee_display_name=employee.display_name or None,
         )
+        self._outstanding_table.blockSignals(True)
         self._outstanding_table.setRowCount(len(self._outstanding))
         for row, asset in enumerate(self._outstanding):
             check = QTableWidgetItem()
@@ -733,17 +742,39 @@ class AssetHandoverStudio(QDialog):
             )
             check.setCheckState(Qt.CheckState.Unchecked)
             self._outstanding_table.setItem(row, 0, check)
-            self._outstanding_table.setItem(
-                row, 1, QTableWidgetItem(asset.display_name)
-            )
+            label = asset.display_name
+            if asset.quantity_remaining > 1:
+                label = f"{asset.quantity_remaining} × {label}"
+            self._outstanding_table.setItem(row, 1, QTableWidgetItem(label))
             self._outstanding_table.setItem(
                 row, 2, QTableWidgetItem(asset.serial or asset.asset_identifier or "")
             )
             self._outstanding_table.setItem(
                 row, 3, QTableWidgetItem(asset.supplied_at[:10])
             )
-            remaining = QTableWidgetItem(str(asset.quantity_remaining))
-            self._outstanding_table.setItem(row, 4, remaining)
+            self._outstanding_table.setItem(
+                row, 4, QTableWidgetItem(str(asset.quantity_remaining))
+            )
+            qty = QSpinBox()
+            qty.setObjectName(f"ReturnQty_{row}")
+            qty.setRange(1, asset.quantity_remaining)
+            qty.setValue(1)
+            qty.setEnabled(False)
+            self._outstanding_table.setCellWidget(row, 5, qty)
+        self._outstanding_table.blockSignals(False)
+
+    def _on_outstanding_item_changed(self, item: QTableWidgetItem) -> None:
+        if item.column() != 0:
+            return
+        spin = self._outstanding_table.cellWidget(item.row(), 5)
+        if isinstance(spin, QSpinBox):
+            spin.setEnabled(item.checkState() == Qt.CheckState.Checked)
+
+    def _return_quantity_for_row(self, row: int, asset: OutstandingAsset) -> int:
+        spin = self._outstanding_table.cellWidget(row, 5)
+        if isinstance(spin, QSpinBox):
+            return spin.value()
+        return asset.quantity_remaining
 
     def _collect_return_selection(self) -> None:
         if self._mode != RETURN:
@@ -757,11 +788,12 @@ class AssetHandoverStudio(QDialog):
             check = self._outstanding_table.item(row, 0)
             if check is None or check.checkState() != Qt.CheckState.Checked:
                 continue
+            quantity = self._return_quantity_for_row(row, asset)
             selected.append(
                 HandoverItemDraft(
                     item_kind=asset.item_kind,
                     display_name=asset.display_name,
-                    quantity=asset.quantity_remaining,
+                    quantity=quantity,
                     serial=asset.serial,
                     manufacturer=asset.manufacturer,
                     model=asset.model,

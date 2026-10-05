@@ -176,6 +176,27 @@ def validate_draft(draft: HandoverDraft) -> None:
         raise HandoverValidationError("Capture the IT signature.")
 
 
+def _signature_image_valid(image: QImage | None) -> bool:
+    if image is None or image.isNull():
+        return False
+    return image.width() > 0 and image.height() > 0
+
+
+def validate_signature_evidence(
+    draft: HandoverDraft,
+    *,
+    user_signature: QImage | None,
+    it_signature: QImage | None,
+) -> None:
+    """Require real signature images when kinds claim a capture was made."""
+
+    validate_draft(draft)
+    if draft.user_signature_kind and not _signature_image_valid(user_signature):
+        raise HandoverValidationError("Capture the user signature before saving.")
+    if draft.it_signature_kind and not _signature_image_valid(it_signature):
+        raise HandoverValidationError("Capture the IT signature before saving.")
+
+
 class AssetHandoverService:
     def __init__(
         self,
@@ -200,7 +221,11 @@ class AssetHandoverService:
         now: str | None = None,
         event_id: str | None = None,
     ) -> HandoverEvent:
-        validate_draft(draft)
+        validate_signature_evidence(
+            draft,
+            user_signature=user_signature,
+            it_signature=it_signature,
+        )
         created_at = now or utc_now_iso()
         identifier = event_id or str(uuid4())
         related = _related_supply_id(draft)
@@ -230,6 +255,17 @@ class AssetHandoverService:
         )
         connection = self.store.connect()
         tmp_pdf = self.pdf_directory / f".{event.event_id}.tmp.pdf"
+        final_pdf: Path | None = None
+        final_pdf_created = False
+        digest: str | None = None
+
+        def _abort_transaction() -> None:
+            """Best-effort cleanup; SQLite and filesystem are not one transaction."""
+            connection.rollback()
+            _unlink(tmp_pdf)
+            if final_pdf_created and final_pdf is not None:
+                _unlink(final_pdf)
+
         try:
             connection.execute("BEGIN IMMEDIATE")
             if event.event_type == RETURN:
@@ -249,30 +285,33 @@ class AssetHandoverService:
                 digest = sha256_file(tmp_pdf)
                 final_pdf = allocate_pdf_path(self.pdf_directory, event)
                 tmp_pdf.replace(final_pdf)
+                final_pdf_created = True
             except DocumentGenerationError:
-                connection.rollback()
-                _unlink(tmp_pdf)
+                _abort_transaction()
                 raise
             except Exception as error:
-                connection.rollback()
-                _unlink(tmp_pdf)
+                _abort_transaction()
                 raise DocumentGenerationError(
                     "PDF generation failed; the handover event was not saved."
                 ) from error
-            self.store.finalize_document(
-                connection,
-                event.event_id,
-                pdf_path=final_pdf,
-                sha256=digest,
-            )
-            connection.commit()
+            try:
+                self.store.finalize_document(
+                    connection,
+                    event.event_id,
+                    pdf_path=final_pdf,
+                    sha256=digest,
+                )
+                connection.commit()
+            except Exception:
+                _abort_transaction()
+                raise
         except DocumentGenerationError:
             raise
         except AlreadyReturnedError:
-            connection.rollback()
+            _abort_transaction()
             raise
         except Exception:
-            connection.rollback()
+            _abort_transaction()
             raise
         finally:
             connection.close()

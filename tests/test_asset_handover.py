@@ -23,6 +23,7 @@ from mono365.asset_handover.models import (
     EmployeeSnapshot,
     HandoverDraft,
     HandoverItemDraft,
+    HandoverValidationError,
     MANUAL,
     RETURN,
     SUPPLY,
@@ -35,6 +36,7 @@ from mono365.asset_handover.service import (
     item_accessory,
     item_from_intune_device,
     item_manual,
+    validate_signature_evidence,
 )
 from mono365.asset_handover.store import SCHEMA_VERSION, AssetHandoverStore
 from mono365.core.paths import AppPaths
@@ -119,6 +121,24 @@ def _draft(items, *, event_type=SUPPLY, employee=None, **kwargs) -> HandoverDraf
     return HandoverDraft(**payload)
 
 
+def _signatures() -> tuple[QImage, QImage]:
+    user = QImage(48, 24, QImage.Format.Format_ARGB32)
+    user.fill(0xFF010203)
+    it = QImage(48, 24, QImage.Format.Format_ARGB32)
+    it.fill(0xFF040506)
+    return user, it
+
+
+def _record(service: AssetHandoverService, draft: HandoverDraft, **kwargs) -> object:
+    user, it = _signatures()
+    return service.record(
+        draft,
+        user_signature=kwargs.pop("user_signature", user),
+        it_signature=kwargs.pop("it_signature", it),
+        **kwargs,
+    )
+
+
 def test_bootstrap_creates_schema(tmp_path: Path) -> None:
     store = AssetHandoverStore(tmp_path / "asset_handover.sqlite3")
     assert store.path.exists()
@@ -134,10 +154,8 @@ def test_app_paths_handover_database(tmp_path: Path) -> None:
 
 def test_supply_one_device(tmp_path: Path) -> None:
     service = _service(tmp_path)
-    event = service.record(
-        _draft((item_from_intune_device(_device()),)),
-        user_signature=None,
-        it_signature=None,
+    event = _record(service, 
+        _draft((item_from_intune_device(_device()),))
     )
     assert event.event_type == SUPPLY
     assert event.document_status == DOCUMENT_GENERATED
@@ -151,7 +169,7 @@ def test_supply_one_device(tmp_path: Path) -> None:
 
 def test_supply_multiple_devices(tmp_path: Path) -> None:
     service = _service(tmp_path)
-    event = service.record(
+    event = _record(service, 
         _draft(
             (
                 item_from_intune_device(_device()),
@@ -159,9 +177,7 @@ def test_supply_multiple_devices(tmp_path: Path) -> None:
                     _device(id="intune-2", device_name="LT12345", serial_number="LT12345")
                 ),
             )
-        ),
-        user_signature=None,
-        it_signature=None,
+        )
     )
     assert len(event.devices()) == 2
     assert len(outstanding_assets(service.store)) == 2
@@ -169,16 +185,14 @@ def test_supply_multiple_devices(tmp_path: Path) -> None:
 
 def test_accessories_only_supply(tmp_path: Path) -> None:
     service = _service(tmp_path)
-    event = service.record(
+    event = _record(service, 
         _draft(
             (
                 item_accessory("Charger", quantity=1),
                 item_accessory("Dock", quantity=1),
                 item_accessory("Backpack", quantity=1),
             )
-        ),
-        user_signature=None,
-        it_signature=None,
+        )
     )
     assert event.devices() == ()
     assert len(event.accessories()) == 3
@@ -191,7 +205,7 @@ def test_accessories_only_supply(tmp_path: Path) -> None:
 
 def test_manual_asset_supply(tmp_path: Path) -> None:
     service = _service(tmp_path)
-    event = service.record(
+    event = _record(service, 
         _draft(
             (
                 item_manual(
@@ -200,9 +214,7 @@ def test_manual_asset_supply(tmp_path: Path) -> None:
                     description="YubiKey 5 NFC",
                 ),
             )
-        ),
-        user_signature=None,
-        it_signature=None,
+        )
     )
     item = event.items[0]
     assert item.item_kind == MANUAL
@@ -213,10 +225,8 @@ def test_manual_asset_supply(tmp_path: Path) -> None:
 def test_supply_persists_immutable_snapshot(tmp_path: Path) -> None:
     service = _service(tmp_path)
     live = _device(device_name="MacBook Pro 14", model="MacBook Pro")
-    event = service.record(
-        _draft((item_from_intune_device(live),)),
-        user_signature=None,
-        it_signature=None,
+    event = _record(service, 
+        _draft((item_from_intune_device(live),))
     )
     live.device_name  # snapshot already captured; later Graph changes cannot rewrite it
     loaded = service.store.get_event(event.event_id)
@@ -232,13 +242,11 @@ def test_supply_persists_immutable_snapshot(tmp_path: Path) -> None:
 
 def test_return_previously_supplied_device(tmp_path: Path) -> None:
     service = _service(tmp_path)
-    supplied = service.record(
-        _draft((item_from_intune_device(_device()),)),
-        user_signature=None,
-        it_signature=None,
+    supplied = _record(service, 
+        _draft((item_from_intune_device(_device()),))
     )
     source = supplied.items[0]
-    returned = service.record(
+    returned = _record(service, 
         _draft(
             (
                 HandoverItemDraft(
@@ -253,9 +261,7 @@ def test_return_previously_supplied_device(tmp_path: Path) -> None:
             ),
             event_type=RETURN,
             comments="Returned in good condition.",
-        ),
-        user_signature=None,
-        it_signature=None,
+        )
     )
     assert returned.event_type == RETURN
     assert returned.related_supply_event_id == supplied.event_id
@@ -269,18 +275,16 @@ def test_return_previously_supplied_device(tmp_path: Path) -> None:
 
 def test_partial_return_leaves_remaining_outstanding(tmp_path: Path) -> None:
     service = _service(tmp_path)
-    supplied = service.record(
+    supplied = _record(service, 
         _draft(
             (
                 item_accessory("Charger", quantity=2),
                 item_accessory("Badge", quantity=1),
             )
-        ),
-        user_signature=None,
-        it_signature=None,
+        )
     )
     charger = next(item for item in supplied.items if item.display_name == "Charger")
-    service.record(
+    _record(service, 
         _draft(
             (
                 HandoverItemDraft(
@@ -293,9 +297,7 @@ def test_partial_return_leaves_remaining_outstanding(tmp_path: Path) -> None:
             ),
             event_type=RETURN,
             comments="Partial charger return.",
-        ),
-        user_signature=None,
-        it_signature=None,
+        )
     )
     remaining = outstanding_assets(service.store)
     leftover = {asset.display_name: asset.quantity_remaining for asset in remaining}
@@ -305,17 +307,15 @@ def test_partial_return_leaves_remaining_outstanding(tmp_path: Path) -> None:
 
 def test_full_return_clears_outstanding_custody(tmp_path: Path) -> None:
     service = _service(tmp_path)
-    supplied = service.record(
+    supplied = _record(service, 
         _draft(
             (
                 item_from_intune_device(_device()),
                 item_accessory("Dock"),
             )
-        ),
-        user_signature=None,
-        it_signature=None,
+        )
     )
-    service.record(
+    _record(service, 
         _draft(
             tuple(
                 HandoverItemDraft(
@@ -329,9 +329,7 @@ def test_full_return_clears_outstanding_custody(tmp_path: Path) -> None:
                 for item in supplied.items
             ),
             event_type=RETURN,
-        ),
-        user_signature=None,
-        it_signature=None,
+        )
     )
     assert outstanding_assets(service.store) == ()
     assert outstanding_summaries(service.store) == ()
@@ -339,7 +337,7 @@ def test_full_return_clears_outstanding_custody(tmp_path: Path) -> None:
 
 def test_return_without_recorded_supply(tmp_path: Path) -> None:
     service = _service(tmp_path)
-    event = service.record(
+    event = _record(service, 
         _draft(
             (
                 item_manual(
@@ -351,9 +349,7 @@ def test_return_without_recorded_supply(tmp_path: Path) -> None:
             event_type=RETURN,
             return_without_supply=True,
             comments="Return without recorded supply",
-        ),
-        user_signature=None,
-        it_signature=None,
+        )
     )
     assert event.return_without_supply is True
     assert event.items[0].source_supply_item_id is None
@@ -362,10 +358,8 @@ def test_return_without_recorded_supply(tmp_path: Path) -> None:
 
 def test_already_returned_item_cannot_return_twice(tmp_path: Path) -> None:
     service = _service(tmp_path)
-    supplied = service.record(
-        _draft((item_from_intune_device(_device()),)),
-        user_signature=None,
-        it_signature=None,
+    supplied = _record(service, 
+        _draft((item_from_intune_device(_device()),))
     )
     source = supplied.items[0]
     returning = HandoverItemDraft(
@@ -375,27 +369,21 @@ def test_already_returned_item_cannot_return_twice(tmp_path: Path) -> None:
         source_supply_item_id=source.item_id,
         source_supply_event_id=supplied.event_id,
     )
-    service.record(
-        _draft((returning,), event_type=RETURN),
-        user_signature=None,
-        it_signature=None,
+    _record(service, 
+        _draft((returning,), event_type=RETURN)
     )
     with pytest.raises(AlreadyReturnedError):
-        service.record(
-            _draft((returning,), event_type=RETURN, comments="second try"),
-            user_signature=None,
-            it_signature=None,
+        _record(service, 
+            _draft((returning,), event_type=RETURN, comments="second try")
         )
 
 
 def test_history_search_by_employee(tmp_path: Path) -> None:
     service = _service(tmp_path)
-    service.record(
-        _draft((item_from_intune_device(_device()),)),
-        user_signature=None,
-        it_signature=None,
+    _record(service, 
+        _draft((item_from_intune_device(_device()),))
     )
-    service.record(
+    _record(service, 
         _draft(
             (item_from_intune_device(_device(id="intune-irvin", serial_number="XYZ789")),),
             employee=_employee(
@@ -403,9 +391,7 @@ def test_history_search_by_employee(tmp_path: Path) -> None:
                 upn="irvin@contoso.com",
                 object_id="22222222-2222-4222-8222-222222222222",
             ),
-        ),
-        user_signature=None,
-        it_signature=None,
+        )
     )
     hits = service.store.search_history("Allan")
     assert len(hits) == 1
@@ -414,10 +400,8 @@ def test_history_search_by_employee(tmp_path: Path) -> None:
 
 def test_history_search_by_serial(tmp_path: Path) -> None:
     service = _service(tmp_path)
-    service.record(
-        _draft((item_from_intune_device(_device()),)),
-        user_signature=None,
-        it_signature=None,
+    _record(service, 
+        _draft((item_from_intune_device(_device()),))
     )
     hits = service.store.search_history("C02XXXXX")
     assert len(hits) == 1
@@ -432,7 +416,7 @@ def test_pdf_generated_and_hash_stored(tmp_path: Path, qapp) -> None:
     )
     signature = QImage(120, 40, QImage.Format.Format_ARGB32)
     signature.fill(0xFF112233)
-    event = service.record(
+    event = _record(service, 
         _draft((item_from_intune_device(_device()),)),
         user_signature=signature,
         it_signature=signature,
@@ -454,10 +438,8 @@ def test_pdf_generation_failure_does_not_commit_event(tmp_path: Path) -> None:
 
     service = _service(tmp_path, writer=boom)
     with pytest.raises(DocumentGenerationError):
-        service.record(
-            _draft((item_from_intune_device(_device()),)),
-            user_signature=None,
-            it_signature=None,
+        _record(service, 
+            _draft((item_from_intune_device(_device()),))
         )
     assert service.store.list_events() == ()
     assert list((tmp_path / "pdfs").glob("*.pdf")) == []
@@ -465,10 +447,10 @@ def test_pdf_generation_failure_does_not_commit_event(tmp_path: Path) -> None:
 
 def test_pdf_filename_collision_prevention(tmp_path: Path) -> None:
     event_id = str(uuid4())
-    first = _service(tmp_path).record(
+    service = _service(tmp_path)
+    first = _record(
+        service,
         _draft((item_accessory("Keys"),)),
-        user_signature=None,
-        it_signature=None,
         event_id=event_id,
         now="2026-10-05T09:00:00Z",
     )
@@ -481,7 +463,7 @@ def test_graph_unavailable_manual_fallback(tmp_path: Path) -> None:
     with pytest.raises(GraphUnavailable):
         search_employees(None, "Allan")
     service = _service(tmp_path)
-    event = service.record(
+    event = _record(service, 
         _draft(
             (item_manual(asset_type="Phone", serial="P-1", description="iPhone"),),
             employee=_employee(
@@ -489,9 +471,7 @@ def test_graph_unavailable_manual_fallback(tmp_path: Path) -> None:
                 resolved_from_graph=False,
                 department="Unknown",
             ),
-        ),
-        user_signature=None,
-        it_signature=None,
+        )
     )
     assert event.employee_object_id is None
     assert event.items[0].item_kind == MANUAL
@@ -521,6 +501,62 @@ def test_managed_inventory_search_is_read_only() -> None:
     assert matches
     assert "startsWith(model,'Think')" in joined
     assert not hasattr(client, "post")
+
+
+def test_signature_kind_without_user_image_blocked(tmp_path: Path) -> None:
+    service = _service(tmp_path)
+    user, it = _signatures()
+    draft = _draft((item_accessory("Charger"),))
+    with pytest.raises(HandoverValidationError, match="user signature"):
+        service.record(draft, user_signature=None, it_signature=it)
+
+
+def test_signature_kind_without_it_image_blocked(tmp_path: Path) -> None:
+    service = _service(tmp_path)
+    user, it = _signatures()
+    draft = _draft((item_accessory("Charger"),))
+    with pytest.raises(HandoverValidationError, match="IT signature"):
+        service.record(draft, user_signature=user, it_signature=None)
+
+
+def test_empty_signature_image_blocked(tmp_path: Path) -> None:
+    service = _service(tmp_path)
+    empty = QImage()
+    user, it = _signatures()
+    draft = _draft((item_accessory("Charger"),))
+    with pytest.raises(HandoverValidationError):
+        service.record(draft, user_signature=empty, it_signature=it)
+    with pytest.raises(HandoverValidationError):
+        service.record(draft, user_signature=user, it_signature=empty)
+
+
+def test_valid_signatures_allow_record(tmp_path: Path) -> None:
+    service = _service(tmp_path)
+    event = _record(service, _draft((item_accessory("Charger"),)))
+    assert event.document_status == DOCUMENT_GENERATED
+
+
+def test_finalize_failure_removes_orphan_pdf(tmp_path: Path) -> None:
+    service = _service(tmp_path)
+    keeper = tmp_path / "pdfs" / "unrelated-keeper.pdf"
+    keeper.write_bytes(b"keep")
+
+    def boom(
+        connection,
+        event_id: str,
+        *,
+        pdf_path: Path,
+        sha256: str,
+    ) -> None:
+        raise RuntimeError("finalize failed")
+
+    service.store.finalize_document = boom  # type: ignore[method-assign]
+    with pytest.raises(RuntimeError, match="finalize failed"):
+        _record(service, _draft((item_accessory("Badge"),)))
+    assert service.store.list_events() == ()
+    assert keeper.exists()
+    assert keeper.read_bytes() == b"keep"
+    assert list((tmp_path / "pdfs").glob("*.pdf")) == [keeper]
 
 
 def test_live_user_profile_fields() -> None:

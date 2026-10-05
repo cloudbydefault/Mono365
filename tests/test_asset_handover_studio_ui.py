@@ -12,7 +12,13 @@ from PyQt6.QtCore import QEvent, QPointF, Qt
 from PyQt6.QtGui import QImage, QMouseEvent
 from PyQt6.QtWidgets import QApplication, QLabel
 
-from mono365.asset_handover.models import EmployeeSnapshot, RETURN, SUPPLY
+from mono365.asset_handover.models import (
+    EmployeeSnapshot,
+    HandoverDraft,
+    RETURN,
+    SUPPLY,
+)
+from mono365.asset_handover.outstanding import outstanding_assets
 from mono365.asset_handover.service import AssetHandoverService, item_accessory
 from mono365.asset_handover.signatures import (
     load_technician_signature,
@@ -30,6 +36,40 @@ def qapp():
     if app is None:
         app = QApplication([])
     return app
+
+
+def _signatures() -> tuple[QImage, QImage]:
+    user = QImage(48, 24, QImage.Format.Format_ARGB32)
+    user.fill(0xFF010203)
+    it = QImage(48, 24, QImage.Format.Format_ARGB32)
+    it.fill(0xFF040506)
+    return user, it
+
+
+def _record(service: AssetHandoverService, draft: HandoverDraft) -> object:
+    user, it = _signatures()
+    return service.record(draft, user_signature=user, it_signature=it)
+
+
+def _employee() -> EmployeeSnapshot:
+    return EmployeeSnapshot(
+        display_name="Allan Deyoung",
+        upn="allan@contoso.com",
+        object_id="11111111-1111-4111-8111-111111111111",
+    )
+
+
+def _draft(items, **kwargs) -> HandoverDraft:
+    payload = dict(
+        event_type=SUPPLY,
+        employee=_employee(),
+        items=tuple(items),
+        comments="",
+        user_signature_kind="drawn",
+        it_signature_kind="typed",
+    )
+    payload.update(kwargs)
+    return HandoverDraft(**payload)
 
 
 def _service(tmp_path: Path) -> AssetHandoverService:
@@ -149,6 +189,74 @@ def test_supply_and_return_modes(tmp_path: Path, qapp) -> None:
     studio.set_mode(RETURN)
     assert studio.mode == RETURN
     assert studio._unrecorded.text() == "Return without recorded supply"
+
+
+def test_partial_return_quantity_ui(tmp_path: Path, qapp) -> None:
+    service = _service(tmp_path)
+    _record(
+        service,
+        _draft((item_accessory("Charger", quantity=2),)),
+    )
+
+    studio = _studio(tmp_path)
+    studio.set_employee(_employee())
+    studio.set_mode(RETURN)
+    studio._reload_outstanding()
+    assert len(studio._outstanding) == 1
+
+    check = studio._outstanding_table.item(0, 0)
+    assert check is not None
+    check.setCheckState(Qt.CheckState.Checked)
+    spin = studio._outstanding_table.cellWidget(0, 5)
+    assert spin is not None
+    assert spin.maximum() == 2
+    spin.setValue(1)
+    assert spin.isEnabled() is True
+
+    studio._collect_return_selection()
+    assert len(studio.selected_items) == 1
+    assert studio.selected_items[0].quantity == 1
+
+    studio.user_pad.set_typed_text("Allan")
+    studio.it_pad.set_typed_text("IT")
+    _record(
+        service,
+        HandoverDraft(
+            event_type=RETURN,
+            employee=_employee(),
+            items=studio.selected_items,
+            comments="Partial return",
+            user_signature_kind="typed",
+            it_signature_kind="typed",
+        ),
+    )
+
+    remaining = outstanding_assets(service.store)
+    assert len(remaining) == 1
+    assert remaining[0].display_name == "Charger"
+    assert remaining[0].quantity_remaining == 1
+
+    studio._reload_outstanding()
+    check = studio._outstanding_table.item(0, 0)
+    check.setCheckState(Qt.CheckState.Checked)
+    spin = studio._outstanding_table.cellWidget(0, 5)
+    assert spin.maximum() == 1
+    spin.setValue(1)
+    studio._collect_return_selection()
+    studio.user_pad.set_typed_text("Allan")
+    studio.it_pad.set_typed_text("IT")
+    _record(
+        service,
+        HandoverDraft(
+            event_type=RETURN,
+            employee=_employee(),
+            items=studio.selected_items,
+            comments="Final return",
+            user_signature_kind="typed",
+            it_signature_kind="typed",
+        ),
+    )
+    assert outstanding_assets(service.store) == ()
 
 
 def test_manual_fallback_fields_available_without_graph(tmp_path: Path, qapp) -> None:
