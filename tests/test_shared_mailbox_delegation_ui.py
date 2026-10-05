@@ -84,7 +84,7 @@ def test_exchange_hub_cards(qapp) -> None:
     labels = [widget.text() for widget in view.findChildren(QLabel)]
     buttons = [widget.text() for widget in view.findChildren(QPushButton)]
     assert "Shared mailbox permissions" in labels
-    assert "Distribution List permissions" in labels
+    assert "Distribution List members" in labels
     assert "Open" in buttons
     assert buttons.count("Open") >= 2
     assert "Planned" not in buttons

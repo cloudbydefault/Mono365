@@ -49,12 +49,14 @@ from mono365.actions.definitions import (
     ACTION_DEREGISTER_AUTOPILOT_DEVICES,
     ACTION_DISABLE_USERS,
     ACTION_MANAGE_ACCESS_PACKAGES,
+    ACTION_MANAGE_DISTRIBUTION_LIST_MEMBERS,
     ACTION_MANAGE_DISTRIBUTION_LIST_PERMISSIONS,
     ACTION_MANAGE_GROUP_MEMBERSHIPS,
     ACTION_MANAGE_SHARED_MAILBOX_PERMISSIONS,
     ACTION_OFFBOARD_USERS,
     ACTION_RESET_PASSWORD,
     ACTION_REVOKE_SESSIONS,
+    STUDIO_DL_MEMBERSHIP_ACTION_IDS,
     STUDIO_EXCHANGE_ACTION_IDS,
 )
 from mono365.graph.capabilities import GraphCapability
@@ -97,10 +99,11 @@ from mono365.ui.exchange_delegate_search_state import ExchangeDelegateSearchCont
 from mono365.ui.exchange_distribution_group_search_state import (
     ExchangeDistributionGroupSearchController,
 )
-from mono365.ui.exchange_permission_studio import (
-    DistributionListReviewRequest,
-    ExchangePermissionStudio,
+from mono365.ui.distribution_list_membership_studio import (
+    DistributionListMembershipReviewRequest,
+    DistributionListMembershipStudio,
 )
+from mono365.ui.exchange_permission_studio import ExchangePermissionStudio
 from mono365.actions.shared_mailbox_delegation import ExchangeDelegationResourceKind
 from mono365.ui.upn_resolver_state import UpnResolverController
 from mono365.ui.views.tools import ToolsView
@@ -289,11 +292,36 @@ class MainWindow(QMainWindow):
         self._exchange_studio.exchange_connect_requested.connect(
             self._handle_exchange_connect
         )
+        self._dl_membership_studio_prepare_pending = False
+        self._dl_membership_studio_operation_id: str | None = None
+        self._dl_membership_studio = DistributionListMembershipStudio(parent=self)
+        self._dl_membership_studio.bind_services(
+            graph_service,
+            self._exchange_service,
+            self._exchange_upn_resolver,
+            self._exchange_delegate_search,
+        )
+        self._dl_membership_studio.bind_group_search(self._exchange_group_search)
+        self._dl_membership_studio.review_requested.connect(
+            self._studio_review_distribution_list_members
+        )
+        self._dl_membership_studio.execute_requested.connect(
+            self._execute_dl_membership_studio
+        )
+        self._dl_membership_studio.close_to_exchange.connect(
+            lambda: self.navigate_to("exchange")
+        )
+        self._dl_membership_studio.workflow_closed.connect(
+            self._on_dl_membership_studio_workflow_closed
+        )
+        self._dl_membership_studio.exchange_connect_requested.connect(
+            self._handle_exchange_connect
+        )
         self._exchange_view.studio_requested.connect(
             self._open_exchange_permission_studio
         )
         self._exchange_view.distribution_list_studio_requested.connect(
-            self._open_distribution_list_permission_studio
+            self._open_distribution_list_membership_studio
         )
         self._settings_view = SettingsView(self._paths, self._settings)
         self._report_controller = ReportStateController(
@@ -897,9 +925,11 @@ class MainWindow(QMainWindow):
         self._settings_view.set_exchange_operation_started(operation)
         if operation == "connect":
             self._exchange_studio.set_exchange_connecting(True)
+            self._dl_membership_studio.set_exchange_connecting(True)
 
     def _handle_exchange_operation_failed(self, _name: str, message: str) -> None:
         self._exchange_studio.set_exchange_connecting(False)
+        self._dl_membership_studio.set_exchange_connecting(False)
         self._refresh_exchange_settings(self._exchange_service.state)
         self._sync_exchange_permission_binding()
         if message:
@@ -1055,6 +1085,12 @@ class MainWindow(QMainWindow):
             tenant_id=session.tenant_id if session else None,
         )
         self._exchange_studio.set_graph_policy(
+            connected=connected,
+            users_read=users_read,
+            graph_generation=self._graph_controller.service.generation,
+            tenant_id=session.tenant_id if session else None,
+        )
+        self._dl_membership_studio.set_graph_policy(
             connected=connected,
             users_read=users_read,
             graph_generation=self._graph_controller.service.generation,
@@ -1254,8 +1290,19 @@ class MainWindow(QMainWindow):
             status_line=status_line,
             graph_signed_in=graph_signed_in,
         )
+        self._dl_membership_studio.set_exchange_executable(executable)
+        self._dl_membership_studio.set_exchange_policy(
+            connected=executable,
+            tenant_id=session.tenant_id if session else None,
+            exchange_epoch=self._exchange_service.lifecycle_epoch,
+        )
+        self._dl_membership_studio.apply_exchange_connection_status(
+            status_line=status_line,
+            graph_signed_in=graph_signed_in,
+        )
         if _state is not None:
             self._exchange_studio.set_exchange_connecting(False)
+            self._dl_membership_studio.set_exchange_connecting(False)
         if not executable:
             view.reset_workflow()
 
@@ -1263,7 +1310,32 @@ class MainWindow(QMainWindow):
         self._open_permission_studio(ExchangeDelegationResourceKind.SHARED_MAILBOX)
 
     def _open_distribution_list_permission_studio(self) -> None:
-        self._open_permission_studio(ExchangeDelegationResourceKind.DISTRIBUTION_LIST)
+        self._open_distribution_list_membership_studio()
+
+    def _open_distribution_list_membership_studio(self) -> None:
+        if self._action_flow.busy:
+            inform_action_blocked(
+                self,
+                "Another operation is currently running. "
+                "Wait for it to finish before opening Distribution List Membership.",
+            )
+            return
+        plan = self._action_flow.plan
+        if plan is not None and not self._dl_membership_owns_action_flow_plan(plan):
+            inform_action_blocked(
+                self,
+                "Another action is staged in Action Center. "
+                "Finish or clear it before opening Distribution List Membership.",
+            )
+            return
+        self.navigate_to("exchange")
+        self._exchange_view._show_hub()
+        if self._dl_membership_visible() and self._dl_membership_should_focus_existing():
+            self._dl_membership_studio.raise_()
+            self._dl_membership_studio.activateWindow()
+            return
+        self._sync_exchange_permission_binding()
+        self._dl_membership_studio.open_clean()
 
     def _open_permission_studio(self, resource_kind) -> None:
         if self._action_flow.busy:
@@ -1372,6 +1444,97 @@ class MainWindow(QMainWindow):
         self._release_studio_owned_action_flow_plan_if_idle()
         self._clear_exchange_studio_ownership()
 
+    def _dl_membership_prepare_pending_flag(self) -> bool:
+        try:
+            return bool(
+                object.__getattribute__(self, "_dl_membership_studio_prepare_pending")
+            )
+        except AttributeError:
+            return False
+
+    def _dl_membership_operation_id_value(self) -> str | None:
+        try:
+            return object.__getattribute__(self, "_dl_membership_studio_operation_id")
+        except AttributeError:
+            return None
+
+    def _clear_dl_membership_ownership(self) -> None:
+        self._dl_membership_studio_prepare_pending = False
+        self._dl_membership_studio_operation_id = None
+        studio = getattr(self, "_dl_membership_studio", None)
+        if studio is not None:
+            studio.clear_operation_ownership()
+
+    def _dl_membership_owns_operation(self, operation_id: str | None) -> bool:
+        owned = self._dl_membership_operation_id_value()
+        if not operation_id or not owned:
+            return False
+        return owned == operation_id
+
+    def _dl_membership_owns_action_flow_plan(self, plan) -> bool:
+        if plan is None:
+            return False
+        if self._dl_membership_prepare_pending_flag():
+            return plan.action_id in STUDIO_DL_MEMBERSHIP_ACTION_IDS
+        return self._dl_membership_owns_operation(plan.operation_id)
+
+    def _dl_membership_owns_plan_for_lifecycle(self, plan) -> bool:
+        if plan is None:
+            return False
+        if self._dl_membership_owns_operation(plan.operation_id):
+            return True
+        if self._dl_membership_prepare_pending_flag():
+            return plan.action_id in STUDIO_DL_MEMBERSHIP_ACTION_IDS
+        return False
+
+    def _should_release_dl_membership_plan(self, plan) -> bool:
+        if plan is None or self._action_flow.busy:
+            return False
+        if not self._dl_membership_owns_plan_for_lifecycle(plan):
+            return False
+        return plan.status in _STUDIO_RELEASE_PLAN_STATUSES
+
+    def _release_dl_membership_plan_if_idle(self) -> None:
+        plan = self._action_flow.plan
+        if not self._should_release_dl_membership_plan(plan):
+            return
+        try:
+            self._action_flow.clear_plan()
+        except ValueError as error:
+            logger.warning(
+                "Could not release membership Studio-owned ActionFlow plan on close: %s",
+                error,
+            )
+            return
+        self._refresh_action_center()
+
+    def _on_dl_membership_studio_workflow_closed(self) -> None:
+        if self._dl_membership_studio.is_executing():
+            return
+        self._release_dl_membership_plan_if_idle()
+        self._clear_dl_membership_ownership()
+
+    def _dl_membership_visible(self) -> bool:
+        try:
+            studio = object.__getattribute__(self, "_dl_membership_studio")
+        except Exception:
+            return False
+        try:
+            return studio is not None and studio.isVisible()
+        except Exception:
+            return False
+
+    def _dl_membership_should_focus_existing(self) -> bool:
+        if self._dl_membership_studio.is_executing():
+            return True
+        plan = self._action_flow.plan
+        if plan is None:
+            return False
+        return (
+            plan.status is ActionStatus.EXECUTING
+            and self._dl_membership_owns_operation(plan.operation_id)
+        )
+
     def _studio_visible(self) -> bool:
         try:
             studio = object.__getattribute__(self, "_exchange_studio")
@@ -1429,16 +1592,40 @@ class MainWindow(QMainWindow):
         except ValueError as error:
             self._exchange_studio.show_prepare_error(str(error))
 
+    def _execute_dl_membership_studio(self) -> None:
+        plan = self._action_flow.plan
+        if plan is None or plan.action_id not in STUDIO_DL_MEMBERSHIP_ACTION_IDS:
+            return
+        if not self._dl_membership_owns_operation(plan.operation_id):
+            return
+        if not self._dl_membership_studio.confirmation_token_matches():
+            return
+        try:
+            self._action_flow.confirm_plan()
+            self._action_flow.execute()
+        except ValueError as error:
+            self._dl_membership_studio.show_prepare_error(str(error))
+
     def _studio_review_exchange_permissions(self, request: object) -> None:
         self._exchange_studio_prepare_pending = True
         try:
-            if isinstance(request, DistributionListReviewRequest):
-                self._action_flow.prepare_distribution_list_permissions(request)
-            else:
-                self._action_flow.prepare_shared_mailbox_permissions(request)
+            self._action_flow.prepare_shared_mailbox_permissions(request)
         except ValueError as error:
             self._exchange_studio_prepare_pending = False
             inform_action_blocked(self, str(error))
+
+    def _studio_review_distribution_list_members(self, request: object) -> None:
+        self._dl_membership_studio_prepare_pending = True
+        try:
+            if not isinstance(request, DistributionListMembershipReviewRequest):
+                raise ValueError("Distribution list membership review is invalid.")
+            self._action_flow.prepare_distribution_list_members(request)
+        except Exception as error:
+            self._dl_membership_studio_prepare_pending = False
+            self._dl_membership_studio.finish_preparing()
+            self._dl_membership_studio.show_prepare_error(str(error))
+            if not self._dl_membership_studio.isVisible():
+                inform_action_blocked(self, str(error))
 
     def _studio_review_shared_mailbox_permissions(self, request: object) -> None:
         self._studio_review_exchange_permissions(request)
@@ -1826,6 +2013,20 @@ class MainWindow(QMainWindow):
                 preflight,
                 scope,
             )
+        if (
+            plan is not None
+            and plan.action_id in STUDIO_DL_MEMBERSHIP_ACTION_IDS
+            and self._dl_membership_prepare_pending_flag()
+            and preflight is not None
+        ):
+            self._dl_membership_studio_prepare_pending = False
+            self._dl_membership_studio_operation_id = plan.operation_id
+            self._dl_membership_studio.set_operation_id(plan.operation_id)
+            self._dl_membership_studio.present_review(
+                plan,
+                preflight,
+                self._action_flow.distribution_list_membership_scope,
+            )
 
     def _action_preparation_started(self) -> None:
         self._action_center_view.set_busy(
@@ -1835,6 +2036,9 @@ class MainWindow(QMainWindow):
         if self._exchange_studio_prepare_pending_flag():
             self._exchange_studio.set_preparing(True)
             self._exchange_studio.show_review_page()
+        if self._dl_membership_prepare_pending_flag():
+            self._dl_membership_studio.set_preparing(True)
+            self._dl_membership_studio.show_review_page()
 
     def _action_preparation_failed(self, message: str) -> None:
         if self._assisted_apply_pending and self._assisted_dialog is not None:
@@ -1847,6 +2051,11 @@ class MainWindow(QMainWindow):
             self._exchange_studio.set_preparing(False)
             self._exchange_studio.show_prepare_error(message)
             return
+        if self._dl_membership_prepare_pending_flag():
+            self._dl_membership_studio_prepare_pending = False
+            self._dl_membership_studio.finish_preparing()
+            self._dl_membership_studio.show_prepare_error(message)
+            return
         inform_action_blocked(self, message)
 
     def _action_busy_changed(self, busy: bool) -> None:
@@ -1858,6 +2067,11 @@ class MainWindow(QMainWindow):
                 and self._studio_owns_operation(plan.operation_id)
             ):
                 self._exchange_studio.set_executing(True)
+            if (
+                plan.action_id in STUDIO_DL_MEMBERSHIP_ACTION_IDS
+                and self._dl_membership_owns_operation(plan.operation_id)
+            ):
+                self._dl_membership_studio.set_executing(True)
         elif not busy:
             self._refresh_action_center()
             if (
@@ -1867,6 +2081,26 @@ class MainWindow(QMainWindow):
                 and plan.status is not ActionStatus.EXECUTING
             ):
                 self._exchange_studio.set_executing(False)
+            if (
+                plan is not None
+                and plan.action_id in STUDIO_DL_MEMBERSHIP_ACTION_IDS
+                and self._dl_membership_owns_operation(plan.operation_id)
+                and plan.status is not ActionStatus.EXECUTING
+            ):
+                self._dl_membership_studio.set_executing(False)
+            if (
+                self._dl_membership_prepare_pending_flag()
+                and self._dl_membership_studio.is_preparing()
+                and (
+                    plan is None
+                    or plan.action_id not in STUDIO_DL_MEMBERSHIP_ACTION_IDS
+                )
+            ):
+                self._dl_membership_studio_prepare_pending = False
+                self._dl_membership_studio.finish_preparing()
+                self._dl_membership_studio.show_prepare_error(
+                    "Preview could not be prepared. Refresh and try again."
+                )
 
     def _refresh_action_center(self) -> None:
         plan = self._action_flow.plan
@@ -1941,6 +2175,13 @@ class MainWindow(QMainWindow):
             )
             shared_mailbox_delegation_ready = (
                 self._action_flow.distribution_group_delegation_ready
+            )
+        if plan is not None and plan.action_id == ACTION_MANAGE_DISTRIBUTION_LIST_MEMBERS:
+            shared_mailbox_delegation_summary = (
+                self._action_flow.distribution_list_membership_preview_summary
+            )
+            shared_mailbox_delegation_ready = (
+                self._action_flow.distribution_list_membership_ready
             )
         self._action_center_view.show_plan(
             self._action_flow.plan,
@@ -2199,6 +2440,11 @@ class MainWindow(QMainWindow):
             and self._studio_owns_operation(outcome.plan.operation_id)
         ):
             self._exchange_studio.present_results(self._action_flow.last_execution)
+        if (
+            outcome.plan.action_id in STUDIO_DL_MEMBERSHIP_ACTION_IDS
+            and self._dl_membership_owns_operation(outcome.plan.operation_id)
+        ):
+            self._dl_membership_studio.present_results(self._action_flow.last_execution)
         if outcome.ephemeral_credentials:
             from mono365.ui.credential_result import (
                 CredentialCreatedDialog,
@@ -2232,6 +2478,10 @@ class MainWindow(QMainWindow):
         if plan is not None and self._studio_owns_operation(plan.operation_id):
             self._exchange_studio.set_executing(False)
             self._exchange_studio.show_prepare_error(message)
+            return
+        if plan is not None and self._dl_membership_owns_operation(plan.operation_id):
+            self._dl_membership_studio.set_executing(False)
+            self._dl_membership_studio.show_prepare_error(message)
             return
         inform_action_blocked(self, message)
 

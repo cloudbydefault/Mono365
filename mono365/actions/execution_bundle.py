@@ -11,6 +11,7 @@ from mono365.actions.access_package_management import AccessPackageManagementSco
 from mono365.actions.autopilot_deregistration import AutopilotDeregistrationScope
 from mono365.actions.intune_device_delete import IntuneDeviceDeleteScope
 from mono365.actions.distribution_group_delegation import DistributionGroupDelegationScope
+from mono365.actions.distribution_list_membership import DistributionListMembershipScope
 from mono365.actions.shared_mailbox_delegation import SharedMailboxDelegationScope
 from mono365.actions.group_membership_management import GroupMembershipManagementScope
 from mono365.actions.offboarding_config import OffboardingOptions
@@ -45,6 +46,7 @@ class BoundActionExecution:
     intune_device_delete_scope: IntuneDeviceDeleteScope | None = None
     shared_mailbox_delegation_scope: SharedMailboxDelegationScope | None = None
     distribution_group_delegation_scope: DistributionGroupDelegationScope | None = None
+    distribution_list_membership_scope: DistributionListMembershipScope | None = None
 
     def __repr__(self) -> str:
         return (

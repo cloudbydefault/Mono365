@@ -18,6 +18,7 @@ from mono365.actions.definitions import (
     ACTION_DEREGISTER_AUTOPILOT_DEVICES,
     ACTION_DISABLE_USERS,
     ACTION_MANAGE_ACCESS_PACKAGES,
+    ACTION_MANAGE_DISTRIBUTION_LIST_MEMBERS,
     ACTION_MANAGE_DISTRIBUTION_LIST_PERMISSIONS,
     ACTION_MANAGE_GROUP_MEMBERSHIPS,
     ACTION_MANAGE_SHARED_MAILBOX_PERMISSIONS,
@@ -68,6 +69,13 @@ from mono365.actions.distribution_group_delegation_execution import (
     execute_distribution_group_delegation_scope,
 )
 from mono365.actions.distribution_group_delegation_preview import plan_targets_for_dl_scope
+from mono365.actions.distribution_list_membership import DistributionListMembershipScope
+from mono365.actions.distribution_list_membership_execution import (
+    execute_distribution_list_membership_scope,
+)
+from mono365.actions.distribution_list_membership_preview import (
+    plan_targets_for_dl_membership_scope,
+)
 from mono365.actions.shared_mailbox_delegation import SharedMailboxDelegationScope
 from mono365.actions.shared_mailbox_delegation_execution import (
     execute_shared_mailbox_delegation_scope,
@@ -412,6 +420,15 @@ class ActionEngine:
         preview_targets = plan_targets_for_dl_scope(scope)
         return plan.with_targets(preview_targets).with_status(ActionStatus.DRAFT)
 
+    def create_distribution_list_members_plan(
+        self,
+        session: GraphSession,
+        scope: DistributionListMembershipScope,
+    ) -> ActionPlan:
+        plan = self.create_plan(ACTION_MANAGE_DISTRIBUTION_LIST_MEMBERS, session)
+        preview_targets = plan_targets_for_dl_membership_scope(scope)
+        return plan.with_targets(preview_targets).with_status(ActionStatus.DRAFT)
+
     def add_manual_targets(
         self,
         plan: ActionPlan,
@@ -528,11 +545,10 @@ class ActionEngine:
                 missing_capabilities=frozenset(),
             )
             return plan.with_status(ActionStatus.BLOCKED), blocked
-        if any(
-            item.eligibility
-            not in {TargetEligibility.ELIGIBLE, TargetEligibility.NO_CHANGE}
-            for item in preview_targets
-        ):
+        allowed = {TargetEligibility.ELIGIBLE, TargetEligibility.NO_CHANGE}
+        if plan.action_id == ACTION_MANAGE_DISTRIBUTION_LIST_MEMBERS:
+            allowed.add(TargetEligibility.BLOCKED_CONFLICT)
+        if any(item.eligibility not in allowed for item in preview_targets):
             blocked = ActionPreflight(
                 ready_for_preview=False,
                 blocked_reason="Resolve or remove blocked targets before continuing.",
@@ -572,6 +588,7 @@ class ActionEngine:
         intune_device_delete_scope: IntuneDeviceDeleteScope | None = None,
         shared_mailbox_delegation_scope: SharedMailboxDelegationScope | None = None,
         distribution_group_delegation_scope: DistributionGroupDelegationScope | None = None,
+        distribution_list_membership_scope: DistributionListMembershipScope | None = None,
         graph_generation: int = 0,
     ) -> tuple[ActionPlan, ActionExecutionResult, tuple[EphemeralCredential, ...]]:
         if plan.execution_started:
@@ -613,6 +630,13 @@ class ActionEngine:
         ):
             raise ValueError(
                 "Distribution list delegation scope is missing for execution."
+            )
+        elif (
+            plan.action_id == ACTION_MANAGE_DISTRIBUTION_LIST_MEMBERS
+            and distribution_list_membership_scope is None
+        ):
+            raise ValueError(
+                "Distribution list membership scope is missing for execution."
             )
         else:
             running = plan.with_execution_started()
@@ -768,6 +792,53 @@ class ActionEngine:
                 results.extend(
                     execute_distribution_group_delegation_scope(
                         distribution_group_delegation_scope,
+                        exchange,
+                        session_tenant_id=session.tenant_id,
+                        graph_generation=graph_generation,
+                    )
+                )
+        elif running.action_id == ACTION_MANAGE_DISTRIBUTION_LIST_MEMBERS:
+            if distribution_list_membership_scope is None:
+                raise ValueError("Distribution list membership scope is missing.")
+            if exchange is None:
+                raise ValueError(
+                    "Exchange session is required for distribution list members."
+                )
+            allowed = {
+                TargetEligibility.ELIGIBLE,
+                TargetEligibility.NO_CHANGE,
+                TargetEligibility.BLOCKED_CONFLICT,
+            }
+            if any(item.eligibility not in allowed for item in running.targets):
+                raise ValueError("Plan is not eligible for execution.")
+            for item in running.targets:
+                if item.eligibility is TargetEligibility.NO_CHANGE:
+                    results.append(
+                        ActionTargetResult(
+                            target=item.target,
+                            outcome=TargetOutcome.NO_CHANGE,
+                            verification=VerificationState.NOT_APPLICABLE,
+                            pre_state=item.current_state,
+                            requested_change=item.planned_change,
+                            step_label=item.planned_change,
+                        )
+                    )
+                elif item.eligibility is TargetEligibility.BLOCKED_CONFLICT:
+                    results.append(
+                        ActionTargetResult(
+                            target=item.target,
+                            outcome=TargetOutcome.BLOCKED,
+                            verification=VerificationState.NOT_APPLICABLE,
+                            pre_state=item.current_state,
+                            requested_change=item.planned_change,
+                            safe_error=item.block_reason,
+                            step_label=item.planned_change,
+                        )
+                    )
+            if distribution_list_membership_scope.mutations:
+                results.extend(
+                    execute_distribution_list_membership_scope(
+                        distribution_list_membership_scope,
                         exchange,
                         session_tenant_id=session.tenant_id,
                         graph_generation=graph_generation,
@@ -1103,6 +1174,7 @@ def _preview_targets(
             ACTION_DELETE_INTUNE_DEVICES,
             ACTION_MANAGE_SHARED_MAILBOX_PERMISSIONS,
             ACTION_MANAGE_DISTRIBUTION_LIST_PERMISSIONS,
+            ACTION_MANAGE_DISTRIBUTION_LIST_MEMBERS,
         }:
             if missing_capabilities:
                 preview.append(

@@ -253,14 +253,11 @@ def test_main_window_dl_open_launches_studio(tmp_path: Path, qapp) -> None:
     paths.ensure_directories()
     window = MainWindow(paths, SettingsStore(paths.settings_file))
     window._open_distribution_list_permission_studio()
-    assert window._exchange_studio.isVisible()
-    assert (
-        window._exchange_studio.resource_kind
-        is ExchangeDelegationResourceKind.DISTRIBUTION_LIST
-    )
-    assert window._exchange_studio.windowTitle() == "Distribution List permissions"
-    assert "Distribution List permissions" in window._exchange_studio._subtitle.text()
-    window._exchange_studio.close()
+    assert window._dl_membership_studio.isVisible()
+    assert window._dl_membership_studio.windowTitle() == "Distribution List Membership"
+    assert "Add users to Exchange distribution lists" in window._dl_membership_studio._subtitle.text()
+    assert not window._exchange_studio.isVisible()
+    window._dl_membership_studio.close()
     window.close()
 
 
@@ -675,9 +672,9 @@ def test_dl_terminal_plan_clears_on_close_without_crash(tmp_path: Path, qapp) ->
     assert window._action_flow.plan is None
     assert window._exchange_studio_operation_id is None
     window._open_distribution_list_permission_studio()
-    assert window._exchange_studio.isVisible()
-    assert window._exchange_studio.workflow_page == STUDIO_PAGE_RESOURCES
-    window._exchange_studio.close()
+    assert window._dl_membership_studio.isVisible()
+    assert window._dl_membership_studio.workflow_page == 0
+    window._dl_membership_studio.close()
     window.close()
 
 

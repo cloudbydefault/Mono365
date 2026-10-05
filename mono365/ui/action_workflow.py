@@ -21,6 +21,7 @@ from mono365.actions.definitions import (
     ACTION_DEREGISTER_AUTOPILOT_DEVICES,
     ACTION_DISABLE_USERS,
     ACTION_MANAGE_ACCESS_PACKAGES,
+    ACTION_MANAGE_DISTRIBUTION_LIST_MEMBERS,
     ACTION_MANAGE_GROUP_MEMBERSHIPS,
     ACTION_MANAGE_SHARED_MAILBOX_PERMISSIONS,
     ACTION_OFFBOARD_USERS,
@@ -222,6 +223,9 @@ class ActionConfirmDialog(QDialog):
             case_sensitive = True
         elif plan.action_id == ACTION_MANAGE_SHARED_MAILBOX_PERMISSIONS:
             confirm_token = "EXCHANGE PERMISSIONS"
+            case_sensitive = True
+        elif plan.action_id == ACTION_MANAGE_DISTRIBUTION_LIST_MEMBERS:
+            confirm_token = "ADD MEMBERS"
             case_sensitive = True
         if confirm_token is not None:
             layout.addWidget(QLabel(f"Type {confirm_token} to confirm:"))

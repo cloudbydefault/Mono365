@@ -15,6 +15,7 @@ from mono365.actions.definitions import (
     ACTION_DELETE_INTUNE_DEVICES,
     ACTION_DEREGISTER_AUTOPILOT_DEVICES,
     ACTION_MANAGE_ACCESS_PACKAGES,
+    ACTION_MANAGE_DISTRIBUTION_LIST_MEMBERS,
     ACTION_MANAGE_DISTRIBUTION_LIST_PERMISSIONS,
     ACTION_MANAGE_GROUP_MEMBERSHIPS,
     ACTION_MANAGE_SHARED_MAILBOX_PERMISSIONS,
@@ -63,6 +64,14 @@ from mono365.actions.distribution_group_delegation_prepare import (
 )
 from mono365.actions.distribution_group_delegation_preview import (
     format_distribution_list_preview_summary,
+)
+from mono365.actions.distribution_list_membership import DistributionListMembershipScope
+from mono365.actions.distribution_list_membership_prepare import (
+    build_distribution_list_membership_scope,
+    user_from_exchange_delegate,
+)
+from mono365.actions.distribution_list_membership_preview import (
+    format_distribution_list_membership_preview_summary,
 )
 from mono365.actions.group_management_preview import format_group_management_preview_summary
 from mono365.actions.group_membership_management import (
@@ -199,6 +208,7 @@ class PreparationResult:
     intune_device_delete_scope: IntuneDeviceDeleteScope | None = None
     shared_mailbox_delegation_scope: SharedMailboxDelegationScope | None = None
     distribution_group_delegation_scope: DistributionGroupDelegationScope | None = None
+    distribution_list_membership_scope: DistributionListMembershipScope | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -265,6 +275,7 @@ class ActionFlowController(QObject):
         self._intune_device_delete_scope: IntuneDeviceDeleteScope | None = None
         self._shared_mailbox_delegation_scope: SharedMailboxDelegationScope | None = None
         self._distribution_group_delegation_scope: DistributionGroupDelegationScope | None = None
+        self._distribution_list_membership_scope: DistributionListMembershipScope | None = None
 
     @property
     def plan(self) -> ActionPlan | None:
@@ -556,6 +567,91 @@ class ActionFlowController(QObject):
     def clear_distribution_group_delegation_configuration(self) -> None:
         self._distribution_group_delegation_scope = None
 
+    @property
+    def distribution_list_membership_scope(self) -> DistributionListMembershipScope | None:
+        return self._distribution_list_membership_scope
+
+    @property
+    def distribution_list_membership_ready(self) -> bool:
+        plan = self._plan
+        if plan is None or plan.action_id != ACTION_MANAGE_DISTRIBUTION_LIST_MEMBERS:
+            return True
+        return self._distribution_list_membership_scope is not None
+
+    @property
+    def distribution_list_membership_preview_summary(self) -> str | None:
+        if self._distribution_list_membership_scope is None:
+            return None
+        return format_distribution_list_membership_preview_summary(
+            self._distribution_list_membership_scope
+        )
+
+    def clear_distribution_list_membership_configuration(self) -> None:
+        self._distribution_list_membership_scope = None
+
+    def prepare_distribution_list_members(self, request) -> None:
+        if self._busy:
+            raise ValueError(_BUSY_ACTION_MESSAGE)
+        session = self._require_session()
+        if not session.allows_production_actions:
+            raise ValueError(
+                "Deployment authentication is required for production actions."
+            )
+
+        def operation() -> PreparationResult:
+            worker = self._exchange.worker_client()
+            users = self._graph.graph_users()
+            resolved = resolve_delegates_from_identities(
+                worker,
+                users,
+                request.user_identities,
+            )
+            if isinstance(resolved, str):
+                raise ValueError(resolved)
+            members = tuple(user_from_exchange_delegate(person) for person in resolved)
+            prepared = build_distribution_list_membership_scope(
+                self._exchange,
+                tenant_id=session.tenant_id,
+                graph_generation=self._graph.generation,
+                groups=request.groups,
+                users=members,
+            )
+            if prepared.block_message or prepared.scope is None:
+                raise ValueError(
+                    prepared.block_message
+                    or "Distribution list membership review could not be prepared."
+                )
+            plan = self._engine.create_distribution_list_members_plan(
+                session,
+                prepared.scope,
+            )
+            plan, preflight = self._engine.run_preflight(plan, session)
+            return PreparationResult(
+                plan=plan,
+                preflight=preflight,
+                distribution_list_membership_scope=prepared.scope,
+            )
+
+        self._preparation_token += 1
+        self._last_execution = None
+        self._ephemeral.clear()
+        self.clear_password_reset_configuration()
+        self.clear_tap_configuration()
+        self.clear_offboarding_configuration()
+        self.clear_group_copy_configuration()
+        self.clear_group_management_configuration()
+        self.clear_access_package_management_configuration()
+        self.clear_autopilot_deregistration_configuration()
+        self.clear_intune_device_delete_configuration()
+        self.clear_shared_mailbox_delegation_configuration()
+        self.clear_distribution_group_delegation_configuration()
+        self.clear_distribution_list_membership_configuration()
+        self._start_preparation(
+            operation,
+            generation=self._graph.generation,
+            worker_kind="prepare",
+        )
+
     def prepare_distribution_list_permissions(self, request) -> None:
         if self._busy:
             raise ValueError(_BUSY_ACTION_MESSAGE)
@@ -620,6 +716,7 @@ class ActionFlowController(QObject):
         self.clear_intune_device_delete_configuration()
         self.clear_shared_mailbox_delegation_configuration()
         self.clear_distribution_group_delegation_configuration()
+        self.clear_distribution_list_membership_configuration()
         self._start_preparation(
             operation,
             generation=self._graph.generation,
@@ -692,6 +789,7 @@ class ActionFlowController(QObject):
         self.clear_intune_device_delete_configuration()
         self.clear_shared_mailbox_delegation_configuration()
         self.clear_distribution_group_delegation_configuration()
+        self.clear_distribution_list_membership_configuration()
         self._start_preparation(
             operation,
             generation=self._graph.generation,
@@ -749,6 +847,7 @@ class ActionFlowController(QObject):
         self.clear_intune_device_delete_configuration()
         self.clear_shared_mailbox_delegation_configuration()
         self.clear_distribution_group_delegation_configuration()
+        self.clear_distribution_list_membership_configuration()
         self._start_preparation(
             operation,
             generation=self._graph.generation,
@@ -805,6 +904,7 @@ class ActionFlowController(QObject):
         self.clear_intune_device_delete_configuration()
         self.clear_shared_mailbox_delegation_configuration()
         self.clear_distribution_group_delegation_configuration()
+        self.clear_distribution_list_membership_configuration()
         self._start_preparation(
             operation,
             generation=self._graph.generation,
@@ -892,6 +992,7 @@ class ActionFlowController(QObject):
         self.clear_intune_device_delete_configuration()
         self.clear_shared_mailbox_delegation_configuration()
         self.clear_distribution_group_delegation_configuration()
+        self.clear_distribution_list_membership_configuration()
         self._start_preparation(
             operation,
             generation=self._graph.generation,
@@ -1321,6 +1422,14 @@ class ActionFlowController(QObject):
                 "Distribution list permission scope is missing. "
                 "Return to Exchange and review again."
             )
+        if (
+            plan.action_id == ACTION_MANAGE_DISTRIBUTION_LIST_MEMBERS
+            and self._distribution_list_membership_scope is None
+        ):
+            raise ValueError(
+                "Distribution list membership scope is missing. "
+                "Return to Exchange and review again."
+            )
         session = self._require_session()
         if session.tenant_id.casefold() != plan.tenant_id.casefold():
             raise ValueError("Authenticated tenant does not match the action plan.")
@@ -1394,6 +1503,11 @@ class ActionFlowController(QObject):
             if plan.action_id == ACTION_MANAGE_DISTRIBUTION_LIST_PERMISSIONS
             else None
         )
+        distribution_list_membership_scope = (
+            self._distribution_list_membership_scope
+            if plan.action_id == ACTION_MANAGE_DISTRIBUTION_LIST_MEMBERS
+            else None
+        )
 
         bound = BoundActionExecution(
             plan=executing,
@@ -1415,6 +1529,7 @@ class ActionFlowController(QObject):
             intune_device_delete_scope=intune_device_delete_scope,
             shared_mailbox_delegation_scope=shared_mailbox_delegation_scope,
             distribution_group_delegation_scope=distribution_group_delegation_scope,
+            distribution_list_membership_scope=distribution_list_membership_scope,
         )
         worker = _ActionWorker(
             lambda: self._run_execution(bound),
@@ -1452,6 +1567,7 @@ class ActionFlowController(QObject):
         self.clear_intune_device_delete_configuration()
         self.clear_shared_mailbox_delegation_configuration()
         self.clear_distribution_group_delegation_configuration()
+        self.clear_distribution_list_membership_configuration()
         if self._busy:
             self._set_busy(False)
         self.plan_changed.emit(None)
@@ -1584,6 +1700,7 @@ class ActionFlowController(QObject):
                 intune_device_delete_scope=bound.intune_device_delete_scope,
                 shared_mailbox_delegation_scope=bound.shared_mailbox_delegation_scope,
                 distribution_group_delegation_scope=bound.distribution_group_delegation_scope,
+                distribution_list_membership_scope=bound.distribution_list_membership_scope,
                 graph_generation=bound.graph_generation,
             )
             return self._finalize_execution(finished, execution, credentials)
@@ -1688,6 +1805,10 @@ class ActionFlowController(QObject):
         if value.distribution_group_delegation_scope is not None:
             self._distribution_group_delegation_scope = (
                 value.distribution_group_delegation_scope
+            )
+        if value.distribution_list_membership_scope is not None:
+            self._distribution_list_membership_scope = (
+                value.distribution_list_membership_scope
             )
         self._set_busy(False)
         self.plan_changed.emit(value.plan)
