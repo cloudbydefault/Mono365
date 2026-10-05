@@ -19,13 +19,21 @@ from mono365.asset_handover.models import (
     SUPPLY,
 )
 from mono365.asset_handover.outstanding import outstanding_assets
-from mono365.asset_handover.service import AssetHandoverService, item_accessory
+from mono365.asset_handover.store import AssetHandoverStore
+from mono365.asset_handover.service import AssetHandoverService, item_accessory, review_text
 from mono365.asset_handover.signatures import (
     load_technician_signature,
     save_technician_signature,
 )
-from mono365.asset_handover.store import AssetHandoverStore
-from mono365.ui.asset_handover_studio import AssetHandoverStudio
+from mono365.ui.asset_handover_studio import (
+    AssetHandoverStudio,
+    PAGE_ASSETS,
+    PAGE_DETAILS,
+    _STATUS_HINT,
+)
+from mono365.asset_handover.pdf import write_handover_pdf
+from mono365.asset_handover.hashing import sha256_file
+from pathlib import Path
 from mono365.ui.signature_pad import SignaturePad
 from mono365.ui.views.devices import DevicesHubPage
 
@@ -127,6 +135,7 @@ def _draw(pad: SignaturePad) -> None:
 def test_hub_card_describes_handover(qapp) -> None:
     hub = DevicesHubPage()
     labels = [widget.text() for widget in hub.findChildren(QLabel)]
+    assert "Devices & Assets" in labels
     assert "Asset Handover" in labels
     assert any(
         "signed PDF records" in text for text in labels
@@ -257,6 +266,129 @@ def test_partial_return_quantity_ui(tmp_path: Path, qapp) -> None:
         ),
     )
     assert outstanding_assets(service.store) == ()
+
+
+def test_stale_manual_asset_error_clears(tmp_path: Path, qapp) -> None:
+    studio = _studio(tmp_path)
+    studio.set_employee(_employee())
+    studio._wizard.setCurrentIndex(PAGE_ASSETS)
+    studio._add_manual_asset()
+    assert "Enter an asset type" in studio._status.text()
+    studio._manual_type.setText("Monitor")
+    assert studio._status.text() == _STATUS_HINT
+    studio._go_next()
+    assert studio._status.text() == _STATUS_HINT
+
+
+def test_accessory_only_supply_review_and_pdf(tmp_path: Path, qapp) -> None:
+    service = AssetHandoverService(
+        AssetHandoverStore(tmp_path / "asset_handover.sqlite3"),
+        tmp_path / "pdfs",
+        pdf_writer=write_handover_pdf,
+    )
+    studio = AssetHandoverStudio(
+        service,
+        graph=None,
+        handover_dir=tmp_path / "asset_handover",
+    )
+    studio.show()
+    studio.set_employee(_employee())
+    badge = next(spin for spin, name in studio._accessory_rows if name == "Badge")
+    badge.setValue(1)
+    charger = next(spin for spin, name in studio._accessory_rows if name == "Charger")
+    charger.setValue(1)
+    studio.user_pad.set_typed_text("Adele Vance")
+    studio.it_pad.set_typed_text("IT Tech")
+    draft = studio.current_draft()
+    text = review_text(draft)
+    assert "Accessories" in text
+    assert "1 × Badge" in text
+    assert "1 × Charger" in text
+    assert "Serial:" not in text
+    user, it = _signatures()
+    event = service.record(
+        draft,
+        user_signature=user,
+        it_signature=it,
+    )
+    assert event.document_status == "generated"
+    assert Path(event.generated_pdf_path).exists()
+    assert event.document_sha256 == sha256_file(Path(event.generated_pdf_path))
+
+
+def test_accessory_only_supply_return_outstanding_flow(tmp_path: Path, qapp) -> None:
+    service = _service(tmp_path)
+    _record(
+        service,
+        _draft(
+            (
+                item_accessory("Charger", quantity=2),
+                item_accessory("Badge", quantity=1),
+            )
+        ),
+    )
+    studio = AssetHandoverStudio(service, graph=None, handover_dir=tmp_path / "asset_handover")
+    studio.set_employee(_employee())
+    studio.set_mode(RETURN)
+    studio._reload_outstanding()
+    assert len(studio._outstanding) == 2
+
+    check = studio._outstanding_table.item(0, 0)
+    charger_row = next(
+        index
+        for index, asset in enumerate(studio._outstanding)
+        if asset.display_name == "Charger"
+    )
+    check = studio._outstanding_table.item(charger_row, 0)
+    check.setCheckState(Qt.CheckState.Checked)
+    spin = studio._outstanding_table.cellWidget(charger_row, 5)
+    spin.setValue(1)
+    studio._collect_return_selection()
+    _record(
+        service,
+        HandoverDraft(
+            event_type=RETURN,
+            employee=_employee(),
+            items=studio.selected_items,
+            comments="",
+            user_signature_kind="typed",
+            it_signature_kind="typed",
+        ),
+    )
+    remaining = outstanding_assets(service.store)
+    assert len(remaining) == 2
+    by_name = {row.display_name: row.quantity_remaining for row in remaining}
+    assert by_name["Charger"] == 1
+    assert by_name["Badge"] == 1
+
+    studio._reload_outstanding()
+    for row, asset in enumerate(studio._outstanding):
+        item = studio._outstanding_table.item(row, 0)
+        item.setCheckState(Qt.CheckState.Checked)
+        spin = studio._outstanding_table.cellWidget(row, 5)
+        spin.setValue(asset.quantity_remaining)
+    studio._collect_return_selection()
+    _record(
+        service,
+        HandoverDraft(
+            event_type=RETURN,
+            employee=_employee(),
+            items=studio.selected_items,
+            comments="",
+            user_signature_kind="typed",
+            it_signature_kind="typed",
+        ),
+    )
+    assert outstanding_assets(service.store) == ()
+
+
+def test_empty_handover_blocked_at_details(tmp_path: Path, qapp) -> None:
+    studio = _studio(tmp_path)
+    studio.set_employee(_employee())
+    studio._wizard.setCurrentIndex(PAGE_DETAILS)
+    assert studio._draft_items_preview() == []
+    studio._go_next()
+    assert "Add at least one asset or material." in studio._status.text()
 
 
 def test_manual_fallback_fields_available_without_graph(tmp_path: Path, qapp) -> None:

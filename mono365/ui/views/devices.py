@@ -31,11 +31,11 @@ class DevicesHubPage(QWidget):
 
     def __init__(self) -> None:
         super().__init__()
-        title = QLabel("Devices")
+        title = QLabel("Devices & Assets")
         title.setObjectName("PageTitle")
         description = QLabel(
-            "Device inventory, Autopilot assignment, live cleanup review, "
-            "and asset handover custody tracking."
+            "Device administration, Intune/Autopilot operations, and lightweight "
+            "asset custody tracking."
         )
         description.setObjectName("Muted")
         description.setWordWrap(True)

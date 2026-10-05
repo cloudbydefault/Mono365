@@ -29,6 +29,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from mono365.asset_handover.accessories import build_accessory_drafts
 from mono365.asset_handover.catalog import OTHER_ACCESSORY, PREDEFINED_ACCESSORIES
 from mono365.asset_handover.models import (
     AlreadyReturnedError,
@@ -68,6 +69,10 @@ PAGE_DETAILS = 2
 PAGE_SIGNATURES = 3
 PAGE_REVIEW = 4
 PAGE_RESULT = 5
+
+_STATUS_HINT = (
+    "Track equipment supplied to and returned by users, with signed PDF records."
+)
 
 
 class AssetHandoverStudio(QDialog):
@@ -124,9 +129,7 @@ class AssetHandoverStudio(QDialog):
         mode_row.addWidget(self._mode_history)
         mode_row.addStretch()
 
-        self._status = QLabel(
-            "Track equipment supplied to and returned by users, with signed PDF records."
-        )
+        self._status = QLabel(_STATUS_HINT)
         self._status.setObjectName("Muted")
         self._status.setWordWrap(True)
 
@@ -215,6 +218,7 @@ class AssetHandoverStudio(QDialog):
         self._refresh_employee_summary()
         self._reload_outstanding()
         self._wizard.setCurrentIndex(PAGE_EMPLOYEE)
+        self._reset_status_hint()
         self._refresh_nav()
 
     def set_employee(self, employee: EmployeeSnapshot) -> None:
@@ -235,6 +239,7 @@ class AssetHandoverStudio(QDialog):
     def add_item(self, item: HandoverItemDraft) -> None:
         self._selected_items.append(item)
         self._refresh_selected()
+        self._reset_status_hint()
 
     def current_draft(self) -> HandoverDraft:
         employee = EmployeeSnapshot(
@@ -247,10 +252,12 @@ class AssetHandoverStudio(QDialog):
             resolved_from_graph=self._employee.resolved_from_graph,
         )
         items = list(self._selected_items)
-        if self._mode == SUPPLY:
-            items.extend(self._accessory_drafts())
-        comments = self._comments.toPlainText().strip()
         unrecorded = self._mode == RETURN and self._unrecorded.isChecked()
+        if self._mode == SUPPLY:
+            items.extend(self._supply_accessory_drafts())
+        elif unrecorded:
+            items.extend(self._unrecorded_accessory_drafts())
+        comments = self._comments.toPlainText().strip()
         return HandoverDraft(
             event_type=self._mode,
             employee=employee,
@@ -356,6 +363,7 @@ class AssetHandoverStudio(QDialog):
         manual_box = QGroupBox("Add manual asset")
         self._manual_type = QLineEdit()
         self._manual_type.setPlaceholderText("Monitor, docking station, phone, badge, YubiKey…")
+        self._manual_type.textChanged.connect(self._on_manual_type_changed)
         self._manual_serial = QLineEdit()
         self._manual_serial.setPlaceholderText("Asset tag / serial")
         self._manual_description = QLineEdit()
@@ -412,10 +420,20 @@ class AssetHandoverStudio(QDialog):
         self._unrecorded_serial = QLineEdit()
         add_unrecorded = QPushButton("Add unrecorded item")
         add_unrecorded.clicked.connect(self._add_unrecorded_item)
+        self._unrecorded_accessory_rows: list[tuple[QSpinBox, str]] = []
+        self._unrecorded_other_text = QLineEdit()
+        self._unrecorded_other_text.setPlaceholderText("Other — custom text")
+        unrecorded_acc = QGroupBox("Accessories (unrecorded return)")
+        self._populate_accessory_qty_rows(
+            QVBoxLayout(unrecorded_acc),
+            self._unrecorded_accessory_rows,
+            self._unrecorded_other_text,
+        )
         unrecorded_form = QFormLayout(self._unrecorded_box)
         unrecorded_form.addRow("Item", self._unrecorded_name)
         unrecorded_form.addRow("Serial / tag", self._unrecorded_serial)
         unrecorded_form.addRow(add_unrecorded)
+        unrecorded_form.addRow(unrecorded_acc)
         self._unrecorded_box.setEnabled(False)
         self._return_selected = QListWidget()
         layout = QVBoxLayout(page)
@@ -431,23 +449,14 @@ class AssetHandoverStudio(QDialog):
         page = QWidget()
         self._accessory_box = QGroupBox("Materials / accessories")
         acc_layout = QVBoxLayout(self._accessory_box)
-        self._accessory_rows: list[tuple[QCheckBox, QSpinBox, str]] = []
-        for name in PREDEFINED_ACCESSORIES:
-            row = QHBoxLayout()
-            check = QCheckBox(name)
-            check.setObjectName(f"Accessory_{name}")
-            qty = QSpinBox()
-            qty.setRange(1, 99)
-            qty.setValue(1)
-            row.addWidget(check)
-            row.addWidget(QLabel("Qty"))
-            row.addWidget(qty)
-            row.addStretch()
-            acc_layout.addLayout(row)
-            self._accessory_rows.append((check, qty, name))
+        self._accessory_rows: list[tuple[QSpinBox, str]] = []
         self._other_text = QLineEdit()
         self._other_text.setPlaceholderText("Other — custom text")
-        acc_layout.addWidget(self._other_text)
+        self._populate_accessory_qty_rows(
+            acc_layout,
+            self._accessory_rows,
+            self._other_text,
+        )
         self._comments = QPlainTextEdit()
         self._comments.setPlaceholderText(
             "cosmetic damage, missing charger, laptop supplied without dock…"
@@ -542,6 +551,7 @@ class AssetHandoverStudio(QDialog):
         if index > PAGE_EMPLOYEE:
             self._wizard.setCurrentIndex(index - 1)
             self._sync_asset_stack()
+            self._reset_status_hint()
             self._refresh_nav()
 
     def _go_next(self) -> None:
@@ -553,18 +563,42 @@ class AssetHandoverStudio(QDialog):
             return
         if index == PAGE_ASSETS:
             self._collect_return_selection()
-            if self._mode == SUPPLY:
-                pass
+            if self._mode == RETURN:
+                try:
+                    preview = self._draft_items_preview()
+                except HandoverValidationError as error:
+                    self._status.setText(str(error))
+                    return
+                if not preview:
+                    self._status.setText(
+                        "Select outstanding assets or add an unrecorded return item."
+                    )
+                    return
             self._sync_details_for_mode()
+        if index == PAGE_DETAILS:
+            try:
+                preview = self._draft_items_preview()
+            except HandoverValidationError as error:
+                self._status.setText(str(error))
+                return
+            if not preview:
+                self._status.setText("Add at least one asset or material.")
+                return
         if index == PAGE_REVIEW:
             return
         if index < PAGE_REVIEW:
             if index + 1 == PAGE_REVIEW:
-                self._review.setPlainText(review_text(self.current_draft()))
+                try:
+                    self._review.setPlainText(review_text(self.current_draft()))
+                except HandoverValidationError as error:
+                    self._status.setText(str(error))
+                    return
+                self._reset_status_hint()
             if index + 1 == PAGE_ASSETS:
                 self._sync_asset_stack()
                 self._reload_outstanding()
             self._wizard.setCurrentIndex(index + 1)
+            self._reset_status_hint()
             self._refresh_nav()
 
     def _refresh_nav(self) -> None:
@@ -692,6 +726,7 @@ class AssetHandoverStudio(QDialog):
                 description=self._manual_description.text().strip() or None,
             )
         )
+        self._reset_status_hint()
         self._manual_type.clear()
         self._manual_serial.clear()
         self._manual_description.clear()
@@ -714,16 +749,72 @@ class AssetHandoverStudio(QDialog):
             self._selected_list.addItem(label)
             self._return_selected.addItem(label)
 
-    def _accessory_drafts(self) -> list[HandoverItemDraft]:
-        drafts: list[HandoverItemDraft] = []
-        for check, qty, name in self._accessory_rows:
-            if not check.isChecked():
+    def _populate_accessory_qty_rows(
+        self,
+        layout: QVBoxLayout,
+        rows: list[tuple[QSpinBox, str]],
+        other_text: QLineEdit,
+    ) -> None:
+        rows.clear()
+        for name in PREDEFINED_ACCESSORIES:
+            if name == OTHER_ACCESSORY:
                 continue
-            custom = self._other_text.text() if name == OTHER_ACCESSORY else None
-            drafts.append(
-                item_accessory(name, quantity=qty.value(), custom_text=custom)
-            )
-        return drafts
+            row = QHBoxLayout()
+            label = QLabel(name)
+            label.setObjectName(f"AccessoryLabel_{name}")
+            qty = QSpinBox()
+            qty.setObjectName(f"AccessoryQty_{name}")
+            qty.setRange(0, 99)
+            qty.setValue(0)
+            row.addWidget(label, 1)
+            row.addWidget(QLabel("Qty"))
+            row.addWidget(qty)
+            layout.addLayout(row)
+            rows.append((qty, name))
+        other_row = QHBoxLayout()
+        other_row.addWidget(QLabel(OTHER_ACCESSORY), 1)
+        other_qty = QSpinBox()
+        other_qty.setObjectName("AccessoryQty_Other")
+        other_qty.setRange(0, 99)
+        other_qty.setValue(0)
+        other_row.addWidget(QLabel("Qty"))
+        other_row.addWidget(other_qty)
+        other_row.addWidget(other_text, 2)
+        layout.addLayout(other_row)
+        rows.append((other_qty, OTHER_ACCESSORY))
+
+    def _accessory_quantities(
+        self,
+        rows: list[tuple[QSpinBox, str]],
+    ) -> dict[str, int]:
+        return {name: spin.value() for spin, name in rows}
+
+    def _supply_accessory_drafts(self) -> list[HandoverItemDraft]:
+        return build_accessory_drafts(
+            self._accessory_quantities(self._accessory_rows),
+            other_text=self._other_text.text(),
+        )
+
+    def _unrecorded_accessory_drafts(self) -> list[HandoverItemDraft]:
+        return build_accessory_drafts(
+            self._accessory_quantities(self._unrecorded_accessory_rows),
+            other_text=self._unrecorded_other_text.text(),
+        )
+
+    def _draft_items_preview(self) -> list[HandoverItemDraft]:
+        items = list(self._selected_items)
+        if self._mode == SUPPLY:
+            items.extend(self._supply_accessory_drafts())
+        elif self._mode == RETURN and self._unrecorded.isChecked():
+            items.extend(self._unrecorded_accessory_drafts())
+        return items
+
+    def _reset_status_hint(self) -> None:
+        self._status.setText(_STATUS_HINT)
+
+    def _on_manual_type_changed(self, text: str) -> None:
+        if text.strip():
+            self._reset_status_hint()
 
     def _reload_outstanding(self) -> None:
         employee = self._employee
@@ -836,7 +927,11 @@ class AssetHandoverStudio(QDialog):
     def _save_and_generate(self) -> None:
         if self._mode == RETURN:
             self._collect_return_selection()
-        draft = self.current_draft()
+        try:
+            draft = self.current_draft()
+        except HandoverValidationError as error:
+            QMessageBox.warning(self, "Asset Handover", str(error))
+            return
         try:
             event = self._service.record(
                 draft,

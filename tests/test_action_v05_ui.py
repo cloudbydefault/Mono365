@@ -40,7 +40,7 @@ def test_home_launcher_exposes_categories_and_quick_actions(qapp, tmp_path: Path
     joined = " ".join(label.text() for label in categories)
     assert "Identity" in joined
     assert "Access" in joined
-    assert "Devices" in joined
+    assert "Devices & Assets" in joined
     assert "Tools" in joined
 
 
