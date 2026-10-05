@@ -183,16 +183,49 @@ def test_supply_multiple_devices(tmp_path: Path) -> None:
     assert len(outstanding_assets(service.store)) == 2
 
 
+def test_completely_empty_handover_blocked(tmp_path: Path) -> None:
+    service = _service(tmp_path)
+    user, it = _signatures()
+    with pytest.raises(HandoverValidationError, match="at least one"):
+        service.record(
+            _draft(tuple()),
+            user_signature=user,
+            it_signature=it,
+        )
+
+
+def test_accessories_only_supply_pdf(tmp_path: Path, qapp) -> None:
+    service = AssetHandoverService(
+        AssetHandoverStore(tmp_path / "asset_handover.sqlite3"),
+        tmp_path / "pdfs",
+        pdf_writer=write_handover_pdf,
+    )
+    user, it = _signatures()
+    event = service.record(
+        _draft(
+            (
+                item_accessory("Charger", quantity=1),
+                item_accessory("Badge", quantity=1),
+            )
+        ),
+        user_signature=user,
+        it_signature=it,
+    )
+    assert event.document_status == DOCUMENT_GENERATED
+    assert Path(event.generated_pdf_path).exists()
+
+
 def test_accessories_only_supply(tmp_path: Path) -> None:
     service = _service(tmp_path)
-    event = _record(service, 
+    event = _record(
+        service,
         _draft(
             (
                 item_accessory("Charger", quantity=1),
                 item_accessory("Dock", quantity=1),
                 item_accessory("Backpack", quantity=1),
             )
-        )
+        ),
     )
     assert event.devices() == ()
     assert len(event.accessories()) == 3

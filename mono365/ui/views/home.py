@@ -59,7 +59,15 @@ class HomeView(QWidget):
         categories.setSpacing(12)
         categories.addWidget(self._category_card("Identity", "Users and sign-in operations", self.open_identity_requested), 0, 0)
         categories.addWidget(self._category_card("Access", "Groups, packages, permissions", self.open_access_requested), 0, 1)
-        categories.addWidget(self._category_card("Devices", "Entra and Intune devices", self.open_devices_requested), 1, 0)
+        categories.addWidget(
+            self._category_card(
+                "Devices & Assets",
+                "Intune devices and lightweight asset custody",
+                self.open_devices_requested,
+            ),
+            1,
+            0,
+        )
         categories.addWidget(
             self._category_card(
                 "Exchange",

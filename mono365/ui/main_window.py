@@ -703,7 +703,7 @@ class MainWindow(QMainWindow):
             ("home", "Home", self._home_view),
             ("identities", "Identity", self._identities_view),
             ("access", "Access", self._access_view),
-            ("devices", "Devices", self._devices_view),
+            ("devices", "Devices & Assets", self._devices_view),
             ("exchange", "Exchange", self._exchange_view),
             ("tools", "Tools", self._tools_view),
         )

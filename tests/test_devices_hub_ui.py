@@ -1,4 +1,4 @@
-"""Devices hub navigation."""
+"""Devices & Assets hub navigation."""
 
 from __future__ import annotations
 
@@ -30,6 +30,7 @@ def test_devices_hub_exists(qapp) -> None:
 
     hub = DevicesHubPage()
     labels = [w.text() for w in hub.findChildren(QLabel)]
+    assert "Devices & Assets" in labels
     assert "Autopilot assignment" in labels
     assert "Device inventory" in labels
     assert "Autopilot device cleanup" in labels
