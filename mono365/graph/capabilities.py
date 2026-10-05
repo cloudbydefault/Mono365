@@ -120,6 +120,18 @@ def scope_for(capability: GraphCapability) -> str:
     return _SCOPES[capability]
 
 
+def all_mono365_graph_scopes() -> tuple[str, ...]:
+    """Delegated Graph scopes for every registered Mono365 capability."""
+
+    return tuple(_SCOPES[capability] for capability in GraphCapability)
+
+
+def deployment_graph_scopes() -> tuple[str, ...]:
+    """Desired Mono365 App Registration delegated permission set."""
+
+    return all_mono365_graph_scopes()
+
+
 def scopes_for(capabilities: set[GraphCapability] | frozenset[GraphCapability]) -> tuple[str, ...]:
     return tuple(
         _SCOPES[capability]

@@ -117,6 +117,11 @@ Deployment identity (`DeploymentConfig` / `deployment.json`) supplies the Entra
 application client ID and allowed tenant ID. Operators sign in with the system
 browser only; the normal Settings UI does not expose GUID entry fields.
 Advanced deployment setup is restricted to administrators preparing an install.
+The Deployment Assistant in that dialog inspects and, with explicit confirmation,
+configures the existing public-client App Registration. It uses a one-shot
+process-scoped Graph PowerShell bootstrap and never adds
+`Application.ReadWrite.All` or `DelegatedPermissionGrant.ReadWrite.All` to the
+Mono365 registration itself.
 
 When deployment identity is absent, Mono365 offers Coco-compatible PowerShell
 test sign-in (`Connect-MgGraph` via `pwsh` and `Microsoft.Graph.Authentication`).

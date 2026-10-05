@@ -99,7 +99,10 @@ execution.
 registration once through **Settings → Advanced deployment setup…** (see
 [docs/entra-app-registration.md](docs/entra-app-registration.md)). Deployment
 identity (tenant ID and client ID) lives in `deployment.json`, not in operator
-settings. Mono365 then uses MSAL with a tenant-specific authority, Python Graph
+settings. The same dialog includes a Deployment Assistant to check the existing
+app registration, add missing delegated Microsoft Graph permissions, and grant
+tenant-wide admin consent through a separate one-shot administrative PowerShell
+session. Mono365 then uses MSAL with a tenant-specific authority, Python Graph
 REST, and wrong-tenant protection.
 
 Mono365 is a desktop public client using MSAL for deployment mode.
