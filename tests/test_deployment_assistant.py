@@ -11,6 +11,7 @@ import pytest
 from mono365.core.deployment import DeploymentConfig
 from mono365.deployment.bootstrap_runner import (
     BOOTSTRAP_SCRIPT_PATH,
+    BootstrapRequest,
     DeploymentBootstrapRunner,
     bootstrap_script_text,
     bootstrap_script_uses_process_scoped_connect,
@@ -32,10 +33,13 @@ from mono365.deployment.models import (
     ReadinessState,
 )
 from mono365.deployment.permission_catalog import (
-    BOOTSTRAP_GRAPH_SCOPES,
+    BOOTSTRAP_MANAGEMENT_SCOPES,
+    BOOTSTRAP_SCOPE_APPLICATION_READWRITE_ALL,
+    BOOTSTRAP_SCOPE_DELEGATED_PERMISSION_GRANT_READWRITE_ALL,
     LOCALHOST_REDIRECT_URI,
     MICROSOFT_GRAPH_APP_ID,
     assert_runtime_excludes_bootstrap_scopes,
+    bootstrap_scopes_for_operation,
     desired_delegated_scopes,
     has_localhost_redirect,
     merge_consent_scope,
@@ -213,7 +217,7 @@ def test_desired_scopes_match_capability_registry() -> None:
     assert "User.Read" in scopes
     assert "RoleEligibilitySchedule.ReadWrite.Directory" in scopes
     assert_runtime_excludes_bootstrap_scopes()
-    for bootstrap in BOOTSTRAP_GRAPH_SCOPES:
+    for bootstrap in BOOTSTRAP_MANAGEMENT_SCOPES:
         assert bootstrap not in scopes
 
 
@@ -450,6 +454,7 @@ def test_consent_creates_service_principal_when_absent() -> None:
     )
     assert runner.grant_kwargs is not None
     assert runner.grant_kwargs["existing_grant_id"] is None
+    assert runner.grant_kwargs["create_service_principal"] is True
     assert readiness.consent.missing == ()
     assert "verified" in readiness.operator_message.casefold()
 
@@ -489,16 +494,108 @@ def test_bootstrap_script_is_process_scoped_and_cleans_up() -> None:
     assert "Disconnect-MgGraph" in text
     assert "ContextScope Process" in text
     assert "finally" in text
-    for scope in BOOTSTRAP_GRAPH_SCOPES:
-        assert scope in text
-    assert "User.Read.All" not in text.split("Connect-MgGraph", 1)[1].split("Get-MgContext", 1)[0]
+    assert "bootstrap_scopes" in text
+    connect_block = text.split("Connect-MgGraph", 1)[1].split("Get-MgContext", 1)[0]
+    assert "Application.ReadWrite.All" not in connect_block
+    assert "DelegatedPermissionGrant.ReadWrite.All" not in connect_block
+    assert "User.Read.All" not in connect_block
+
+
+def test_bootstrap_scopes_inspect_requests_no_write_scope() -> None:
+    scopes = bootstrap_scopes_for_operation("inspect")
+    assert scopes == ("Application.Read.All", "Directory.Read.All")
+    assert BOOTSTRAP_SCOPE_APPLICATION_READWRITE_ALL not in scopes
+    assert BOOTSTRAP_SCOPE_DELEGATED_PERMISSION_GRANT_READWRITE_ALL not in scopes
+    request = BootstrapRequest("inspect", TENANT, CLIENT).to_mapping()
+    assert request["bootstrap_scopes"] == list(scopes)
+
+
+def test_bootstrap_scopes_configure_excludes_consent_write() -> None:
+    scopes = bootstrap_scopes_for_operation("configure_permissions")
+    assert BOOTSTRAP_SCOPE_APPLICATION_READWRITE_ALL in scopes
+    assert "Directory.Read.All" in scopes
+    assert BOOTSTRAP_SCOPE_DELEGATED_PERMISSION_GRANT_READWRITE_ALL not in scopes
+    request = BootstrapRequest(
+        "configure_permissions",
+        TENANT,
+        CLIENT,
+        extra={"application_object_id": APP_OBJECT},
+    ).to_mapping()
+    assert BOOTSTRAP_SCOPE_DELEGATED_PERMISSION_GRANT_READWRITE_ALL not in request[
+        "bootstrap_scopes"
+    ]
+
+
+def test_bootstrap_scopes_consent_existing_sp_no_app_readwrite() -> None:
+    scopes = bootstrap_scopes_for_operation("grant_consent", create_service_principal=False)
+    assert BOOTSTRAP_SCOPE_DELEGATED_PERMISSION_GRANT_READWRITE_ALL in scopes
+    assert "Application.Read.All" in scopes
+    assert BOOTSTRAP_SCOPE_APPLICATION_READWRITE_ALL not in scopes
+    request = BootstrapRequest(
+        "grant_consent",
+        TENANT,
+        CLIENT,
+        extra={"create_service_principal": False},
+    ).to_mapping()
+    assert BOOTSTRAP_SCOPE_APPLICATION_READWRITE_ALL not in request["bootstrap_scopes"]
+
+
+def test_bootstrap_scopes_consent_create_sp_includes_app_readwrite() -> None:
+    scopes = bootstrap_scopes_for_operation("grant_consent", create_service_principal=True)
+    assert BOOTSTRAP_SCOPE_APPLICATION_READWRITE_ALL in scopes
+    request = BootstrapRequest(
+        "grant_consent",
+        TENANT,
+        CLIENT,
+        extra={"create_service_principal": True},
+    ).to_mapping()
+    assert BOOTSTRAP_SCOPE_APPLICATION_READWRITE_ALL in request["bootstrap_scopes"]
+
+
+def test_bootstrap_request_scopes_written_for_file_runner(tmp_path: Path) -> None:
+    captured: list[dict[str, object]] = []
+
+    def subprocess_runner(command: list[str], timeout: float | None = None) -> _Process:
+        if command and "Get-Module" in command[-1]:
+            return _Process(0)
+        if "-File" in command:
+            request_path = Path(command[command.index("-RequestPath") + 1])
+            captured.append(json.loads(request_path.read_text(encoding="utf-8")))
+            result_path = Path(command[command.index("-ResultPath") + 1])
+            result_path.write_text(
+                json.dumps(
+                    {
+                        "ok": True,
+                        "disconnected": True,
+                        "authenticated_tenant_id": TENANT,
+                        "application": None,
+                        "graph_scope_catalog": [],
+                        "permission_grants": [],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            return _Process(0)
+        return _Process(1)
+
+    runner = DeploymentBootstrapRunner(
+        pwsh_executable="pwsh",
+        subprocess_runner=subprocess_runner,  # type: ignore[arg-type]
+        script_path=BOOTSTRAP_SCRIPT_PATH,
+    )
+    runner.pwsh_available = lambda: True  # type: ignore[method-assign]
+    runner.inspect(expected_tenant_id=TENANT, client_id=CLIENT)
+    assert captured[0]["bootstrap_scopes"] == [
+        "Application.Read.All",
+        "Directory.Read.All",
+    ]
 
 
 def test_runtime_app_never_receives_bootstrap_permissions() -> None:
     assert_runtime_excludes_bootstrap_scopes()
     source = Path("mono365/graph/capabilities.py").read_text(encoding="utf-8")
-    assert "Application.ReadWrite.All" not in source
-    assert "DelegatedPermissionGrant.ReadWrite.All" not in source
+    for scope in BOOTSTRAP_MANAGEMENT_SCOPES:
+        assert scope not in source
 
 
 def test_forbidden_maps_to_role_message_not_inferred_role(tmp_path: Path) -> None:

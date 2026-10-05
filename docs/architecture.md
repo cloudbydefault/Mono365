@@ -119,9 +119,11 @@ browser only; the normal Settings UI does not expose GUID entry fields.
 Advanced deployment setup is restricted to administrators preparing an install.
 The Deployment Assistant in that dialog inspects and, with explicit confirmation,
 configures the existing public-client App Registration. It uses a one-shot
-process-scoped Graph PowerShell bootstrap and never adds
-`Application.ReadWrite.All` or `DelegatedPermissionGrant.ReadWrite.All` to the
-Mono365 registration itself.
+process-scoped Graph PowerShell bootstrap with operation-specific least-privilege
+management scopes. Those scopes (including `Application.Read.All`,
+`Application.ReadWrite.All`, `Directory.Read.All`, and
+`DelegatedPermissionGrant.ReadWrite.All`) are never added to the Mono365
+registration itself.
 
 When deployment identity is absent, Mono365 offers Coco-compatible PowerShell
 test sign-in (`Connect-MgGraph` via `pwsh` and `Microsoft.Graph.Authentication`).

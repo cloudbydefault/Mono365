@@ -175,6 +175,7 @@ class DeploymentAssistantService:
             graph_service_principal_id=plan.graph_service_principal_id,
             scope=plan.merged_scope,
             existing_grant_id=plan.existing_grant_id,
+            create_service_principal=not plan.service_principal_present,
         )
         return verify_consent_readback(write, deployment, payload)
 

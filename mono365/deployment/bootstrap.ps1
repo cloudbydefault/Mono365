@@ -228,8 +228,13 @@ try {
 
     Import-Module Microsoft.Graph.Authentication
 
+    $bootstrapScopes = @($request['bootstrap_scopes'])
+    if ($bootstrapScopes.Count -eq 0) {
+        throw 'Deployment Assistant bootstrap_scopes are required.'
+    }
+
     Connect-MgGraph `
-        -Scopes 'Application.ReadWrite.All','DelegatedPermissionGrant.ReadWrite.All' `
+        -Scopes $bootstrapScopes `
         -ContextScope Process `
         -NoWelcome
 

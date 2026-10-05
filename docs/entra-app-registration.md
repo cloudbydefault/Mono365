@@ -73,10 +73,11 @@ After registration, create Mono365 deployment configuration:
    - **Grant admin consent…** (typed `GRANT CONSENT` confirmation; separate from adding permissions)
 
 The Deployment Assistant does **not** create the App Registration. It uses a
-one-shot administrative Microsoft Graph PowerShell sign-in
-(`Application.ReadWrite.All` and `DelegatedPermissionGrant.ReadWrite.All` on the
-Graph PowerShell client only) to inspect and, when confirmed, update the existing
-Mono365 public-client registration. Those bootstrap scopes are **never** added to
+one-shot administrative Microsoft Graph PowerShell sign-in with **operation-specific**
+least-privilege scopes on the Graph PowerShell client only (for example
+`Application.Read.All` + `Directory.Read.All` for read-only check, `Application.ReadWrite.All`
+only when configuring the app registration, and `DelegatedPermissionGrant.ReadWrite.All`
+only when granting admin consent). Those management scopes are **never** added to
 the Mono365 app. The bootstrap session is process-scoped and always disconnected;
 tokens are not written to disk, logs, or settings.
 

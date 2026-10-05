@@ -24,7 +24,7 @@ from mono365.deployment.models import (
     ResourceAccessEntry,
     ResourceAccessItem,
 )
-from mono365.deployment.permission_catalog import BOOTSTRAP_GRAPH_SCOPES
+from mono365.deployment.permission_catalog import bootstrap_scopes_for_operation
 from mono365.deployment.sanitization import (
     INSUFFICIENT_PRIVILEGE_MESSAGE,
     payload_contains_token_fields,
@@ -63,6 +63,12 @@ class BootstrapRequest:
         }
         if self.extra:
             payload.update(dict(self.extra))
+        payload["bootstrap_scopes"] = list(
+            bootstrap_scopes_for_operation(
+                self.operation,
+                create_service_principal=bool(payload.get("create_service_principal")),
+            )
+        )
         return payload
 
 
@@ -168,6 +174,7 @@ class DeploymentBootstrapRunner:
         graph_service_principal_id: str,
         scope: str,
         existing_grant_id: str | None,
+        create_service_principal: bool = False,
     ) -> BootstrapWritePayload:
         payload = self._run(
             BootstrapRequest(
@@ -178,6 +185,7 @@ class DeploymentBootstrapRunner:
                     "graph_service_principal_id": graph_service_principal_id,
                     "scope": scope,
                     "existing_grant_id": existing_grant_id,
+                    "create_service_principal": create_service_principal,
                 },
             )
         )
@@ -277,7 +285,8 @@ def bootstrap_script_uses_process_scoped_connect() -> bool:
         "Connect-MgGraph" in text
         and "ContextScope Process" in text
         and "Disconnect-MgGraph" in text
-        and all(scope in text for scope in BOOTSTRAP_GRAPH_SCOPES)
+        and "bootstrap_scopes" in text
+        and "-Scopes $bootstrapScopes" in text
     )
 
 

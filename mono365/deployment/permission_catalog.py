@@ -15,11 +15,47 @@ from mono365.deployment.models import (
 
 MICROSOFT_GRAPH_APP_ID = "00000003-0000-0000-c000-000000000000"
 LOCALHOST_REDIRECT_URI = "http://localhost"
-BOOTSTRAP_GRAPH_SCOPES = (
-    "Application.ReadWrite.All",
-    "DelegatedPermissionGrant.ReadWrite.All",
+BOOTSTRAP_SCOPE_APPLICATION_READ_ALL = "Application.Read.All"
+BOOTSTRAP_SCOPE_APPLICATION_READWRITE_ALL = "Application.ReadWrite.All"
+BOOTSTRAP_SCOPE_DIRECTORY_READ_ALL = "Directory.Read.All"
+BOOTSTRAP_SCOPE_DELEGATED_PERMISSION_GRANT_READWRITE_ALL = (
+    "DelegatedPermissionGrant.ReadWrite.All"
+)
+BOOTSTRAP_MANAGEMENT_SCOPES = (
+    BOOTSTRAP_SCOPE_APPLICATION_READ_ALL,
+    BOOTSTRAP_SCOPE_APPLICATION_READWRITE_ALL,
+    BOOTSTRAP_SCOPE_DIRECTORY_READ_ALL,
+    BOOTSTRAP_SCOPE_DELEGATED_PERMISSION_GRANT_READWRITE_ALL,
 )
 CONSENT_TYPE_ALL_PRINCIPALS = "AllPrincipals"
+
+
+def bootstrap_scopes_for_operation(
+    operation: str,
+    *,
+    create_service_principal: bool = False,
+) -> tuple[str, ...]:
+    """Least-privilege Graph PowerShell scopes for a Deployment Assistant operation."""
+
+    if operation == "inspect":
+        return (
+            BOOTSTRAP_SCOPE_APPLICATION_READ_ALL,
+            BOOTSTRAP_SCOPE_DIRECTORY_READ_ALL,
+        )
+    if operation == "configure_permissions":
+        return (
+            BOOTSTRAP_SCOPE_APPLICATION_READWRITE_ALL,
+            BOOTSTRAP_SCOPE_DIRECTORY_READ_ALL,
+        )
+    if operation == "grant_consent":
+        scopes = [
+            BOOTSTRAP_SCOPE_DELEGATED_PERMISSION_GRANT_READWRITE_ALL,
+            BOOTSTRAP_SCOPE_APPLICATION_READ_ALL,
+        ]
+        if create_service_principal:
+            scopes.append(BOOTSTRAP_SCOPE_APPLICATION_READWRITE_ALL)
+        return tuple(scopes)
+    raise ValueError(f"Unknown bootstrap operation: {operation}")
 
 
 def desired_delegated_scopes() -> tuple[str, ...]:
@@ -28,7 +64,7 @@ def desired_delegated_scopes() -> tuple[str, ...]:
 
 def assert_runtime_excludes_bootstrap_scopes() -> None:
     desired = {scope.casefold() for scope in desired_delegated_scopes()}
-    for scope in BOOTSTRAP_GRAPH_SCOPES:
+    for scope in BOOTSTRAP_MANAGEMENT_SCOPES:
         if scope.casefold() in desired:
             raise RuntimeError(
                 f"Runtime Mono365 app must not request bootstrap scope {scope}."
