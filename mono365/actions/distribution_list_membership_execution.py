@@ -1,4 +1,4 @@
-"""Batch execution for Distribution List membership adds."""
+"""Batch execution for Distribution List membership add/remove."""
 
 from __future__ import annotations
 
@@ -7,6 +7,8 @@ import time
 from mono365.actions.distribution_list_membership import (
     ADD_STEP_LABEL,
     GATE_BLOCK_MESSAGE,
+    REMOVE_STEP_LABEL,
+    DistributionListMembershipChangeKind,
     DistributionListMembershipMutation,
     DistributionListMembershipScope,
     membership_target_object_id,
@@ -15,11 +17,17 @@ from mono365.actions.distribution_list_membership_gate import (
     run_distribution_list_membership_gate,
 )
 from mono365.actions.operations_distribution_list_membership import (
-    execute_distribution_list_membership_add,
+    execute_distribution_list_membership_change,
 )
 from mono365.actions.plan import ActionTargetResult, TargetOutcome, VerificationState
 from mono365.actions.targets import ActionTarget, ActionTargetOrigin
 from mono365.exchange.session import ExchangeSessionService
+
+
+def _step_label(mutation: DistributionListMembershipMutation) -> str:
+    if mutation.change_kind is DistributionListMembershipChangeKind.REMOVE:
+        return REMOVE_STEP_LABEL
+    return ADD_STEP_LABEL
 
 
 def _target_for_mutation(mutation: DistributionListMembershipMutation) -> ActionTarget:
@@ -28,6 +36,7 @@ def _target_for_mutation(mutation: DistributionListMembershipMutation) -> Action
         object_id=membership_target_object_id(
             mutation.group.exchange_identity,
             mutation.user.object_id,
+            mutation.change_kind,
         ),
         display_name=mutation.group.display_name,
         user_principal_name=mutation.user.user_principal_name,
@@ -60,10 +69,10 @@ def execute_distribution_list_membership_scope(
                 target=_target_for_mutation(mutation),
                 outcome=TargetOutcome.BLOCKED,
                 verification=VerificationState.NOT_APPLICABLE,
-                requested_change=ADD_STEP_LABEL,
+                requested_change=_step_label(mutation),
                 pre_state="—",
                 safe_error=message,
-                step_label=ADD_STEP_LABEL,
+                step_label=_step_label(mutation),
             )
             for mutation in scope.mutations
         )
@@ -72,20 +81,21 @@ def execute_distribution_list_membership_scope(
     results: list[ActionTargetResult] = []
     systemic_stop = False
     for mutation in live_scope.mutations:
+        label = _step_label(mutation)
         if systemic_stop:
             results.append(
                 ActionTargetResult(
                     target=_target_for_mutation(mutation),
                     outcome=TargetOutcome.SKIPPED,
                     verification=VerificationState.NOT_APPLICABLE,
-                    requested_change=ADD_STEP_LABEL,
+                    requested_change=label,
                     pre_state="—",
                     safe_error="Execution stopped after an ambiguous Exchange failure.",
-                    step_label=ADD_STEP_LABEL,
+                    step_label=label,
                 )
             )
             continue
-        result = execute_distribution_list_membership_add(
+        result = execute_distribution_list_membership_change(
             _target_for_mutation(mutation),
             mutation,
             exchange,

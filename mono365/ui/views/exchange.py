@@ -38,8 +38,8 @@ class ExchangeHubPage(QWidget):
         )
         dl_card = self._utility_card(
             "Distribution List members",
-            "Add users as members of Exchange distribution lists and supported "
-            "mail-enabled security groups.",
+            "Add or remove users as members of Exchange distribution lists and "
+            "supported mail-enabled security groups.",
             enabled=True,
             handler=self.distribution_list_permissions_requested.emit,
         )

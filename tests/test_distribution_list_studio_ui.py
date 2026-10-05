@@ -255,7 +255,7 @@ def test_main_window_dl_open_launches_studio(tmp_path: Path, qapp) -> None:
     window._open_distribution_list_permission_studio()
     assert window._dl_membership_studio.isVisible()
     assert window._dl_membership_studio.windowTitle() == "Distribution List Membership"
-    assert "Add users to Exchange distribution lists" in window._dl_membership_studio._subtitle.text()
+    assert "Add or remove users on Exchange distribution lists" in window._dl_membership_studio._subtitle.text()
     assert not window._exchange_studio.isVisible()
     window._dl_membership_studio.close()
     window.close()

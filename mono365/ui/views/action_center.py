@@ -290,7 +290,7 @@ class ActionCenterView(QWidget):
             )
         elif plan.action_id == ACTION_MANAGE_DISTRIBUTION_LIST_MEMBERS:
             self._note.setText(
-                "Adds users as members of Exchange distribution lists. "
+                "Adds or removes users as members of Exchange distribution lists. "
                 "Send As and Send on Behalf are not changed."
             )
         elif plan.action_id == "identity.revoke_sessions":
@@ -569,7 +569,7 @@ def _execute_idle_label(action_id: str, *, wipe: bool) -> str:
     if action_id == ACTION_DEREGISTER_AUTOPILOT_DEVICES:
         return "Deregister Autopilot devices"
     if action_id == ACTION_MANAGE_DISTRIBUTION_LIST_MEMBERS:
-        return "Add members"
+        return "Apply membership changes"
     return "Execute action"
 
 
@@ -579,7 +579,7 @@ def _execute_busy_label(action_id: str) -> str:
     if action_id == ACTION_DEREGISTER_AUTOPILOT_DEVICES:
         return "Deregistering…"
     if action_id == ACTION_MANAGE_DISTRIBUTION_LIST_MEMBERS:
-        return "Adding members…"
+        return "Applying membership changes…"
     return "Executing…"
 
 
@@ -587,8 +587,11 @@ def _verification_label(result: ActionTargetResult) -> str:
     if result.outcome is TargetOutcome.SKIPPED:
         return "Skipped"
     if result.outcome is TargetOutcome.NO_CHANGE:
-        if (result.requested_change or result.step_label) == "Already a member":
+        label = result.requested_change or result.step_label
+        if label == "Already a member":
             return "Already a member"
+        if label == "Already not a member":
+            return "Already not a member"
         return "Already disabled / no change"
     if result.verification is VerificationState.VERIFIED_SUCCESS:
         return "Verified success"

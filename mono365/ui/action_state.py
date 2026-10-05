@@ -613,7 +613,8 @@ class ActionFlowController(QObject):
                 self._exchange,
                 tenant_id=session.tenant_id,
                 graph_generation=self._graph.generation,
-                groups=request.groups,
+                add_groups=getattr(request, "add_groups", ()) or getattr(request, "groups", ()),
+                remove_groups=getattr(request, "remove_groups", ()),
                 users=members,
             )
             if prepared.block_message or prepared.scope is None:

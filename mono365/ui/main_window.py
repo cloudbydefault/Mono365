@@ -260,6 +260,12 @@ class MainWindow(QMainWindow):
         self._exchange_group_search = ExchangeDistributionGroupSearchController(
             self._exchange_service,
         )
+        self._dl_add_group_search = ExchangeDistributionGroupSearchController(
+            self._exchange_service,
+        )
+        self._dl_remove_group_search = ExchangeDistributionGroupSearchController(
+            self._exchange_service,
+        )
         self._exchange_view.shared_mailbox_permissions_view.bind_services(
             graph_service,
             self._exchange_service,
@@ -301,7 +307,10 @@ class MainWindow(QMainWindow):
             self._exchange_upn_resolver,
             self._exchange_delegate_search,
         )
-        self._dl_membership_studio.bind_group_search(self._exchange_group_search)
+        self._dl_membership_studio.bind_group_search(
+            self._dl_add_group_search,
+            self._dl_remove_group_search,
+        )
         self._dl_membership_studio.review_requested.connect(
             self._studio_review_distribution_list_members
         )
