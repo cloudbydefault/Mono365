@@ -67,6 +67,27 @@ After registration, create Mono365 deployment configuration:
 2. Choose **Advanced deployment setup…**
 3. Enter optional organization name, tenant ID, and application (client) ID.
 4. Save deployment configuration.
+5. Use **Deployment readiness** in the same dialog:
+   - **Check configuration** (read-only)
+   - **Configure missing permissions** (typed `CONFIGURE APP` confirmation)
+   - **Grant admin consent…** (typed `GRANT CONSENT` confirmation; separate from adding permissions)
+
+The Deployment Assistant does **not** create the App Registration. It uses a
+one-shot administrative Microsoft Graph PowerShell sign-in with **operation-specific**
+least-privilege scopes on the Graph PowerShell client only (for example
+`Application.Read.All` + `Directory.Read.All` for read-only check, `Application.ReadWrite.All`
+only when configuring the app registration, and `DelegatedPermissionGrant.ReadWrite.All`
+only when granting admin consent). Those management scopes are **never** added to
+the Mono365 app. The bootstrap session is process-scoped and always disconnected;
+tokens are not written to disk, logs, or settings.
+
+Desired delegated Microsoft Graph permissions come from
+`mono365.graph.capabilities` (`deployment_graph_scopes()`), not a second hardcoded
+list. Extra permissions already on the app are preserved and reported as
+additional. Success requires Graph readback, not merely an accepted PATCH.
+
+After permissions or consent change, sign out of Mono365 and sign in again so
+the runtime MSAL session can acquire the new scopes.
 
 Normal operators then use only **Sign in with Microsoft**. They do not type
 tenant or client GUIDs in the main UI.

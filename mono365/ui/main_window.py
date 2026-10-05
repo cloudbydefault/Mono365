@@ -882,7 +882,13 @@ class MainWindow(QMainWindow):
             return None
 
     def _open_deployment_setup(self, _checked: bool = False) -> None:
-        dialog = DeploymentSetupDialog(self._deployment, self)
+        connected = self._graph_controller.service.connection.session is not None
+        dialog = DeploymentSetupDialog(
+            self._deployment,
+            self,
+            graph_connected=connected,
+        )
+        dialog.reconnect_requested.connect(self._handle_deployment_reconnect)
         if dialog.exec() != dialog.DialogCode.Accepted:
             return
         deployment = dialog.deployment
@@ -897,6 +903,10 @@ class MainWindow(QMainWindow):
             return
         self._apply_deployment(deployment)
         self._exchange_controller.disconnect_exchange()
+
+    def _handle_deployment_reconnect(self) -> None:
+        self._handle_graph_sign_out()
+        self._graph_controller.connect_graph()
 
     def _apply_deployment(self, deployment: DeploymentConfig) -> None:
         previous_identity = deployment_identity(self._deployment)
