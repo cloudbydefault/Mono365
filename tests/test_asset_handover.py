@@ -559,6 +559,25 @@ def test_finalize_failure_removes_orphan_pdf(tmp_path: Path) -> None:
     assert list((tmp_path / "pdfs").glob("*.pdf")) == [keeper]
 
 
+def test_activity_log_failure_does_not_fail_record(tmp_path: Path) -> None:
+    log_marker = tmp_path / "activity.jsonl"
+    log_marker.mkdir()
+    service = AssetHandoverService(
+        AssetHandoverStore(tmp_path / "asset_handover.sqlite3"),
+        tmp_path / "pdfs",
+        pdf_writer=_stub_pdf,
+        activity_log=log_marker,
+    )
+    event = _record(service, _draft((item_accessory("Charger"),)))
+    assert len(service.store.list_events()) == 1
+    assert event.document_status == DOCUMENT_GENERATED
+    assert event.document_sha256
+    assert event.generated_pdf_path
+    pdf = Path(event.generated_pdf_path)
+    assert pdf.exists()
+    assert event.document_sha256 == sha256_file(pdf)
+
+
 def test_live_user_profile_fields() -> None:
     user = LiveUser(
         id="id-1",

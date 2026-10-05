@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
@@ -32,6 +33,8 @@ from mono365.asset_handover.pdf import write_handover_pdf
 from mono365.asset_handover.store import AssetHandoverStore, utc_now_iso
 
 PdfWriter = Callable[..., None]
+
+logger = logging.getLogger(__name__)
 
 
 def item_from_intune_device(device, *, quantity: int = 1) -> HandoverItemDraft:
@@ -350,18 +353,33 @@ class AssetHandoverService:
                 )
 
     def _log_activity(self, event: HandoverEvent) -> None:
+        """Optional JSONL marker; failures must not affect the custody ledger."""
+
         if self._activity_log is None:
             return
-        self._activity_log.parent.mkdir(parents=True, exist_ok=True)
-        payload = {
-            "kind": "asset_handover",
-            "message": "Asset handover record created",
-            "event_id": event.event_id,
-            "event_type": event.event_type,
-            "created_at": datetime.now(timezone.utc).isoformat(),
-        }
-        with self._activity_log.open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps(payload) + "\n")
+        try:
+            self._activity_log.parent.mkdir(parents=True, exist_ok=True)
+            payload = {
+                "kind": "asset_handover",
+                "message": "Asset handover record created",
+                "event_id": event.event_id,
+                "event_type": event.event_type,
+                "created_at": datetime.now(timezone.utc).isoformat(),
+            }
+            with self._activity_log.open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps(payload) + "\n")
+        except OSError as error:
+            logger.warning(
+                "Asset handover activity log write failed for event %s: %s",
+                event.event_id,
+                error,
+            )
+        except (TypeError, ValueError) as error:
+            logger.warning(
+                "Asset handover activity log serialization failed for event %s: %s",
+                event.event_id,
+                error,
+            )
 
 
 def _materialize_item(event_id: str, draft: HandoverItemDraft) -> HandoverItem:
