@@ -1,4 +1,8 @@
-# Mono365
+<p align="center">
+  <img src="mono365/resources/icons/mono365.png" width="150" alt="Mono365">
+</p>
+
+<h1 align="center">Mono365</h1>
 
 Mono365 is a cross-platform desktop operations console for Microsoft 365
 administrators. It is a greenfield project focused on live administration and
@@ -147,6 +151,20 @@ Run the quality checks locally:
 python -m compileall mono365 tests run.py
 pytest -q
 ```
+
+## Application branding icons
+
+Bundled icons live under `mono365/resources/icons/`:
+
+| File | Purpose |
+| --- | --- |
+| `mono365.png` | Runtime Qt / general-purpose application icon (`QApplication.setWindowIcon`) |
+| `mono365.icns` | Future macOS `.app` bundle icon when Mono365 is packaged natively |
+| `mono365.ico` | Future Windows executable and installer icon |
+
+When you run Mono365 from source with `python run.py`, macOS may still show the
+Python interpreter in the Dock. A packaged `.app` that embeds `mono365.icns` is
+what guarantees the Finder/Dock branding in production.
 
 ## Runtime data
 
