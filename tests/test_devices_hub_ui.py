@@ -34,6 +34,7 @@ def test_devices_hub_exists(qapp) -> None:
     assert "Device inventory" in labels
     assert "Autopilot device cleanup" in labels
     assert "Intune device cleanup" in labels
+    assert "Asset Handover" in labels
 
 
 def test_inventory_reachable(qapp) -> None:
@@ -61,7 +62,7 @@ def test_cleanup_cards_enabled(qapp) -> None:
     open_buttons = [
         button for button in hub.findChildren(QPushButton) if button.text() == "Open"
     ]
-    assert len(open_buttons) == 4
+    assert len(open_buttons) == 5
     assert all(button.isEnabled() for button in open_buttons)
 
 

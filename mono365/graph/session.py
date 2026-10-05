@@ -104,6 +104,11 @@ class GraphSessionService:
             raise GraphNotConnectedError("Not connected to Microsoft Graph.")
         return GraphUsers(self._client)
 
+    def graph_devices(self) -> GraphDevices:
+        if self._client is None:
+            raise GraphNotConnectedError("Not connected to Microsoft Graph.")
+        return GraphDevices(self._client)
+
     def mutation_client(self) -> GraphMutationClient:
         if self._auth is None:
             raise GraphNotConnectedError("Not connected to Microsoft Graph.")

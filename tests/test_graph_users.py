@@ -49,6 +49,9 @@ def test_find_by_display_name_uses_exact_filter_and_select() -> None:
     params = kwargs["params"]
     assert params["$filter"] == "displayName eq 'Jonathan DUTHIL'"
     assert "displayName" in params["$select"]
+    assert "department" in params["$select"]
+    assert "companyName" in params["$select"]
+    assert "jobTitle" in params["$select"]
     assert params["$top"] == "10"
     assert kwargs["headers"]["Authorization"].startswith("Bearer ")
 

@@ -46,6 +46,14 @@ class AppPaths:
     def activity_audit_file(self) -> Path:
         return self.config / "activity_audit.jsonl"
 
+    @property
+    def asset_handover_database(self) -> Path:
+        return self.root / "asset_handover.sqlite3"
+
+    @property
+    def asset_handover_dir(self) -> Path:
+        return self.root / "asset_handover"
+
     def ensure_directories(self) -> None:
         """Create the runtime directory layout when the application starts."""
 

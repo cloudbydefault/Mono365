@@ -27,13 +27,15 @@ class DevicesHubPage(QWidget):
     autopilot_assignment_requested = pyqtSignal()
     autopilot_cleanup_requested = pyqtSignal()
     intune_cleanup_requested = pyqtSignal()
+    asset_handover_requested = pyqtSignal()
 
     def __init__(self) -> None:
         super().__init__()
         title = QLabel("Devices")
         title.setObjectName("PageTitle")
         description = QLabel(
-            "Device inventory, Autopilot assignment, and live cleanup review."
+            "Device inventory, Autopilot assignment, live cleanup review, "
+            "and asset handover custody tracking."
         )
         description.setObjectName("Muted")
         description.setWordWrap(True)
@@ -61,6 +63,12 @@ class DevicesHubPage(QWidget):
             self.intune_cleanup_requested.emit,
             enabled=True,
         )
+        asset_handover_card = self._utility_card(
+            "Asset Handover",
+            "Track equipment supplied to and returned by users, with signed PDF records.",
+            self.asset_handover_requested.emit,
+            enabled=True,
+        )
         layout = QVBoxLayout(self)
         layout.setContentsMargins(32, 30, 32, 30)
         layout.setSpacing(12)
@@ -70,6 +78,7 @@ class DevicesHubPage(QWidget):
         layout.addWidget(autopilot_cleanup_card)
         layout.addWidget(intune_cleanup_card)
         layout.addWidget(inventory_card)
+        layout.addWidget(asset_handover_card)
         layout.addStretch()
 
     def _utility_card(self, title: str, detail: str, handler, *, enabled: bool) -> QFrame:
@@ -93,7 +102,9 @@ class DevicesHubPage(QWidget):
 
 
 class DevicesView(QWidget):
-    """Stacked Devices hub, inventory, and Autopilot assignment."""
+    """Stacked Devices hub, inventory, Autopilot assignment, and handover."""
+
+    asset_handover_requested = pyqtSignal()
 
     def __init__(
         self,
@@ -124,6 +135,7 @@ class DevicesView(QWidget):
         self._hub.autopilot_assignment_requested.connect(self.open_autopilot_assignment)
         self._hub.autopilot_cleanup_requested.connect(self.open_autopilot_cleanup)
         self._hub.intune_cleanup_requested.connect(self.open_intune_cleanup)
+        self._hub.asset_handover_requested.connect(self.asset_handover_requested.emit)
         self.device_inventory_view.back_requested.connect(self._leave_inventory)
         self.autopilot_assignment_view.back_requested.connect(
             self._leave_autopilot_assignment
