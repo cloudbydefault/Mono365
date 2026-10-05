@@ -58,7 +58,13 @@ Status definitions:
 
 ## Administrative utilities
 
-- Asset Handover — **PLANNED** and explicitly in Mono365 scope
+- Asset Handover — **IMPLEMENTED** (v0.25: local SQLite custody ledger;
+  immutable Supply and Return events; outstanding asset tracking derived from
+  Supply minus Return; live Graph user and Intune managed-device resolution
+  with manual fallback; searchable history; handwritten and typed signatures;
+  signed PDFs with SHA-256 evidence. Improves on Coco with append-only events,
+  outstanding custody, live resolution, searchable history, and signed PDFs.
+  Read-only against Graph / Intune — no tenant mutation, no Jira or ServiceNow.)
 - Resolve UPNs — **IMPLEMENTED** (standalone Tools utility: paste display names /
   UPNs / emails / object IDs, bulk exact live Graph resolution, assisted review
   for unresolved rows, copy UPNs or tab-separated input→UPN mapping; distinct from

@@ -11,7 +11,7 @@ from mono365.graph.models import LiveUser
 
 _SELECT = (
     "id,displayName,userPrincipalName,mail,accountEnabled,userType,"
-    "externalUserState,onPremisesSyncEnabled"
+    "externalUserState,onPremisesSyncEnabled,department,companyName,jobTitle"
 )
 
 
@@ -141,6 +141,9 @@ def _live_user(payload: dict[str, object]) -> LiveUser:
             if isinstance(payload.get("onPremisesSyncEnabled"), bool)
             else None
         ),
+        department=_text(payload.get("department")),
+        company_name=_text(payload.get("companyName")),
+        job_title=_text(payload.get("jobTitle")),
     )
 
 

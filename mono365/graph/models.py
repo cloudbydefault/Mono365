@@ -83,6 +83,9 @@ class LiveUser:
     user_type: str | None
     external_user_state: str | None = None
     on_premises_sync_enabled: bool | None = None
+    department: str | None = None
+    company_name: str | None = None
+    job_title: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

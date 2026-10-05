@@ -109,6 +109,9 @@ from mono365.ui.upn_resolver_state import UpnResolverController
 from mono365.ui.views.tools import ToolsView
 from mono365.ui.views.devices import DevicesView
 from mono365.ui.views.exchange import ExchangeView
+from mono365.ui.asset_handover_studio import AssetHandoverStudio
+from mono365.asset_handover.store import AssetHandoverStore
+from mono365.asset_handover.service import AssetHandoverService
 from mono365.ui.views.groups import GroupsView
 from mono365.ui.views.home import HomeView
 from mono365.ui.views.identities import IdentitiesView
@@ -251,6 +254,7 @@ class MainWindow(QMainWindow):
         self._devices_view.intune_cleanup_view.review_requested.connect(
             self._review_intune_device_delete
         )
+        self._devices_view.asset_handover_requested.connect(self._open_asset_handover)
         self._exchange_view = ExchangeView()
         self._exchange_upn_resolver = UpnResolverController(graph_service)
         self._exchange_delegate_search = ExchangeDelegateSearchController(
@@ -647,6 +651,23 @@ class MainWindow(QMainWindow):
                     "retire",
                     "wipe",
                     "serial",
+                ),
+            )
+        )
+        self._commands.register(
+            Command(
+                command_id="devices.asset_handover",
+                label="Asset Handover",
+                handler=self._open_asset_handover,
+                keywords=(
+                    "device",
+                    "asset",
+                    "handover",
+                    "supply",
+                    "return",
+                    "custody",
+                    "pdf",
+                    "signature",
                 ),
             )
         )
@@ -1648,6 +1669,29 @@ class MainWindow(QMainWindow):
     def _open_intune_cleanup(self) -> None:
         self.navigate_to("devices")
         self._devices_view.open_intune_cleanup()
+
+    def _open_asset_handover(self) -> None:
+        self.navigate_to("devices")
+        store = AssetHandoverStore(self._paths.asset_handover_database)
+        service = AssetHandoverService(
+            store,
+            self._paths.asset_handover_dir / "pdfs",
+            activity_log=self._paths.activity_audit_file,
+        )
+        graph_service = self._graph_controller.service
+        session = graph_service.session
+        operator = session.operator if session is not None else None
+        studio = AssetHandoverStudio(
+            service,
+            graph=graph_service if session is not None else None,
+            handover_dir=self._paths.asset_handover_dir,
+            tenant_id=session.tenant_id if session is not None else None,
+            operator_object_id=operator.object_id if operator is not None else None,
+            operator_upn=operator.user_principal_name if operator is not None else None,
+            operator_display_name=operator.display_name if operator is not None else None,
+            parent=self,
+        )
+        studio.exec()
 
     def _on_manage_membership_users_changed(self) -> None:
         plan = self._action_flow.plan

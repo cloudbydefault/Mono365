@@ -95,6 +95,47 @@ class GraphDevices:
             raise _IncompleteManagedQuery()
         return _exact_managed_matches(rows, "user_principal_name", needle)
 
+    def search_managed(
+        self,
+        query: str,
+        *,
+        limit: int = 25,
+    ) -> tuple[LiveManagedDevice, ...]:
+        """Read-only Intune inventory search by name, serial, model, or UPN."""
+
+        needle = query.strip()
+        if not needle:
+            return ()
+        cap = max(1, min(limit, 50))
+        seen: dict[str, LiveManagedDevice] = {}
+
+        for finder in (
+            self.find_managed_by_serial,
+            self.find_managed_by_device_name,
+            self.find_managed_by_upn,
+        ):
+            try:
+                for device in finder(needle):
+                    seen[device.id] = device
+            except IncompleteManagedQuery:
+                continue
+            if len(seen) >= cap:
+                return tuple(list(seen.values())[:cap])
+
+        escaped = _escape_odata_literal(needle)
+        for expr in (
+            f"startsWith(deviceName,'{escaped}')",
+            f"startsWith(serialNumber,'{escaped}')",
+            f"startsWith(model,'{escaped}')",
+            f"startsWith(userPrincipalName,'{escaped}')",
+        ):
+            rows, _complete = self._fetch_managed_filtered(expr)
+            for device in rows:
+                seen[device.id] = device
+                if len(seen) >= cap:
+                    return tuple(list(seen.values())[:cap])
+        return tuple(list(seen.values())[:cap])
+
     def find_autopilot_by_serial(
         self,
         serial: str,
