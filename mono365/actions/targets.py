@@ -49,4 +49,10 @@ class ActionTarget:
                 and self.exchange_delegate_identity is not None
                 and self.exchange_permission_kind is not None
             )
+        if self.target_type == "exchange_group_membership":
+            return (
+                self.exchange_mailbox_identity is not None
+                and self.exchange_delegate_identity is not None
+                and self.object_id is not None
+            )
         return self.live_user is not None and self.object_id is not None

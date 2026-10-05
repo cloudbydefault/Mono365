@@ -37,9 +37,9 @@ class ExchangeHubPage(QWidget):
             handler=self.shared_mailbox_permissions_requested.emit,
         )
         dl_card = self._utility_card(
-            "Distribution List permissions",
-            "Grant or remove Send As and Send on Behalf for distribution lists "
-            "and mail-enabled security groups.",
+            "Distribution List members",
+            "Add users as members of Exchange distribution lists and supported "
+            "mail-enabled security groups.",
             enabled=True,
             handler=self.distribution_list_permissions_requested.emit,
         )

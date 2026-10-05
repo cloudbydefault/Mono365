@@ -1,4 +1,10 @@
-"""Frozen scope for distribution list Send As / Send on Behalf (v0.22)."""
+"""Frozen scope for distribution list Send As / Send on Behalf (v0.22).
+
+DORMANT as of v0.23: the user-facing Exchange DL tool is membership-only
+(`ACTION_MANAGE_DISTRIBUTION_LIST_MEMBERS`). This module and the related
+delegation prepare/gate/execution helpers remain for existing tests and a
+possible later cleanup. Do not wire them back into the Exchange hub.
+"""
 
 from __future__ import annotations
 

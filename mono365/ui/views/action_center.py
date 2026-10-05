@@ -20,6 +20,7 @@ from mono365.actions.definitions import (
     ACTION_DELETE_INTUNE_DEVICES,
     ACTION_DEREGISTER_AUTOPILOT_DEVICES,
     ACTION_MANAGE_ACCESS_PACKAGES,
+    ACTION_MANAGE_DISTRIBUTION_LIST_MEMBERS,
     ACTION_MANAGE_DISTRIBUTION_LIST_PERMISSIONS,
     ACTION_MANAGE_GROUP_MEMBERSHIPS,
     ACTION_MANAGE_SHARED_MAILBOX_PERMISSIONS,
@@ -287,6 +288,11 @@ class ActionCenterView(QWidget):
                 "Changes apply in Exchange Online only. Full Access is not available "
                 "for distribution lists."
             )
+        elif plan.action_id == ACTION_MANAGE_DISTRIBUTION_LIST_MEMBERS:
+            self._note.setText(
+                "Adds users as members of Exchange distribution lists. "
+                "Send As and Send on Behalf are not changed."
+            )
         elif plan.action_id == "identity.revoke_sessions":
             self._note.setText(
                 "Microsoft Graph session revocation may take several minutes to take effect."
@@ -362,6 +368,7 @@ class ActionCenterView(QWidget):
                     ACTION_DELETE_INTUNE_DEVICES,
                     ACTION_MANAGE_SHARED_MAILBOX_PERMISSIONS,
                     ACTION_MANAGE_DISTRIBUTION_LIST_PERMISSIONS,
+                    ACTION_MANAGE_DISTRIBUTION_LIST_MEMBERS,
                 },
                 device_plan=device_plan,
                 exchange_permission_plan=exchange_permission_plan,
@@ -561,6 +568,8 @@ def _execute_idle_label(action_id: str, *, wipe: bool) -> str:
         return "Delete Intune devices"
     if action_id == ACTION_DEREGISTER_AUTOPILOT_DEVICES:
         return "Deregister Autopilot devices"
+    if action_id == ACTION_MANAGE_DISTRIBUTION_LIST_MEMBERS:
+        return "Add members"
     return "Execute action"
 
 
@@ -569,6 +578,8 @@ def _execute_busy_label(action_id: str) -> str:
         return "Deleting from Intune…"
     if action_id == ACTION_DEREGISTER_AUTOPILOT_DEVICES:
         return "Deregistering…"
+    if action_id == ACTION_MANAGE_DISTRIBUTION_LIST_MEMBERS:
+        return "Adding members…"
     return "Executing…"
 
 
@@ -576,6 +587,8 @@ def _verification_label(result: ActionTargetResult) -> str:
     if result.outcome is TargetOutcome.SKIPPED:
         return "Skipped"
     if result.outcome is TargetOutcome.NO_CHANGE:
+        if (result.requested_change or result.step_label) == "Already a member":
+            return "Already a member"
         return "Already disabled / no change"
     if result.verification is VerificationState.VERIFIED_SUCCESS:
         return "Verified success"

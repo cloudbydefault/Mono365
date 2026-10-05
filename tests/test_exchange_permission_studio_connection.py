@@ -307,7 +307,7 @@ def test_main_window_disconnected_dl_open_then_connect_enables_show_all(
         lambda *_a, **_k: False,
     )
     window._open_distribution_list_permission_studio()
-    studio = window._exchange_studio
+    studio = window._dl_membership_studio
     assert not studio._group_show_all_button.isEnabled()
     monkeypatch.setattr(
         "mono365.actions.offboarding_exchange.exchange_cleanup_available",

@@ -58,7 +58,7 @@ def validate_dl_group_membership_mutation(
     *,
     frozen_external_directory_object_id: str | None,
 ) -> str | None:
-    """Preflight for optional DL delegate membership (no Graph group id required)."""
+    """Preflight for Distribution List membership adds (no Graph group id required)."""
     if snapshot.is_dir_synced:
         return _DIR_SYNC_MESSAGE
     if snapshot.is_dynamic:

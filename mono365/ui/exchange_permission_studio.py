@@ -379,6 +379,9 @@ class ExchangePermissionStudio(QDialog):
         group_search.search_failed.connect(self._on_group_search_failed)
 
     def configure(self, resource_kind: ExchangeDelegationResourceKind) -> None:
+        # DISTRIBUTION_LIST mode is dormant as of v0.23. The hub opens
+        # DistributionListMembershipStudio instead. Keep this path for tests of
+        # the unused v0.22 permission UI.
         self.resource_kind = resource_kind
         self._apply_resource_mode()
 
