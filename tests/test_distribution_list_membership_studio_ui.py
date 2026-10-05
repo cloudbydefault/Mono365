@@ -8,6 +8,7 @@ from pathlib import Path
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
+from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -60,7 +61,7 @@ def test_hub_opens_membership_studio_not_permission_studio(tmp_path: Path, qapp)
     window._open_distribution_list_membership_studio()
     assert window._dl_membership_studio.isVisible()
     assert window._dl_membership_studio.windowTitle() == "Distribution List Membership"
-    assert "Add users to Exchange distribution lists" in window._dl_membership_studio._subtitle.text()
+    assert "Add or remove users on Exchange distribution lists" in window._dl_membership_studio._subtitle.text()
     assert not window._exchange_studio.isVisible()
     window._dl_membership_studio.close()
     window.close()
@@ -86,22 +87,24 @@ def test_no_permission_controls_or_exchange_permission_language(qapp) -> None:
     texts = [widget.text() for widget in studio.findChildren(QPushButton)]
     joined = " ".join(texts)
     assert "Apply Exchange permissions" not in joined
-    assert studio._confirm_help.text() == "Type ADD MEMBERS to confirm:"
-    assert studio._confirm.placeholderText() == "ADD MEMBERS"
+    assert studio._confirm_help.text() == "Type APPLY MEMBERSHIP to confirm:"
+    assert studio._confirm.placeholderText() == "APPLY MEMBERSHIP"
     assert "EXCHANGE PERMISSIONS" not in studio._confirm.placeholderText()
-    assert studio._apply.text() == "Add members"
+    assert studio._apply.text() == "Apply membership changes"
     htmlish = studio.windowTitle() + studio._subtitle.text()
     assert "Permission Studio" not in htmlish
     assert "Send As" not in htmlish
     studio.close()
 
 
-def test_confirmation_token_is_add_members(qapp) -> None:
+def test_confirmation_token_is_apply_membership(qapp) -> None:
     studio = _studio()
-    assert CONFIRMATION_TOKEN == "ADD MEMBERS"
+    assert CONFIRMATION_TOKEN == "APPLY MEMBERSHIP"
+    studio._confirm.setText("ADD MEMBERS")
+    assert not studio.confirmation_token_matches()
     studio._confirm.setText("EXCHANGE PERMISSIONS")
     assert not studio.confirmation_token_matches()
-    studio._confirm.setText("ADD MEMBERS")
+    studio._confirm.setText("APPLY MEMBERSHIP")
     assert studio.confirmation_token_matches()
     studio.close()
 
@@ -141,6 +144,7 @@ def test_review_and_results_are_membership_only(qapp) -> None:
 
     from mono365.actions.distribution_list_membership import (
         DistributionListGroup,
+        DistributionListMembershipChangeKind,
         DistributionListMembershipScope,
         DistributionListMembershipTarget,
         DistributionListUser,
@@ -169,12 +173,15 @@ def test_review_and_results_are_membership_only(qapp) -> None:
     target = DistributionListMembershipTarget(
         group=group,
         user=user,
+        change_kind=DistributionListMembershipChangeKind.ADD,
         current_is_member=False,
     )
     scope = DistributionListMembershipScope(
         tenant_id=TENANT,
         graph_generation=1,
         exchange_epoch=1,
+        add_groups=(group,),
+        remove_groups=(),
         targets=(target,),
         mutations=(),
     )
@@ -365,7 +372,7 @@ def test_unexpected_studio_review_exception_unlocks(tmp_path: Path, qapp) -> Non
     window.close()
 
 
-def test_action_center_confirm_token_is_add_members(qapp) -> None:
+def test_action_center_confirm_token_is_apply_membership(qapp) -> None:
     from datetime import datetime
 
     from mono365.actions.models import RiskLevel
@@ -391,13 +398,67 @@ def test_action_center_confirm_token_is_add_members(qapp) -> None:
     )
     dialog = ActionConfirmDialog(plan)
     labels = " ".join(widget.text() for widget in dialog.findChildren(QLabel))
-    assert "Type ADD MEMBERS to confirm:" in labels
+    assert "Type APPLY MEMBERSHIP to confirm:" in labels
     assert "EXCHANGE PERMISSIONS" not in labels
     typed = dialog.findChild(QLineEdit)
     box = dialog.findChild(QDialogButtonBox)
     execute = box.button(QDialogButtonBox.StandardButton.Yes)
-    typed.setText("EXCHANGE PERMISSIONS")
-    assert execute.isEnabled() is False
     typed.setText("ADD MEMBERS")
+    assert execute.isEnabled() is False
+    typed.setText("APPLY MEMBERSHIP")
     assert execute.isEnabled() is True
     dialog.close()
+
+
+def _hit(*, identity=DL_ID, name="Executives", smtp="exec@contoso.com", object_id="dl-guid"):
+    from mono365.exchange.models import ExchangeDistributionGroupSearchResult
+
+    return ExchangeDistributionGroupSearchResult(
+        exchange_identity=identity,
+        display_name=name,
+        alias="exec",
+        primary_smtp_address=smtp,
+        external_directory_object_id=object_id,
+        recipient_type_details="MailUniversalDistributionGroup",
+    )
+
+
+def test_groups_page_has_add_and_remove_panels(qapp) -> None:
+    studio = _studio()
+    assert studio._add_panel.title() == "Add membership to"
+    assert studio._remove_panel.title() == "Remove membership from"
+    assert studio._mailbox_continue.isEnabled() is False
+    studio.close()
+
+
+def test_continue_enabled_for_add_only_or_remove_only(qapp) -> None:
+    studio = _studio()
+    studio._add_panel._hits = [_hit()]
+    studio._add_panel._remember = studio._remember_group
+    studio._add_panel._refresh_table()
+    studio._add_panel.table.item(0, 0).setCheckState(Qt.CheckState.Checked)
+    assert studio._mailbox_continue.isEnabled() is True
+    studio._add_panel.table.item(0, 0).setCheckState(Qt.CheckState.Unchecked)
+    assert studio._mailbox_continue.isEnabled() is False
+    studio._remove_panel._hits = [_hit(identity="other", object_id="other-guid", name="Other")]
+    studio._remove_panel._remember = studio._remember_group
+    studio._remove_panel._refresh_table()
+    studio._remove_panel.table.item(0, 0).setCheckState(Qt.CheckState.Checked)
+    assert studio._mailbox_continue.isEnabled() is True
+    studio.close()
+
+
+def test_mutual_exclusion_disables_same_dl_on_other_panel(qapp) -> None:
+    studio = _studio()
+    hit = _hit()
+    studio._add_panel._hits = [hit]
+    studio._remove_panel._hits = [hit]
+    studio._add_panel._remember = studio._remember_group
+    studio._remove_panel._remember = studio._remember_group
+    studio._add_panel._refresh_table()
+    studio._remove_panel._refresh_table()
+    studio._add_panel.table.item(0, 0).setCheckState(Qt.CheckState.Checked)
+    assert studio._add_panel.selected_keys
+    flags = studio._remove_panel.table.item(0, 0).flags()
+    assert not (flags & Qt.ItemFlag.ItemIsUserCheckable)
+    studio.close()

@@ -125,6 +125,19 @@ class FakeWorker:
                     "member_identity": member_identity,
                 },
             )
+        if operation == "remove_distribution_group_member":
+            group_identity = str(args.get("group_identity") or "").casefold()
+            member_identity = str(args.get("member_identity") or "")
+            if self.auto_apply:
+                self._apply_remove_group_member(group_identity, member_identity)
+            return ExchangeWorkerResponse(
+                "r",
+                True,
+                result={
+                    "group_identity": group_identity,
+                    "member_identity": member_identity,
+                },
+            )
         if operation == "get_distribution_group":
             identity = str(args.get("identity") or "")
             row = self.groups.get(identity.casefold())
@@ -391,6 +404,40 @@ class FakeWorker:
             member_list_entry_matches(member_row, existing) for existing in members
         ):
             members.append(member_row)
+
+    def _apply_remove_group_member(
+        self, group_identity: str, member_identity: str
+    ) -> None:
+        members = list(self.group_members.get(group_identity, []))
+        lookup = {
+            "external_directory_object_id": None,
+            "primary_smtp_address": member_identity,
+        }
+        row = self.recipients.get(member_identity.casefold())
+        if row is None:
+            for candidate in self.recipients.values():
+                for key in (
+                    candidate.get("identity"),
+                    candidate.get("user_principal_name"),
+                    candidate.get("primary_smtp_address"),
+                ):
+                    if key and str(key).casefold() == member_identity.casefold():
+                        row = candidate
+                        break
+                if row is not None:
+                    break
+        if row is not None:
+            lookup = {
+                "external_directory_object_id": row.get("external_directory_object_id"),
+                "primary_smtp_address": row.get("primary_smtp_address")
+                or row.get("user_principal_name")
+                or member_identity,
+            }
+        self.group_members[group_identity] = [
+            existing
+            for existing in members
+            if not member_list_entry_matches(lookup, existing)
+        ]
 
 
 def member_list_entry_matches(left: dict, right: dict) -> bool:

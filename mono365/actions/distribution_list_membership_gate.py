@@ -1,4 +1,4 @@
-"""Global pre-mutation gate for Distribution List membership adds."""
+"""Global pre-mutation gate for Distribution List membership add/remove."""
 
 from __future__ import annotations
 
@@ -49,6 +49,7 @@ def _targets_match(
         and left.group.is_dir_synced == right.group.is_dir_synced
         and left.user.object_id.casefold() == right.user.object_id.casefold()
         and left.user.exchange_identity.casefold() == right.user.exchange_identity.casefold()
+        and left.change_kind is right.change_kind
         and left.current_is_member == right.current_is_member
         and (left.block_reason or "") == (right.block_reason or "")
     )
@@ -65,6 +66,7 @@ def _mutations_match(
             left.group.exchange_identity.casefold()
             != right.group.exchange_identity.casefold()
             or left.user.object_id.casefold() != right.user.object_id.casefold()
+            or left.change_kind is not right.change_kind
         ):
             return False
     return True
@@ -90,15 +92,9 @@ def run_distribution_list_membership_gate(
     if not exchange.ensure_connected_for_tenant(frozen.tenant_id):
         return DistributionListMembershipGateResult(GATE_BLOCK_MESSAGE)
 
-    groups: list = []
     users: list = []
-    seen_group: set[str] = set()
     seen_user: set[str] = set()
     for target in frozen.targets:
-        group_key = target.group.exchange_identity.casefold()
-        if group_key not in seen_group:
-            seen_group.add(group_key)
-            groups.append(target.group)
         user_key = target.user.object_id.casefold()
         if user_key not in seen_user:
             seen_user.add(user_key)
@@ -108,7 +104,8 @@ def run_distribution_list_membership_gate(
         exchange,
         tenant_id=frozen.tenant_id,
         graph_generation=graph_generation,
-        groups=tuple(groups),
+        add_groups=frozen.add_groups,
+        remove_groups=frozen.remove_groups,
         users=tuple(users),
     )
     if refreshed.block_message or refreshed.scope is None:

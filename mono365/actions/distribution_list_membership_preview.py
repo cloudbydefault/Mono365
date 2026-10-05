@@ -5,7 +5,12 @@ from __future__ import annotations
 from mono365.actions.distribution_list_membership import (
     ADD_MEMBER_LABEL,
     ALREADY_MEMBER_LABEL,
+    ALREADY_NOT_MEMBER_LABEL,
     ALL_ALREADY_MEMBERS_MESSAGE,
+    ALL_ALREADY_NOT_MEMBERS_MESSAGE,
+    ALL_SATISFIED_MESSAGE,
+    REMOVE_MEMBER_LABEL,
+    DistributionListMembershipChangeKind,
     DistributionListMembershipScope,
     membership_target_object_id,
 )
@@ -16,33 +21,90 @@ from mono365.actions.targets import ActionTarget, ActionTargetOrigin
 def format_distribution_list_membership_preview_summary(
     scope: DistributionListMembershipScope,
 ) -> str:
-    group_ids = {t.group.exchange_identity.casefold() for t in scope.targets}
+    add_ids = {g.exchange_identity.casefold() for g in scope.add_groups}
+    remove_ids = {g.exchange_identity.casefold() for g in scope.remove_groups}
     user_ids = {t.user.object_id.casefold() for t in scope.targets}
-    already = sum(1 for t in scope.targets if t.current_is_member and not t.block_reason)
+    add_mutations = sum(
+        1
+        for item in scope.mutations
+        if item.change_kind is DistributionListMembershipChangeKind.ADD
+    )
+    remove_mutations = sum(
+        1
+        for item in scope.mutations
+        if item.change_kind is DistributionListMembershipChangeKind.REMOVE
+    )
+    already_member = sum(
+        1
+        for t in scope.targets
+        if t.change_kind is DistributionListMembershipChangeKind.ADD
+        and t.current_is_member
+        and not t.block_reason
+    )
+    already_absent = sum(
+        1
+        for t in scope.targets
+        if t.change_kind is DistributionListMembershipChangeKind.REMOVE
+        and not t.current_is_member
+        and not t.block_reason
+    )
     blocked = sum(1 for t in scope.targets if t.block_reason)
     lines = [
         "DISTRIBUTION LIST MEMBERS",
         "",
-        f"Distribution lists: {len(group_ids)}",
+        f"Add membership to: {len(add_ids)}",
+        f"Remove membership from: {len(remove_ids)}",
         f"Users: {len(user_ids)}",
         "",
-        f"Add as member: {len(scope.mutations)}",
-        f"Already a member: {already}",
+        f"Add as member: {add_mutations}",
+        f"Remove membership: {remove_mutations}",
+        f"Already a member: {already_member}",
+        f"Already not a member: {already_absent}",
         f"Blocked: {blocked}",
     ]
-    if not scope.mutations and already and not blocked:
-        lines.extend(["", ALL_ALREADY_MEMBERS_MESSAGE])
+    satisfied = satisfied_state_message(scope)
+    if satisfied:
+        lines.extend(["", satisfied])
     return "\n".join(lines)
+
+
+def satisfied_state_message(scope: DistributionListMembershipScope) -> str | None:
+    if scope.mutations:
+        return None
+    if any(target.block_reason for target in scope.targets):
+        return None
+    has_add = bool(scope.add_groups)
+    has_remove = bool(scope.remove_groups)
+    if has_add and has_remove:
+        return ALL_SATISFIED_MESSAGE
+    if has_add:
+        return ALL_ALREADY_MEMBERS_MESSAGE
+    if has_remove:
+        return ALL_ALREADY_NOT_MEMBERS_MESSAGE
+    return ALL_SATISFIED_MESSAGE
 
 
 def distribution_list_membership_confirmation_summary(
     scope: DistributionListMembershipScope,
 ) -> str:
-    group_count = len({t.group.exchange_identity.casefold() for t in scope.targets})
+    add_count = len(scope.add_groups)
+    remove_count = len(scope.remove_groups)
     user_count = len({t.user.object_id.casefold() for t in scope.targets})
+    add_mutations = sum(
+        1
+        for item in scope.mutations
+        if item.change_kind is DistributionListMembershipChangeKind.ADD
+    )
+    remove_mutations = sum(
+        1
+        for item in scope.mutations
+        if item.change_kind is DistributionListMembershipChangeKind.REMOVE
+    )
     lines = [
-        f"{len(scope.mutations)} membership add(s)",
-        f"{group_count} distribution list(s)",
+        f"{add_mutations} membership add(s)",
+        f"{remove_mutations} membership removal(s)",
+        f"{add_count} add distribution list(s)",
+        f"{remove_count} remove distribution list(s)",
         f"{user_count} user(s)",
         "",
         format_distribution_list_membership_preview_summary(scope),
@@ -60,6 +122,7 @@ def plan_targets_for_dl_membership_scope(
             object_id=membership_target_object_id(
                 target.group.exchange_identity,
                 target.user.object_id,
+                target.change_kind,
             ),
             display_name=target.group.display_name,
             user_principal_name=target.user.user_principal_name,
@@ -74,11 +137,31 @@ def plan_targets_for_dl_membership_scope(
                     target=action_target,
                     eligibility=TargetEligibility.BLOCKED_CONFLICT,
                     live_state="Resolved",
-                    current_state="Not a member"
-                    if not target.current_is_member
-                    else "Member",
+                    current_state="Member" if target.current_is_member else "Not a member",
                     planned_change="Blocked",
                     block_reason=target.block_reason,
+                )
+            )
+            continue
+        if target.change_kind is DistributionListMembershipChangeKind.REMOVE:
+            if not target.current_is_member:
+                rows.append(
+                    ActionPlanTarget(
+                        target=action_target,
+                        eligibility=TargetEligibility.NO_CHANGE,
+                        live_state="Resolved",
+                        current_state="Not a member",
+                        planned_change=ALREADY_NOT_MEMBER_LABEL,
+                    )
+                )
+                continue
+            rows.append(
+                ActionPlanTarget(
+                    target=action_target,
+                    eligibility=TargetEligibility.ELIGIBLE,
+                    live_state="Resolved",
+                    current_state="Member",
+                    planned_change=REMOVE_MEMBER_LABEL,
                 )
             )
             continue

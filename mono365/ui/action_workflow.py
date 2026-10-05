@@ -225,7 +225,7 @@ class ActionConfirmDialog(QDialog):
             confirm_token = "EXCHANGE PERMISSIONS"
             case_sensitive = True
         elif plan.action_id == ACTION_MANAGE_DISTRIBUTION_LIST_MEMBERS:
-            confirm_token = "ADD MEMBERS"
+            confirm_token = "APPLY MEMBERSHIP"
             case_sensitive = True
         if confirm_token is not None:
             layout.addWidget(QLabel(f"Type {confirm_token} to confirm:"))
