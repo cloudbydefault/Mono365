@@ -23,14 +23,36 @@ def clamp_dialog_size_to_available(
     *,
     max_fraction: float = MAX_AVAILABLE_SCREEN_FRACTION,
 ) -> QSize:
-    max_width = max(ABSOLUTE_MIN_WIDTH, int(available.width() * max_fraction))
-    max_height = max(ABSOLUTE_MIN_HEIGHT, int(available.height() * max_fraction))
-    width = min(preferred.width(), max_width, available.width())
-    height = min(preferred.height(), max_height, available.height())
-    return QSize(
-        max(ABSOLUTE_MIN_WIDTH, width),
-        max(ABSOLUTE_MIN_HEIGHT, height),
+    width = min(
+        preferred.width(),
+        int(available.width() * max_fraction),
+        available.width(),
     )
+    height = min(
+        preferred.height(),
+        int(available.height() * max_fraction),
+        available.height(),
+    )
+    width = max(width, min(ABSOLUTE_MIN_WIDTH, available.width()))
+    height = max(height, min(ABSOLUTE_MIN_HEIGHT, available.height()))
+    return QSize(
+        min(width, available.width()),
+        min(height, available.height()),
+    )
+
+
+def clamp_top_left_in_work(top_left: QPoint, size: QSize, work: QRect) -> QPoint:
+    if size.width() >= work.width():
+        x = work.left()
+    else:
+        max_x = work.left() + work.width() - size.width()
+        x = max(work.left(), min(top_left.x(), max_x))
+    if size.height() >= work.height():
+        y = work.top()
+    else:
+        max_y = work.top() + work.height() - size.height()
+        y = max(work.top(), min(top_left.y(), max_y))
+    return QPoint(x, y)
 
 
 def apply_asset_handover_initial_geometry(
@@ -60,5 +82,5 @@ def apply_asset_handover_initial_geometry(
         anchor.x() - size.width() // 2,
         anchor.y() - size.height() // 2,
     )
-    dialog.move(top_left)
+    dialog.move(clamp_top_left_in_work(top_left, size, work))
     return size
