@@ -166,8 +166,39 @@ Bundled icons live under `mono365/resources/icons/`:
 | `mono365.ico` | Future Windows executable and installer icon |
 
 When you run Mono365 from source with `python run.py`, macOS may still show the
-Python interpreter in the Dock. A packaged `.app` that embeds `mono365.icns` is
-what guarantees the Finder/Dock branding in production.
+Python interpreter in the Dock. The packaged macOS `.app` embeds `mono365.icns`
+for Finder/Dock branding.
+
+## macOS Beta
+
+Private macOS beta builds are distributed as a DMG (for example
+`Mono365-0.26.0-beta.1-macOS-arm64.dmg`):
+
+1. Download the DMG from the GitHub prerelease.
+2. Open it and drag **Mono365** to **Applications**.
+3. Launch Mono365 from Applications.
+
+This first beta is **ad-hoc signed and not notarized**. A browser-downloaded
+GitHub DMG may receive `com.apple.quarantine`. Gatekeeper or corporate security
+software may require explicit approval the first time you open the app. That is
+expected for this beta. Do **not** disable Gatekeeper globally.
+
+Production releases will use **Developer ID signing and notarization**.
+
+Exchange Online and the Deployment Assistant still require a **system-installed
+PowerShell 7 (`pwsh`)** plus the relevant Microsoft Graph / Exchange Online
+modules. The macOS beta does not bundle `pwsh` or those modules. Mono365 reports
+a prerequisite error when they are missing.
+
+Build locally from a clean checkout:
+
+```shell
+./scripts/build_macos.sh
+```
+
+The helper `./scripts/release_macos_beta.sh` prints the exact `gh release create`
+command for the prerelease. It does not publish unless you pass `--publish` and
+type `YES`.
 
 ## Runtime data
 

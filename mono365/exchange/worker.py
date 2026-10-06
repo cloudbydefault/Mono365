@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from mono365.core.resources import exchange_worker_script
 from mono365.exchange.errors import ExchangeProtocolError, ExchangeSessionError
 from mono365.exchange.models import ExchangeWorkerResponse
 from mono365.exchange.safe_errors import sanitize_exchange_error
@@ -52,7 +53,7 @@ class ExchangeWorkerClient:
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         self._powershell = powershell_executable
-        self._worker_script = worker_script or Path(__file__).with_name("worker.ps1")
+        self._worker_script = worker_script or exchange_worker_script()
         self._sleep = sleep
         self._monotonic = time.monotonic
         self._process: subprocess.Popen[str] | None = None
