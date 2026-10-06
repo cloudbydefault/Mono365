@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import plistlib
 import sys
 from pathlib import Path
 
@@ -29,9 +30,27 @@ from mono365.resources import (
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+SPEC_PATH = REPO_ROOT / "packaging" / "Mono365.spec"
+BUILT_INFO_PLIST = REPO_ROOT / "dist" / "Mono365.app" / "Contents" / "Info.plist"
 
 
 def test_version_is_macos_beta() -> None:
+    assert __version__ == "0.26.0-beta.1"
+
+
+def test_macos_spec_bundle_metadata() -> None:
+    spec = SPEC_PATH.read_text(encoding="utf-8")
+    assert '"CFBundleShortVersionString": "0.26.0"' in spec
+    assert '"CFBundleVersion": "1"' in spec
+    assert '"CFBundleVersion": "0.26.0-beta.1"' not in spec
+
+
+def test_built_macos_app_info_plist_bundle_metadata() -> None:
+    if not BUILT_INFO_PLIST.is_file():
+        pytest.skip("Built Mono365.app is not present (run scripts/build_macos.sh locally)")
+    info = plistlib.loads(BUILT_INFO_PLIST.read_bytes())
+    assert info["CFBundleShortVersionString"] == "0.26.0"
+    assert info["CFBundleVersion"] == "1"
     assert __version__ == "0.26.0-beta.1"
 
 
