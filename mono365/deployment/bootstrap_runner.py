@@ -24,6 +24,7 @@ from mono365.deployment.models import (
     ResourceAccessEntry,
     ResourceAccessItem,
 )
+from mono365.core.resources import deployment_bootstrap_script
 from mono365.deployment.permission_catalog import bootstrap_scopes_for_operation
 from mono365.deployment.sanitization import (
     INSUFFICIENT_PRIVILEGE_MESSAGE,
@@ -36,7 +37,13 @@ logger = logging.getLogger(__name__)
 SCRIPT_FILE_NAME = "bootstrap.ps1"
 REQUEST_FILE_NAME = "request.json"
 RESULT_FILE_NAME = "result.json"
-BOOTSTRAP_SCRIPT_PATH = Path(__file__).with_name(SCRIPT_FILE_NAME)
+
+
+def bootstrap_script_path() -> Path:
+    return deployment_bootstrap_script()
+
+
+BOOTSTRAP_SCRIPT_PATH = bootstrap_script_path()
 GRAPH_AUTH_MODULE_INSTALL_HINT = (
     "Install-Module Microsoft.Graph.Authentication -Scope CurrentUser"
 )
@@ -85,7 +92,7 @@ class DeploymentBootstrapRunner:
     ) -> None:
         self._pwsh = pwsh_executable
         self._subprocess_runner = subprocess_runner or _default_subprocess_runner
-        self._script_path = script_path or BOOTSTRAP_SCRIPT_PATH
+        self._script_path = script_path or bootstrap_script_path()
         self._timeout_s = timeout_s
         self.last_work_dir: str | None = None
         self.last_command: list[str] | None = None
@@ -276,7 +283,7 @@ class DeploymentBootstrapRunner:
 
 
 def bootstrap_script_text() -> str:
-    return BOOTSTRAP_SCRIPT_PATH.read_text(encoding="utf-8")
+    return bootstrap_script_path().read_text(encoding="utf-8")
 
 
 def bootstrap_script_uses_process_scoped_connect() -> bool:

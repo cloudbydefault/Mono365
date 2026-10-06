@@ -7,26 +7,29 @@ from pathlib import Path
 from PyQt6.QtGui import QIcon
 from PyQt6.QtWidgets import QApplication
 
-_PACKAGE_ROOT = Path(__file__).resolve().parent
-_ICONS_DIR = _PACKAGE_ROOT / "icons"
+from mono365.core.resources import (
+    application_png_icon,
+    macos_icns_icon,
+    windows_ico_icon,
+)
 
 
 def application_icon_path() -> Path:
     """Runtime Qt icon (PNG)."""
 
-    return _ICONS_DIR / "mono365.png"
+    return application_png_icon()
 
 
 def macos_bundle_icon_path() -> Path:
-    """Future macOS .app bundle icon (.icns)."""
+    """macOS .app bundle icon (.icns)."""
 
-    return _ICONS_DIR / "mono365.icns"
+    return macos_icns_icon()
 
 
 def windows_executable_icon_path() -> Path:
-    """Future Windows executable/installer icon (.ico)."""
+    """Windows executable/installer icon (.ico)."""
 
-    return _ICONS_DIR / "mono365.ico"
+    return windows_ico_icon()
 
 
 def configure_application_icon(application: QApplication) -> bool:
