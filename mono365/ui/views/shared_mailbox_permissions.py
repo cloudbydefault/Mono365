@@ -211,6 +211,9 @@ class SharedMailboxPermissionsView(QWidget):
         if not executable:
             self.reset_workflow()
 
+    def begin_new_operation(self) -> None:
+        self.reset_workflow()
+
     def reset_workflow(self) -> None:
         self._mailboxes.clear()
         self._selected_mailbox_keys.clear()

@@ -59,6 +59,7 @@ from mono365.asset_handover.signatures import (
     save_technician_signature,
 )
 from mono365.graph.models import LiveManagedDevice, LiveUser
+from mono365.ui.workflow_lifecycle import WorkflowOperationScope
 from mono365.ui.asset_handover_state import (
     LIVE_HANDOVER_SEARCH_DEBOUNCE_MS,
     LIVE_HANDOVER_SEARCH_MIN_CHARS,
@@ -110,6 +111,9 @@ class AssetHandoverStudio(QDialog):
         self._outstanding: tuple[OutstandingAsset, ...] = ()
         self._last_event = None
         self._graph_manual_fallback = graph is None
+        self._operation = WorkflowOperationScope()
+        self._pending_user_search = 0
+        self._pending_device_search = 0
 
         title = QLabel("Asset Handover")
         title.setObjectName("PageTitle")
@@ -213,6 +217,23 @@ class AssetHandoverStudio(QDialog):
     @property
     def it_pad(self) -> SignaturePad:
         return self._it_pad
+
+    def begin_new_operation(self) -> None:
+        """Clear the active Supply/Return wizard without touching custody history."""
+        self._operation.bump()
+        self._user_timer.stop()
+        self._device_timer.stop()
+        self._search.invalidate_pending()
+        self._pending_user_search = 0
+        self._pending_device_search = 0
+        self._selected_items.clear()
+        self._device_hits = ()
+        self._user_hits = ()
+        self._last_event = None
+        self._user_pad.clear()
+        self._it_pad.clear()
+        self.set_employee(EmployeeSnapshot(display_name=""))
+        self.set_mode(SUPPLY)
 
     def set_mode(self, mode: str) -> None:
         self._mode = mode
@@ -532,8 +553,12 @@ class AssetHandoverStudio(QDialog):
         self._result = QLabel("Save the record to generate a signed PDF.")
         self._result.setWordWrap(True)
         self._result.setObjectName("HandoverResult")
+        self._new_handover = QPushButton("New handover")
+        self._new_handover.setObjectName("PrimaryAction")
+        self._new_handover.clicked.connect(self.begin_new_operation)
         layout = QVBoxLayout(page)
         layout.addWidget(self._result)
+        layout.addWidget(self._new_handover, alignment=Qt.AlignmentFlag.AlignLeft)
         layout.addStretch()
         return page
 
@@ -658,7 +683,7 @@ class AssetHandoverStudio(QDialog):
         query = self._employee_search.text().strip()
         if len(query) < LIVE_HANDOVER_SEARCH_MIN_CHARS:
             return
-        self._search.search_users(query)
+        self._pending_user_search = self._search.search_users(query)
 
     def _on_device_query(self, text: str) -> None:
         if len(text.strip()) < LIVE_HANDOVER_SEARCH_MIN_CHARS:
@@ -669,9 +694,11 @@ class AssetHandoverStudio(QDialog):
         query = self._device_search.text().strip()
         if len(query) < LIVE_HANDOVER_SEARCH_MIN_CHARS:
             return
-        self._search.search_devices(query)
+        self._pending_device_search = self._search.search_devices(query)
 
-    def _on_users_ready(self, users: object, _token: int) -> None:
+    def _on_users_ready(self, users: object, token: int) -> None:
+        if token != self._pending_user_search:
+            return
         self._user_hits = tuple(users or ())
         self._user_results.clear()
         for user in self._user_hits:
@@ -680,7 +707,9 @@ class AssetHandoverStudio(QDialog):
             item.setData(Qt.ItemDataRole.UserRole, user.id)
             self._user_results.addItem(item)
 
-    def _on_devices_ready(self, devices: object, _token: int) -> None:
+    def _on_devices_ready(self, devices: object, token: int) -> None:
+        if token != self._pending_device_search:
+            return
         self._device_hits = tuple(devices or ())
         self._device_table.setRowCount(len(self._device_hits))
         for row, device in enumerate(self._device_hits):

@@ -105,6 +105,7 @@ class DevicesView(QWidget):
     """Stacked Devices hub, inventory, Autopilot assignment, and handover."""
 
     asset_handover_requested = pyqtSignal()
+    workflow_open_requested = pyqtSignal(str)
 
     def __init__(
         self,
@@ -132,9 +133,15 @@ class DevicesView(QWidget):
         self._stack.addWidget(self.autopilot_cleanup_view)
         self._stack.addWidget(self.intune_cleanup_view)
         self._hub.inventory_requested.connect(self.open_device_inventory)
-        self._hub.autopilot_assignment_requested.connect(self.open_autopilot_assignment)
-        self._hub.autopilot_cleanup_requested.connect(self.open_autopilot_cleanup)
-        self._hub.intune_cleanup_requested.connect(self.open_intune_cleanup)
+        self._hub.autopilot_assignment_requested.connect(
+            lambda: self.workflow_open_requested.emit("autopilot_assignment")
+        )
+        self._hub.autopilot_cleanup_requested.connect(
+            lambda: self.workflow_open_requested.emit("autopilot_cleanup")
+        )
+        self._hub.intune_cleanup_requested.connect(
+            lambda: self.workflow_open_requested.emit("intune_cleanup")
+        )
         self._hub.asset_handover_requested.connect(self.asset_handover_requested.emit)
         self.device_inventory_view.back_requested.connect(self._leave_inventory)
         self.autopilot_assignment_view.back_requested.connect(

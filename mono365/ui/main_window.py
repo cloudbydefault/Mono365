@@ -117,7 +117,15 @@ from mono365.ui.views.groups import GroupsView
 from mono365.ui.views.home import HomeView
 from mono365.ui.views.identities import IdentitiesView
 from mono365.ui.views.settings import SettingsView
-from mono365.ui.workflow_lifecycle import fresh_entry_allowed, plan_is_terminal
+from mono365.ui.workflow_lifecycle import (
+    can_release_action_plan,
+    fresh_entry_allowed,
+    plan_is_terminal,
+)
+from mono365.ui.workflow_routing import (
+    IDENTITY_PRODUCTION_ACTION_IDS,
+    workflow_origin_section,
+)
 from mono365.targets.models import TargetIdentity
 from mono365.targets.selection import TargetSelectionStore
 
@@ -396,6 +404,7 @@ class MainWindow(QMainWindow):
             lambda: self.navigate_to("access")
         )
         self._access_view.workflow_open_requested.connect(self._on_access_workflow_open)
+        self._devices_view.workflow_open_requested.connect(self._on_devices_workflow_open)
         self._home_view.open_devices_requested.connect(
             lambda: self.navigate_to("devices")
         )
@@ -1597,6 +1606,14 @@ class MainWindow(QMainWindow):
         elif workflow == "manage_access_packages":
             self._open_manage_access_packages()
 
+    def _on_devices_workflow_open(self, workflow: str) -> None:
+        if workflow == "autopilot_assignment":
+            self._open_autopilot_assignment()
+        elif workflow == "autopilot_cleanup":
+            self._open_autopilot_cleanup()
+        elif workflow == "intune_cleanup":
+            self._open_intune_cleanup()
+
     def _open_manage_group_memberships(self) -> None:
         view = self._access_view.manage_group_memberships_view
         if not self._begin_fresh_workflow_entry(
@@ -1620,11 +1637,20 @@ class MainWindow(QMainWindow):
         view.focus_users_input()
 
     def _open_autopilot_assignment(self) -> None:
+        view = self._devices_view.autopilot_assignment_view
+        if not self._begin_fresh_workflow_entry(view, staged_action_id=""):
+            return
         self.navigate_to("devices")
         self._devices_view.open_autopilot_assignment()
-        self._devices_view.autopilot_assignment_view.focus_device_search()
+        view.focus_device_search()
 
     def _open_autopilot_cleanup(self) -> None:
+        view = self._devices_view.autopilot_cleanup_view
+        if not self._begin_fresh_workflow_entry(
+            view,
+            staged_action_id=ACTION_DEREGISTER_AUTOPILOT_DEVICES,
+        ):
+            return
         self.navigate_to("devices")
         self._devices_view.open_autopilot_cleanup()
 
@@ -1701,6 +1727,12 @@ class MainWindow(QMainWindow):
             inform_action_blocked(self, str(error))
 
     def _open_intune_cleanup(self) -> None:
+        view = self._devices_view.intune_cleanup_view
+        if not self._begin_fresh_workflow_entry(
+            view,
+            staged_action_id=ACTION_DELETE_INTUNE_DEVICES,
+        ):
+            return
         self.navigate_to("devices")
         self._devices_view.open_intune_cleanup()
 
@@ -1884,6 +1916,8 @@ class MainWindow(QMainWindow):
                 "Deployment authentication is required for production actions.",
             )
             return
+        if not self._prepare_palette_action_start(action_id):
+            return
         try:
             self._action_flow.start_action(action_id)
         except ValueError as error:
@@ -2057,18 +2091,67 @@ class MainWindow(QMainWindow):
                 "This workflow is still executing. Wait for it to finish.",
             )
             return False
-        view.begin_new_operation()
+        if hasattr(view, "begin_new_operation"):
+            view.begin_new_operation()
         if (
-            plan is not None
+            staged_action_id
+            and plan is not None
             and plan.action_id == staged_action_id
             and plan.status is ActionStatus.PREVIEW_READY
         ):
-            try:
-                self._action_flow.clear_plan()
-            except ValueError:
-                pass
-            self._refresh_action_center()
+            self._clear_action_plan_if_allowed()
         return True
+
+    def _clear_action_plan_if_allowed(self) -> bool:
+        plan = self._action_flow.plan
+        if not can_release_action_plan(
+            action_busy=self._action_flow.busy,
+            plan_status=plan.status if plan else None,
+        ):
+            return False
+        try:
+            self._action_flow.clear_plan()
+        except ValueError:
+            return False
+        self._refresh_action_center()
+        return True
+
+    def _prepare_palette_action_start(self, action_id: str) -> bool:
+        plan = self._action_flow.plan
+        if not can_release_action_plan(
+            action_busy=self._action_flow.busy,
+            plan_status=plan.status if plan else None,
+        ):
+            inform_action_blocked(
+                self,
+                "Finish the current operation before starting a new one.",
+            )
+            return False
+        if plan is None:
+            return True
+        if plan.action_id == action_id:
+            if plan.status is ActionStatus.PREVIEW_READY:
+                self._reset_workflow_surface_for_action(action_id)
+                return self._clear_action_plan_if_allowed()
+            if plan_is_terminal(plan.status):
+                self._reset_workflow_surface_for_action(action_id)
+                return self._clear_action_plan_if_allowed()
+            return True
+        if plan.status is ActionStatus.PREVIEW_READY:
+            inform_action_blocked(
+                self,
+                "Another action is staged in Action Center. "
+                "Finish it or use New action before starting a different operation.",
+            )
+            return False
+        if plan_is_terminal(plan.status):
+            self._reset_workflow_surface_for_action(plan.action_id)
+            return self._clear_action_plan_if_allowed()
+        inform_action_blocked(
+            self,
+            "Another operation is in progress. Finish it before starting a new one.",
+        )
+        return False
 
     def _sync_workflow_views_for_plan(self, plan) -> None:
         if plan is None:
@@ -2089,6 +2172,10 @@ class MainWindow(QMainWindow):
             self._access_view.manage_group_memberships_view.mark_workflow_completed()
         elif action_id == ACTION_MANAGE_ACCESS_PACKAGES:
             self._access_view.manage_access_packages_view.mark_workflow_completed()
+        elif action_id == ACTION_DEREGISTER_AUTOPILOT_DEVICES:
+            pass
+        elif action_id == ACTION_DELETE_INTUNE_DEVICES:
+            pass
 
     def _reset_workflow_surface_for_action(self, action_id: str) -> None:
         if action_id == ACTION_MANAGE_GROUP_MEMBERSHIPS:
@@ -2097,24 +2184,66 @@ class MainWindow(QMainWindow):
             self._access_view.manage_access_packages_view.begin_new_operation()
         elif action_id == ACTION_COPY_GROUP_MEMBERSHIPS:
             self._tools_view.compare_groups_view.begin_new_operation()
+        elif action_id == ACTION_DEREGISTER_AUTOPILOT_DEVICES:
+            self._devices_view.autopilot_cleanup_view.begin_new_operation()
+        elif action_id == ACTION_DELETE_INTUNE_DEVICES:
+            self._devices_view.intune_cleanup_view.begin_new_operation()
+        elif action_id in STUDIO_EXCHANGE_ACTION_IDS:
+            if not self._exchange_studio.is_executing():
+                self._exchange_studio.reset_workflow()
+            self._clear_exchange_studio_ownership()
+        elif action_id in STUDIO_DL_MEMBERSHIP_ACTION_IDS:
+            if not self._dl_membership_studio.is_executing():
+                self._dl_membership_studio.reset_workflow()
+            self._clear_dl_membership_ownership()
+        elif action_id == ACTION_MANAGE_SHARED_MAILBOX_PERMISSIONS:
+            self._exchange_view.shared_mailbox_permissions_view.begin_new_operation()
+
+    def _navigate_to_workflow_origin(self, action_id: str) -> None:
+        section = workflow_origin_section(action_id)
+        if section:
+            self.navigate_to(section)
+        if action_id == ACTION_MANAGE_GROUP_MEMBERSHIPS:
+            self._access_view.open_manage_group_memberships()
+            self._access_view.manage_group_memberships_view.focus_users_input()
+        elif action_id == ACTION_MANAGE_ACCESS_PACKAGES:
+            self._access_view.open_manage_access_packages()
+            self._access_view.manage_access_packages_view.focus_users_input()
+        elif action_id == ACTION_COPY_GROUP_MEMBERSHIPS:
+            self._tools_view.open_compare_groups()
+        elif action_id == ACTION_DEREGISTER_AUTOPILOT_DEVICES:
+            self._devices_view.open_autopilot_cleanup()
+        elif action_id == ACTION_DELETE_INTUNE_DEVICES:
+            self._devices_view.open_intune_cleanup()
+        elif action_id in STUDIO_EXCHANGE_ACTION_IDS:
+            self._open_exchange_permission_studio()
+        elif action_id in STUDIO_DL_MEMBERSHIP_ACTION_IDS:
+            self._open_distribution_list_membership_studio()
+        elif action_id in IDENTITY_PRODUCTION_ACTION_IDS:
+            pass
 
     def _on_action_center_new_action(self) -> None:
         plan = self._action_flow.plan
         if plan is None:
             return
-        if self._action_flow.busy or plan.status is ActionStatus.EXECUTING:
+        if not can_release_action_plan(
+            action_busy=self._action_flow.busy,
+            plan_status=plan.status,
+        ):
             inform_action_blocked(
                 self,
                 "Finish the current operation before starting a new one.",
             )
             return
-        self._reset_workflow_surface_for_action(plan.action_id)
-        try:
-            self._action_flow.clear_plan()
-        except ValueError as error:
-            inform_action_blocked(self, str(error))
+        action_id = plan.action_id
+        self._reset_workflow_surface_for_action(action_id)
+        if not self._clear_action_plan_if_allowed():
+            inform_action_blocked(
+                self,
+                "The current operation could not be cleared.",
+            )
             return
-        self._refresh_action_center()
+        self._navigate_to_workflow_origin(action_id)
 
     def _action_preflight_changed(self, preflight) -> None:
         self._refresh_action_center()

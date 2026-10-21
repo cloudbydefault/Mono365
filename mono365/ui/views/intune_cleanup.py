@@ -39,6 +39,7 @@ from mono365.ui.intune_cleanup_state import (
     IntuneCleanupController,
     IntuneCleanupPayload,
 )
+from mono365.ui.workflow_lifecycle import WorkflowOperationScope
 
 _ID_ROLE = Qt.ItemDataRole.UserRole + 1
 _TABLE_MIN_HEIGHT = 330
@@ -99,6 +100,8 @@ class IntuneCleanupView(QWidget):
         self._by_id: dict[str, IntuneCleanupCandidate] = {}
         self._selected_order: list[str] = []
         self._populating = False
+        self._workflow = WorkflowOperationScope()
+        self._inventory_generation = 0
 
         title = QLabel("Intune device cleanup")
         title.setObjectName("PageTitle")
@@ -222,7 +225,14 @@ class IntuneCleanupView(QWidget):
                 self._controller.invalidate_pending()
             self._reset_state()
 
+    def begin_new_operation(self) -> None:
+        self._workflow.bump()
+        if self._controller is not None:
+            self._controller.invalidate_pending()
+        self._reset_state()
+
     def begin_inventory_load(self) -> None:
+        self._inventory_generation = self._workflow.generation
         if self._controller is None:
             self._status.setText(
                 "Connect to Microsoft Graph to load Intune devices."
@@ -252,6 +262,8 @@ class IntuneCleanupView(QWidget):
 
     def _inventory_completed(self, payload: object) -> None:
         if not isinstance(payload, IntuneCleanupPayload):
+            return
+        if not self._workflow.accept(self._inventory_generation):
             return
         self._candidates = payload.candidates
         self._by_id = {row.managed_device_id: row for row in self._candidates}

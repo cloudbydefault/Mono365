@@ -31,6 +31,18 @@ def plan_is_terminal(status: ActionStatus) -> bool:
     return status in TERMINAL_ACTION_STATUSES
 
 
+def can_release_action_plan(
+    *,
+    action_busy: bool,
+    plan_status: ActionStatus | None,
+) -> bool:
+    if action_busy:
+        return False
+    if plan_status is ActionStatus.EXECUTING:
+        return False
+    return True
+
+
 def fresh_entry_allowed(*, action_busy: bool, plan_status: ActionStatus | None) -> bool:
     """Whether navigation/command palette may start a clean workflow surface."""
 

@@ -709,8 +709,6 @@ class ManageAccessPackagesView(QWidget):
         if self._workflow.phase is WorkflowPhase.EXECUTING:
             return
         self._workflow.bump()
-        self._search_operation_generation = self._workflow.generation
-        self._inventory_operation_generation = self._workflow.generation
         if self._controller is not None:
             self._controller.invalidate_pending()
         self._user_selector.clear_all()

@@ -210,6 +210,13 @@ class AutopilotAssignmentView(QWidget):
             self._reset_workflow_state()
             self.show_devices_page()
 
+    def begin_new_operation(self) -> None:
+        if self._controller is not None:
+            self._controller.invalidate_pending()
+        self._user_debounce.stop()
+        self._reset_workflow_state()
+        self.show_devices_page()
+
     def _reset_workflow_state(self) -> None:
         self._inventory = ()
         self._selected_order.clear()
