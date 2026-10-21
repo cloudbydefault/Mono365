@@ -39,7 +39,7 @@ class HomeView(QWidget):
 
     def __init__(self) -> None:
         super().__init__()
-        heading = QLabel("Administration launcher")
+        heading = QLabel("Operator console")
         heading.setObjectName("PageTitle")
         subheading = QLabel(
             "Choose an operational action. Live Microsoft Graph is the source of truth; "
