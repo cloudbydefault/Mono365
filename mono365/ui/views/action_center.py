@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import (
     QGroupBox,
+    QHBoxLayout,
     QLabel,
     QPlainTextEdit,
     QPushButton,
@@ -45,6 +46,8 @@ _SCOPE_MAX_HEIGHT = 260
 
 
 class ActionCenterView(QWidget):
+    new_action_requested = pyqtSignal()
+
     def __init__(self) -> None:
         super().__init__()
         self._empty = EmptyStateView(
@@ -116,6 +119,10 @@ class ActionCenterView(QWidget):
         self._execute.setEnabled(False)
         self._execute.clicked.connect(self._execute_clicked)
         self._execute_handler = None
+        self._new_action = QPushButton("New action")
+        self._new_action.setObjectName("SecondaryAction")
+        self._new_action.hide()
+        self._new_action.clicked.connect(self.new_action_requested.emit)
         self._busy = False
         panel_layout.addWidget(self._summary)
         panel_layout.addWidget(self._meta)
@@ -125,7 +132,11 @@ class ActionCenterView(QWidget):
         panel_layout.addWidget(self._table, 1)
         panel_layout.addWidget(self._results, 1)
         panel_layout.addWidget(self._resolve_unresolved)
-        panel_layout.addWidget(self._execute)
+        action_row = QHBoxLayout()
+        action_row.addWidget(self._new_action)
+        action_row.addStretch()
+        action_row.addWidget(self._execute)
+        panel_layout.addLayout(action_row)
         self._layout = QVBoxLayout(self)
         self._layout.setContentsMargins(0, 0, 0, 0)
         self._layout.addWidget(self._empty)
@@ -198,6 +209,7 @@ class ActionCenterView(QWidget):
             self._panel.hide()
             self._empty.show()
             self._results.hide()
+            self._new_action.hide()
             return
         self._empty.hide()
         self._panel.show()
@@ -427,7 +439,9 @@ class ActionCenterView(QWidget):
         elif finished:
             self._execute.setText(f"Finished · {plan.status.value}")
             self._execute.setEnabled(False)
+            self._new_action.show()
         else:
+            self._new_action.hide()
             self._execute.setText(
                 _execute_idle_label(
                     plan.action_id,

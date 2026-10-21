@@ -72,6 +72,8 @@ class AccessHubPage(QWidget):
 class AccessView(QWidget):
     """Stacked Access hub and workflow pages."""
 
+    workflow_open_requested = pyqtSignal(str)
+
     def __init__(self) -> None:
         super().__init__()
         self._stack = QStackedWidget()
@@ -82,10 +84,10 @@ class AccessView(QWidget):
         self._stack.addWidget(self.manage_group_memberships_view)
         self._stack.addWidget(self.manage_access_packages_view)
         self._hub.manage_group_memberships_requested.connect(
-            self.open_manage_group_memberships
+            lambda: self.workflow_open_requested.emit("manage_group_memberships")
         )
         self._hub.manage_access_packages_requested.connect(
-            self.open_manage_access_packages
+            lambda: self.workflow_open_requested.emit("manage_access_packages")
         )
         self.manage_group_memberships_view.back_requested.connect(
             self._leave_manage_group_memberships

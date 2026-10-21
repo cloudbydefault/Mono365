@@ -297,6 +297,11 @@ class GroupCompareController(QObject):
             return
         self.user_resolve_failed.emit(slot, message)
 
+    def invalidate_pending(self) -> None:
+        self._compare_token += 1
+        for slot in self._resolve_tokens:
+            self._resolve_tokens[slot] += 1
+
     def _require_session(self):
         session = self._graph.session
         if session is None:

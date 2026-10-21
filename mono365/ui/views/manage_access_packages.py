@@ -5,6 +5,7 @@ from __future__ import annotations
 from PyQt6.QtCore import QSignalBlocker, Qt, QTimer, pyqtSignal
 from PyQt6.QtWidgets import (
     QCheckBox,
+    QFrame,
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
@@ -36,6 +37,7 @@ from mono365.ui.access_package_management_state import (
 )
 from mono365.ui.bulk_user_selector import BulkUserSelectorWidget
 from mono365.ui.upn_resolver_state import UpnResolverController
+from mono365.ui.workflow_lifecycle import WorkflowOperationScope, WorkflowPhase
 
 _PACKAGE_ID_ROLE = Qt.ItemDataRole.UserRole + 1
 _POLICY_ID_ROLE = Qt.ItemDataRole.UserRole + 2
@@ -557,6 +559,9 @@ class ManageAccessPackagesView(QWidget):
         self._last_catalog_mode = AccessPackageSearchMode.LIVE
         self._last_catalog_rows: tuple = ()
         self._last_catalog_complete = True
+        self._workflow = WorkflowOperationScope()
+        self._search_operation_generation = 0
+        self._inventory_operation_generation = 0
 
         back = QPushButton("← Access")
         back.clicked.connect(self.back_requested.emit)
@@ -569,6 +574,23 @@ class ManageAccessPackagesView(QWidget):
         subtitle.setObjectName("Muted")
         subtitle.setWordWrap(True)
         self._step_indicator = _WorkflowStepIndicator()
+
+        self._completed_banner = QFrame()
+        self._completed_banner.setObjectName("WorkflowCompletedBanner")
+        self._completed_banner.hide()
+        completed_layout = QHBoxLayout(self._completed_banner)
+        completed_layout.setContentsMargins(12, 10, 12, 10)
+        completed_text = QLabel(
+            "Last operation finished. Review results in Action Center, "
+            "then start a new operation when you are ready."
+        )
+        completed_text.setWordWrap(True)
+        completed_text.setObjectName("Muted")
+        self._new_operation = QPushButton("Start new operation")
+        self._new_operation.setObjectName("PrimaryAction")
+        self._new_operation.clicked.connect(self.begin_new_operation)
+        completed_layout.addWidget(completed_text, 1)
+        completed_layout.addWidget(self._new_operation)
 
         self._user_selector = BulkUserSelectorWidget()
         self._user_selector.set_table_expanded(True)
@@ -615,7 +637,9 @@ class ManageAccessPackagesView(QWidget):
         header_row.addWidget(self._change_users)
 
         self._assign_panel = _AssignPackagesPanel()
+        self._assign_panel.setObjectName("AssignPackagesPanel")
         self._remove_panel = _RemovePackagesPanel()
+        self._remove_panel.setObjectName("RemovePackagesPanel")
         self._assign_panel.selection_changed.connect(self._sync_mutual_exclusion)
         self._assign_panel.selection_changed.connect(self._on_package_selection_changed)
         self._remove_panel.selection_changed.connect(self._sync_mutual_exclusion)
@@ -664,6 +688,7 @@ class ManageAccessPackagesView(QWidget):
         layout.addWidget(title)
         layout.addWidget(subtitle)
         layout.addWidget(self._step_indicator)
+        layout.addWidget(self._completed_banner)
         layout.addWidget(self._workflow_stack, 1)
         self._assign_panel.set_search_enabled(False)
         self._remove_panel.set_inventory_enabled(False)
@@ -672,6 +697,50 @@ class ManageAccessPackagesView(QWidget):
     @property
     def workflow_page(self) -> int:
         return self._workflow_stack.currentIndex()
+
+    @property
+    def workflow_phase(self) -> WorkflowPhase:
+        return self._workflow.phase
+
+    def workflow_blocks_fresh_entry(self) -> bool:
+        return self._workflow.phase is WorkflowPhase.EXECUTING
+
+    def begin_new_operation(self) -> None:
+        if self._workflow.phase is WorkflowPhase.EXECUTING:
+            return
+        self._workflow.bump()
+        self._search_operation_generation = self._workflow.generation
+        self._inventory_operation_generation = self._workflow.generation
+        if self._controller is not None:
+            self._controller.invalidate_pending()
+        self._user_selector.clear_all()
+        self._clear_package_state()
+        self._assign_panel.clear_query_without_live_search()
+        self._scope_status.clear()
+        self._completed_banner.hide()
+        self._workflow.set_phase(WorkflowPhase.IDLE)
+        self.show_users_page()
+
+    def mark_workflow_editing(self) -> None:
+        if self._workflow.phase is WorkflowPhase.EXECUTING:
+            return
+        self._workflow.set_phase(WorkflowPhase.EDITING)
+        self._completed_banner.hide()
+
+    def mark_workflow_preview(self) -> None:
+        if self._workflow.phase is WorkflowPhase.EXECUTING:
+            return
+        self._workflow.set_phase(WorkflowPhase.PREVIEW)
+
+    def mark_workflow_executing(self) -> None:
+        self._workflow.set_phase(WorkflowPhase.EXECUTING)
+        self._completed_banner.hide()
+
+    def mark_workflow_completed(self) -> None:
+        if self._workflow.phase is WorkflowPhase.IDLE:
+            return
+        self._workflow.set_phase(WorkflowPhase.COMPLETED)
+        self._completed_banner.show()
 
     @property
     def selection_ready(self) -> bool:
@@ -787,6 +856,7 @@ class ManageAccessPackagesView(QWidget):
     def _start_inventory_load(self, identities: tuple[TargetIdentity, ...]) -> None:
         if self._controller is None:
             return
+        self._inventory_operation_generation = self._workflow.generation
         self._remove_panel.set_inventory_enabled(False)
         self._remove_panel.set_progress(0, len(identities))
         try:
@@ -797,6 +867,11 @@ class ManageAccessPackagesView(QWidget):
             self._remove_panel.set_union_rows((), complete=False, error=str(error))
 
     def _on_user_selection_changed(self) -> None:
+        if self._workflow.phase not in {
+            WorkflowPhase.EXECUTING,
+            WorkflowPhase.COMPLETED,
+        }:
+            self.mark_workflow_editing()
         self._update_users_continue_state()
         if self.workflow_page == WORKFLOW_PAGE_PACKAGES:
             self._update_packages_header()
@@ -839,6 +914,7 @@ class ManageAccessPackagesView(QWidget):
     def _on_live_search(self, query: str) -> None:
         if self._controller is None:
             return
+        self._search_operation_generation = self._workflow.generation
         self._last_catalog_mode = AccessPackageSearchMode.LIVE
         self._assign_panel.set_searching_status(query)
         try:
@@ -854,6 +930,7 @@ class ManageAccessPackagesView(QWidget):
     def _start_show_all(self) -> None:
         if self._controller is None:
             return
+        self._search_operation_generation = self._workflow.generation
         self._last_catalog_mode = AccessPackageSearchMode.SHOW_ALL
         self._assign_panel.stop_live_search_timer()
         self._controller.invalidate_pending()
@@ -866,6 +943,8 @@ class ManageAccessPackagesView(QWidget):
 
     def _search_completed(self, payload: object) -> None:
         if not isinstance(payload, AccessPackageSearchPayload):
+            return
+        if not self._workflow.accept(self._search_operation_generation):
             return
         if payload.mode is AccessPackageSearchMode.LIVE:
             current = self._assign_panel.query.strip().casefold()
@@ -905,6 +984,8 @@ class ManageAccessPackagesView(QWidget):
 
     def _inventory_completed(self, payload: object) -> None:
         if not isinstance(payload, AccessPackageInventoryPayload):
+            return
+        if not self._workflow.accept(self._inventory_operation_generation):
             return
         if payload.user_signature != self._inventory_user_signature:
             return
@@ -965,6 +1046,7 @@ class ManageAccessPackagesView(QWidget):
         if not targets:
             self._scope_status.setText("Select at least one confirmed user.")
             return
+        self.mark_workflow_preview()
         self.review_prepare_requested.emit(
             targets,
             self._assign_panel.selected_assign_keys_ordered(),

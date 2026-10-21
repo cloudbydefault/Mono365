@@ -156,6 +156,7 @@ class ToolsView(QWidget):
         self._stack.setCurrentWidget(self.resolve_devices_view)
 
     def open_compare_groups(self) -> None:
+        self.compare_groups_view.begin_new_operation()
         self._stack.setCurrentWidget(self.compare_groups_view)
 
     def open_compare_entra_roles(self) -> None:

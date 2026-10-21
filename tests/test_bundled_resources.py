@@ -35,7 +35,7 @@ BUILT_INFO_PLIST = REPO_ROOT / "dist" / "Mono365.app" / "Contents" / "Info.plist
 
 
 def test_version_is_macos_beta() -> None:
-    assert __version__ == "0.26.0-beta.1"
+    assert __version__ == "0.27.0-dev"
 
 
 def test_macos_spec_bundle_metadata() -> None:
@@ -51,7 +51,7 @@ def test_built_macos_app_info_plist_bundle_metadata() -> None:
     info = plistlib.loads(BUILT_INFO_PLIST.read_bytes())
     assert info["CFBundleShortVersionString"] == "0.26.0"
     assert info["CFBundleVersion"] == "1"
-    assert __version__ == "0.26.0-beta.1"
+    assert __version__ == "0.27.0-dev"
 
 
 def test_source_tree_package_data_root() -> None:
@@ -145,7 +145,7 @@ def test_packaging_smoke_helper_resolves_resources(
     code = _run_packaging_smoke(qapp, window)
     assert code == 0
     payload = json.loads(result.read_text(encoding="utf-8"))
-    assert payload["version"] == "0.26.0-beta.1"
+    assert payload["version"] == "0.27.0-dev"
     assert payload["settings_visible"] is True
     assert payload["resources"]["bootstrap_exists"] is True
     assert payload["resources"]["worker_exists"] is True

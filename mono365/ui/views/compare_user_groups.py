@@ -259,6 +259,18 @@ class CompareUserGroupsView(QWidget):
             "Group memberships changed. Run Compare direct memberships again to refresh."
         )
 
+    def begin_new_operation(self) -> None:
+        """Clear comparison inputs and selections for a fresh copy/compare run."""
+        if self._controller is not None:
+            self._controller.invalidate_pending()
+        self._user1.reset_for_session_change()
+        self._user2.reset_for_session_change()
+        self._user1.set_busy(False)
+        self._user2.set_busy(False)
+        self._selected_group_ids.clear()
+        self._invalidate_result(clear_status=True)
+        self._update_compare_enabled()
+
     def set_assisted_resolver(self, handler) -> None:
         self._assisted_handler = handler
 

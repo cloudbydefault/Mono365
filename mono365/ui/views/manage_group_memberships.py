@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from PyQt6.QtCore import QSignalBlocker, Qt, QTimer, pyqtSignal
 from PyQt6.QtWidgets import (
+    QFrame,
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
@@ -29,6 +30,7 @@ from mono365.ui.group_management_state import (
     GroupSearchRow,
 )
 from mono365.ui.upn_resolver_state import UpnResolverController
+from mono365.ui.workflow_lifecycle import WorkflowOperationScope, WorkflowPhase
 
 _GROUP_ID_ROLE = Qt.ItemDataRole.UserRole + 1
 _ELIGIBILITY_ROLE = Qt.ItemDataRole.UserRole + 2
@@ -346,6 +348,8 @@ class ManageGroupMembershipsView(QWidget):
         self._graph_connected = False
         self._users_read = False
         self._exchange_executable = False
+        self._workflow = WorkflowOperationScope()
+        self._search_operation_generation = 0
 
         back = QPushButton("← Access")
         back.clicked.connect(self.back_requested.emit)
@@ -359,6 +363,23 @@ class ManageGroupMembershipsView(QWidget):
         subtitle.setWordWrap(True)
 
         self._step_indicator = _WorkflowStepIndicator()
+
+        self._completed_banner = QFrame()
+        self._completed_banner.setObjectName("WorkflowCompletedBanner")
+        self._completed_banner.hide()
+        completed_layout = QHBoxLayout(self._completed_banner)
+        completed_layout.setContentsMargins(12, 10, 12, 10)
+        completed_text = QLabel(
+            "Last operation finished. Review results in Action Center, "
+            "then start a new operation when you are ready."
+        )
+        completed_text.setWordWrap(True)
+        completed_text.setObjectName("Muted")
+        self._new_operation = QPushButton("Start new operation")
+        self._new_operation.setObjectName("PrimaryAction")
+        self._new_operation.clicked.connect(self.begin_new_operation)
+        completed_layout.addWidget(completed_text, 1)
+        completed_layout.addWidget(self._new_operation)
 
         self._user_selector = BulkUserSelectorWidget()
         self._user_selector.set_table_expanded(True)
@@ -406,7 +427,9 @@ class ManageGroupMembershipsView(QWidget):
         members_header.addStretch()
         members_header.addWidget(self._change_users)
         self._add_panel = _GroupSelectionPanel("Add groups")
+        self._add_panel.setObjectName("AddGroupsPanel")
         self._remove_panel = _GroupSelectionPanel("Remove groups")
+        self._remove_panel.setObjectName("RemoveGroupsPanel")
         self._add_panel.selection_changed.connect(self._sync_mutual_exclusion)
         self._remove_panel.selection_changed.connect(self._sync_mutual_exclusion)
         panels = QHBoxLayout()
@@ -445,6 +468,7 @@ class ManageGroupMembershipsView(QWidget):
         layout.addWidget(title)
         layout.addWidget(subtitle)
         layout.addWidget(self._step_indicator)
+        layout.addWidget(self._completed_banner)
         layout.addWidget(self._workflow_stack, 1)
         self._add_panel.set_search_enabled(False)
         self._remove_panel.set_search_enabled(False)
@@ -453,6 +477,50 @@ class ManageGroupMembershipsView(QWidget):
     @property
     def workflow_page(self) -> int:
         return self._workflow_stack.currentIndex()
+
+    @property
+    def workflow_phase(self) -> WorkflowPhase:
+        return self._workflow.phase
+
+    def workflow_blocks_fresh_entry(self) -> bool:
+        return self._workflow.phase is WorkflowPhase.EXECUTING
+
+    def begin_new_operation(self) -> None:
+        if self._workflow.phase is WorkflowPhase.EXECUTING:
+            return
+        self._workflow.bump()
+        self._search_operation_generation = self._workflow.generation
+        if self._controller is not None:
+            self._controller.invalidate_pending()
+        self._user_selector.clear_all()
+        self._clear_group_selections()
+        self._add_panel.clear_query_without_live_search()
+        self._remove_panel.clear_query_without_live_search()
+        self._scope_status.clear()
+        self._completed_banner.hide()
+        self._workflow.set_phase(WorkflowPhase.IDLE)
+        self.show_users_page()
+
+    def mark_workflow_editing(self) -> None:
+        if self._workflow.phase is WorkflowPhase.EXECUTING:
+            return
+        self._workflow.set_phase(WorkflowPhase.EDITING)
+        self._completed_banner.hide()
+
+    def mark_workflow_preview(self) -> None:
+        if self._workflow.phase is WorkflowPhase.EXECUTING:
+            return
+        self._workflow.set_phase(WorkflowPhase.PREVIEW)
+
+    def mark_workflow_executing(self) -> None:
+        self._workflow.set_phase(WorkflowPhase.EXECUTING)
+        self._completed_banner.hide()
+
+    def mark_workflow_completed(self) -> None:
+        if self._workflow.phase is WorkflowPhase.IDLE:
+            return
+        self._workflow.set_phase(WorkflowPhase.COMPLETED)
+        self._completed_banner.show()
 
     def bind_services(
         self,
@@ -569,6 +637,11 @@ class ManageGroupMembershipsView(QWidget):
         self._remove_panel.clear_results()
 
     def _on_user_selection_changed(self) -> None:
+        if self._workflow.phase not in {
+            WorkflowPhase.EXECUTING,
+            WorkflowPhase.COMPLETED,
+        }:
+            self.mark_workflow_editing()
         if (
             self._user_selector._batch_stale
             and self.workflow_page == WORKFLOW_PAGE_MEMBERSHIPS
@@ -632,6 +705,7 @@ class ManageGroupMembershipsView(QWidget):
     def _on_live_search(self, panel: GroupSearchPanel, query: str) -> None:
         if self._controller is None:
             return
+        self._search_operation_generation = self._workflow.generation
         panel_view = self._panel_view(panel)
         panel_view.set_searching_status(query)
         try:
@@ -647,6 +721,7 @@ class ManageGroupMembershipsView(QWidget):
     def _start_show_all(self, panel: GroupSearchPanel) -> None:
         if self._controller is None:
             return
+        self._search_operation_generation = self._workflow.generation
         panel_view = self._panel_view(panel)
         panel_view.stop_live_search_timer()
         self._controller.invalidate_panel(panel)
@@ -659,6 +734,8 @@ class ManageGroupMembershipsView(QWidget):
 
     def _search_completed(self, payload: object) -> None:
         if not isinstance(payload, GroupSearchCompletedPayload):
+            return
+        if not self._workflow.accept(self._search_operation_generation):
             return
         panel = self._panel_view(payload.panel)
         if payload.query.strip():
@@ -706,6 +783,7 @@ class ManageGroupMembershipsView(QWidget):
         if not targets:
             self._scope_status.setText("Select at least one confirmed user.")
             return
+        self.mark_workflow_preview()
         self.review_prepare_requested.emit(
             targets,
             self._add_panel.selected_group_ids,

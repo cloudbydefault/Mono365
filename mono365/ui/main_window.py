@@ -117,6 +117,7 @@ from mono365.ui.views.groups import GroupsView
 from mono365.ui.views.home import HomeView
 from mono365.ui.views.identities import IdentitiesView
 from mono365.ui.views.settings import SettingsView
+from mono365.ui.workflow_lifecycle import fresh_entry_allowed, plan_is_terminal
 from mono365.targets.models import TargetIdentity
 from mono365.targets.selection import TargetSelectionStore
 
@@ -394,6 +395,7 @@ class MainWindow(QMainWindow):
         self._home_view.open_access_requested.connect(
             lambda: self.navigate_to("access")
         )
+        self._access_view.workflow_open_requested.connect(self._on_access_workflow_open)
         self._home_view.open_devices_requested.connect(
             lambda: self.navigate_to("devices")
         )
@@ -448,6 +450,9 @@ class MainWindow(QMainWindow):
         self._identities_view.action_requested.connect(self._start_action)
         self._action_center_view.set_execute_handler(self._confirm_and_execute)
         self._action_center_view.set_resolve_handler(self._open_assisted_resolution)
+        self._action_center_view.new_action_requested.connect(
+            self._on_action_center_new_action
+        )
         self._assisted_dialog = None
         self._pending_assisted_token = None
         self._assisted_apply_pending = False
@@ -1586,15 +1591,33 @@ class MainWindow(QMainWindow):
         except Exception:
             return False
 
+    def _on_access_workflow_open(self, workflow: str) -> None:
+        if workflow == "manage_group_memberships":
+            self._open_manage_group_memberships()
+        elif workflow == "manage_access_packages":
+            self._open_manage_access_packages()
+
     def _open_manage_group_memberships(self) -> None:
+        view = self._access_view.manage_group_memberships_view
+        if not self._begin_fresh_workflow_entry(
+            view,
+            staged_action_id=ACTION_MANAGE_GROUP_MEMBERSHIPS,
+        ):
+            return
         self.navigate_to("access")
         self._access_view.open_manage_group_memberships()
-        self._access_view.manage_group_memberships_view.focus_users_input()
+        view.focus_users_input()
 
     def _open_manage_access_packages(self) -> None:
+        view = self._access_view.manage_access_packages_view
+        if not self._begin_fresh_workflow_entry(
+            view,
+            staged_action_id=ACTION_MANAGE_ACCESS_PACKAGES,
+        ):
+            return
         self.navigate_to("access")
         self._access_view.open_manage_access_packages()
-        self._access_view.manage_access_packages_view.focus_users_input()
+        view.focus_users_input()
 
     def _open_autopilot_assignment(self) -> None:
         self.navigate_to("devices")
@@ -2013,6 +2036,84 @@ class MainWindow(QMainWindow):
         ):
             self._assisted_dialog.mark_token_resolved(self._pending_assisted_token)
             self._clear_pending_assisted_apply()
+        self._sync_workflow_views_for_plan(plan)
+        self._refresh_action_center()
+
+    def _begin_fresh_workflow_entry(self, view, *, staged_action_id: str) -> bool:
+        plan = self._action_flow.plan
+        plan_status = plan.status if plan is not None else None
+        if not fresh_entry_allowed(
+            action_busy=self._action_flow.busy,
+            plan_status=plan_status,
+        ):
+            inform_action_blocked(
+                self,
+                "Finish the current operation before starting a new one.",
+            )
+            return False
+        if getattr(view, "workflow_blocks_fresh_entry", lambda: False)():
+            inform_action_blocked(
+                self,
+                "This workflow is still executing. Wait for it to finish.",
+            )
+            return False
+        view.begin_new_operation()
+        if (
+            plan is not None
+            and plan.action_id == staged_action_id
+            and plan.status is ActionStatus.PREVIEW_READY
+        ):
+            try:
+                self._action_flow.clear_plan()
+            except ValueError:
+                pass
+            self._refresh_action_center()
+        return True
+
+    def _sync_workflow_views_for_plan(self, plan) -> None:
+        if plan is None:
+            return
+        if plan.status is ActionStatus.EXECUTING:
+            self._mark_workflow_executing(plan.action_id)
+        elif plan_is_terminal(plan.status):
+            self._mark_workflow_completed(plan.action_id)
+
+    def _mark_workflow_executing(self, action_id: str) -> None:
+        if action_id == ACTION_MANAGE_GROUP_MEMBERSHIPS:
+            self._access_view.manage_group_memberships_view.mark_workflow_executing()
+        elif action_id == ACTION_MANAGE_ACCESS_PACKAGES:
+            self._access_view.manage_access_packages_view.mark_workflow_executing()
+
+    def _mark_workflow_completed(self, action_id: str) -> None:
+        if action_id == ACTION_MANAGE_GROUP_MEMBERSHIPS:
+            self._access_view.manage_group_memberships_view.mark_workflow_completed()
+        elif action_id == ACTION_MANAGE_ACCESS_PACKAGES:
+            self._access_view.manage_access_packages_view.mark_workflow_completed()
+
+    def _reset_workflow_surface_for_action(self, action_id: str) -> None:
+        if action_id == ACTION_MANAGE_GROUP_MEMBERSHIPS:
+            self._access_view.manage_group_memberships_view.begin_new_operation()
+        elif action_id == ACTION_MANAGE_ACCESS_PACKAGES:
+            self._access_view.manage_access_packages_view.begin_new_operation()
+        elif action_id == ACTION_COPY_GROUP_MEMBERSHIPS:
+            self._tools_view.compare_groups_view.begin_new_operation()
+
+    def _on_action_center_new_action(self) -> None:
+        plan = self._action_flow.plan
+        if plan is None:
+            return
+        if self._action_flow.busy or plan.status is ActionStatus.EXECUTING:
+            inform_action_blocked(
+                self,
+                "Finish the current operation before starting a new one.",
+            )
+            return
+        self._reset_workflow_surface_for_action(plan.action_id)
+        try:
+            self._action_flow.clear_plan()
+        except ValueError as error:
+            inform_action_blocked(self, str(error))
+            return
         self._refresh_action_center()
 
     def _action_preflight_changed(self, preflight) -> None:
@@ -2497,6 +2598,7 @@ class MainWindow(QMainWindow):
     def _action_execution_done(self, outcome) -> None:
         if outcome.plan.action_id == ACTION_COPY_GROUP_MEMBERSHIPS:
             self._tools_view.compare_groups_view.invalidate_after_copy_execution()
+        self._mark_workflow_completed(outcome.plan.action_id)
         self._refresh_action_center()
         self._activity_view.refresh()
         if (
