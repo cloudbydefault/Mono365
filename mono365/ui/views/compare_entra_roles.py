@@ -31,6 +31,7 @@ from mono365.tools.role_compare import (
     summary_text,
 )
 from mono365.ui.live_user_picker import LiveUserPicker
+from mono365.ui.widgets import PageHeader
 from mono365.ui.role_compare_state import (
     EntraRoleCompareController,
     RoleCompareCompletedPayload,
@@ -55,17 +56,16 @@ class CompareEntraRolesView(QWidget):
         self._graph_generation: int | None = None
 
         back = QPushButton("← Tools")
+        back.setObjectName("SecondaryAction")
         back.clicked.connect(self.back_requested.emit)
-        title = QLabel("Compare Entra Roles")
-        title.setObjectName("PageTitle")
-        subtitle = QLabel(
+        title = PageHeader(
+            "Compare Entra Roles",
             "Compare current direct Active and PIM-eligible Microsoft Entra "
             "directory roles between two live users. Current direct user "
             "assignments only — indirect privilege through role-assignable "
-            "groups is not included."
+            "groups is not included.",
+            trailing=back,
         )
-        subtitle.setObjectName("Muted")
-        subtitle.setWordWrap(True)
 
         self._user1 = LiveUserPicker("User 1")
         self._user2 = LiveUserPicker("User 2")
@@ -127,11 +127,9 @@ class CompareEntraRolesView(QWidget):
         filter_row.addWidget(self._state_filter)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(28, 20, 28, 20)
+        layout.setContentsMargins(24, 22, 24, 24)
         layout.setSpacing(8)
-        layout.addWidget(back)
         layout.addWidget(title)
-        layout.addWidget(subtitle)
         layout.addLayout(user_row)
         layout.addWidget(self._compare_button)
         layout.addWidget(self._status)

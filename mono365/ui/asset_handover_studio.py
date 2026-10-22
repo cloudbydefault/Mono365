@@ -67,6 +67,7 @@ from mono365.ui.asset_handover_state import (
 )
 from mono365.ui.asset_handover_geometry import apply_asset_handover_initial_geometry
 from mono365.ui.signature_pad import SignaturePad
+from mono365.ui.widgets import PageHeader, WorkflowStepper
 
 PAGE_EMPLOYEE = 0
 PAGE_ASSETS = 1
@@ -115,8 +116,10 @@ class AssetHandoverStudio(QDialog):
         self._pending_user_search = 0
         self._pending_device_search = 0
 
-        title = QLabel("Asset Handover")
-        title.setObjectName("PageTitle")
+        title = PageHeader(
+            "Asset Handover",
+            "Supply, return, and signed PDF custody records.",
+        )
         self._mode_supply = QPushButton("Supply")
         self._mode_return = QPushButton("Return")
         self._mode_history = QPushButton("History")
@@ -141,7 +144,15 @@ class AssetHandoverStudio(QDialog):
         self._status.setObjectName("Muted")
         self._status.setWordWrap(True)
 
-        self._steps = QLabel("1 · Employee   2 · Assets   3 · Details   4 · Signatures   5 · Review")
+        self._steps = WorkflowStepper(
+            (
+                "1 · Employee",
+                "2 · Assets",
+                "3 · Details",
+                "4 · Signatures",
+                "5 · Review",
+            )
+        )
         self._workspace = QStackedWidget()
         self._wizard = QStackedWidget()
         self._wizard.addWidget(self._scrollable_page(self._build_employee_page()))
@@ -160,8 +171,9 @@ class AssetHandoverStudio(QDialog):
 
         self._back = QPushButton("Back")
         self._next = QPushButton("Continue")
+        self._next.setObjectName("PrimaryAction")
         self._save = QPushButton("Save & Generate PDF")
-        self._save.setObjectName("SaveGeneratePdf")
+        self._save.setObjectName("PrimaryAction")
         self._close = QPushButton("Close")
         self._back.clicked.connect(self._go_back)
         self._next.clicked.connect(self._go_next)
@@ -657,16 +669,11 @@ class AssetHandoverStudio(QDialog):
         self._back.setEnabled(not on_history and index > PAGE_EMPLOYEE)
         self._next.setVisible(not on_history and index < PAGE_REVIEW)
         self._save.setVisible(not on_history and index == PAGE_REVIEW)
-        labels = [
-            "1 · Employee",
-            "2 · Assets",
-            "3 · Details",
-            "4 · Signatures",
-            "5 · Review",
-        ]
-        if not on_history and index <= PAGE_REVIEW:
-            labels[min(index, PAGE_REVIEW)] = f"• {labels[min(index, PAGE_REVIEW)]}"
-        self._steps.setText("   ".join(labels))
+        if on_history:
+            self._steps.hide()
+        else:
+            self._steps.show()
+            self._steps.set_active(min(index, PAGE_REVIEW))
 
     def _sync_asset_stack(self) -> None:
         self._asset_stack.setCurrentIndex(0 if self._mode == SUPPLY else 1)

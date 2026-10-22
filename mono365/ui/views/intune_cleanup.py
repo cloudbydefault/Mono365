@@ -39,6 +39,7 @@ from mono365.ui.intune_cleanup_state import (
     IntuneCleanupController,
     IntuneCleanupPayload,
 )
+from mono365.ui.widgets import PageHeader
 from mono365.ui.workflow_lifecycle import WorkflowOperationScope
 
 _ID_ROLE = Qt.ItemDataRole.UserRole + 1
@@ -103,14 +104,14 @@ class IntuneCleanupView(QWidget):
         self._workflow = WorkflowOperationScope()
         self._inventory_generation = 0
 
-        title = QLabel("Intune device cleanup")
-        title.setObjectName("PageTitle")
         back = QPushButton("← Devices")
+        back.setObjectName("SecondaryAction")
         back.clicked.connect(self.back_requested.emit)
-        header = QHBoxLayout()
-        header.addWidget(title)
-        header.addStretch()
-        header.addWidget(back)
+        header = PageHeader(
+            "Intune device cleanup",
+            "Review Intune managed devices. Delete can trigger Retire or Wipe.",
+            trailing=back,
+        )
 
         banner = QLabel(BANNER_TEXT)
         banner.setObjectName("DestructiveWarning")
@@ -191,8 +192,9 @@ class IntuneCleanupView(QWidget):
         footer.addWidget(self._review)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(32, 30, 32, 30)
-        layout.addLayout(header)
+        layout.setContentsMargins(24, 22, 24, 24)
+        layout.setSpacing(12)
+        layout.addWidget(header)
         layout.addWidget(banner)
         layout.addWidget(self._search)
         layout.addLayout(filter_row)

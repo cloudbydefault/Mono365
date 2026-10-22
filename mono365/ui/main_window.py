@@ -425,6 +425,12 @@ class MainWindow(QMainWindow):
         self._devices_view.nested_context_changed.connect(
             lambda: self._sync_breadcrumb("devices")
         )
+        self._tools_view.nested_context_changed.connect(
+            lambda: self._sync_breadcrumb("tools")
+        )
+        self._exchange_view.nested_context_changed.connect(
+            lambda: self._sync_breadcrumb("exchange")
+        )
         self._home_view.open_devices_requested.connect(
             lambda: self.navigate_to("devices")
         )
@@ -916,12 +922,27 @@ class MainWindow(QMainWindow):
         elif section == "devices":
             self._current_data_controller.load_devices()
 
+    def _current_section(self) -> str | None:
+        index = self._stack.currentIndex()
+        for key, value in self._view_indexes.items():
+            if value == index:
+                return key
+        return None
+
     def _sync_breadcrumb(self, section: str) -> None:
+        if self._current_section() != section:
+            return
         if section == "access":
             self._apply_breadcrumb("Access", self._access_view.nested_leaf())
             return
         if section == "devices":
             self._apply_breadcrumb("Devices & Assets", self._devices_view.nested_leaf())
+            return
+        if section == "tools":
+            self._apply_breadcrumb("Tools", self._tools_view.nested_leaf())
+            return
+        if section == "exchange":
+            self._apply_breadcrumb("Exchange", self._exchange_view.nested_leaf())
             return
         self._title.hide()
         self._header_spacer.show()

@@ -26,6 +26,7 @@ from mono365.ui.autopilot_cleanup_state import (
     AutopilotCleanupController,
     AutopilotCleanupPayload,
 )
+from mono365.ui.widgets import PageHeader
 from mono365.ui.workflow_lifecycle import WorkflowOperationScope
 
 _ID_ROLE = Qt.ItemDataRole.UserRole + 1
@@ -88,18 +89,10 @@ class AutopilotCleanupView(QWidget):
         self._workflow = WorkflowOperationScope()
         self._inventory_generation = 0
 
-        title = QLabel("Autopilot device cleanup")
-        title.setObjectName("PageTitle")
         back = QPushButton("← Devices")
+        back.setObjectName("SecondaryAction")
         back.clicked.connect(self.back_requested.emit)
-        header = QHBoxLayout()
-        header.addWidget(title)
-        header.addStretch()
-        header.addWidget(back)
-
-        subtitle = QLabel(SUBTITLE_TEXT)
-        subtitle.setObjectName("Muted")
-        subtitle.setWordWrap(True)
+        header = PageHeader("Autopilot device cleanup", SUBTITLE_TEXT, trailing=back)
 
         banner = QLabel(BANNER_TEXT)
         banner.setObjectName("DestructiveWarning")
@@ -158,9 +151,9 @@ class AutopilotCleanupView(QWidget):
         footer.addWidget(self._review)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(32, 30, 32, 30)
-        layout.addLayout(header)
-        layout.addWidget(subtitle)
+        layout.setContentsMargins(24, 22, 24, 24)
+        layout.setSpacing(12)
+        layout.addWidget(header)
         layout.addWidget(banner)
         layout.addWidget(self._search)
         layout.addWidget(self._status)

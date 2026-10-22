@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from PyQt6.QtWidgets import QLabel, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget
+from PyQt6.QtWidgets import QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget
 
 from mono365.actions.audit import ActionAuditStore, AuditRecord
-from mono365.ui.widgets import EmptyStateView
+from mono365.ui.widgets import EmptyStateView, PageHeader
 
 
 class ActivityView(QWidget):
@@ -32,9 +32,12 @@ class ActivityView(QWidget):
         self._table.horizontalHeader().setStretchLastSection(True)
         self._table.verticalHeader().setVisible(False)
         panel = QVBoxLayout()
-        panel.setContentsMargins(32, 30, 32, 30)
-        heading = QLabel("Activity")
-        heading.setObjectName("PageTitle")
+        panel.setContentsMargins(24, 22, 24, 24)
+        panel.setSpacing(12)
+        heading = PageHeader(
+            "Activity",
+            "Structured operation results from the local audit log.",
+        )
         panel.addWidget(heading)
         panel.addWidget(self._table, 1)
         self._panel = QWidget()

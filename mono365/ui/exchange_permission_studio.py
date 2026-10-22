@@ -65,6 +65,7 @@ from mono365.ui.exchange_distribution_group_search_state import (
     ExchangeDistributionGroupSearchPayload,
 )
 from mono365.ui.views.shared_mailbox_permissions import SharedMailboxReviewRequest
+from mono365.ui.widgets import WorkflowStepper
 
 STUDIO_PAGE_RESOURCES = 0
 STUDIO_PAGE_DELEGATES = 1
@@ -98,41 +99,6 @@ def _result_kind_label(result: ActionTargetResult) -> str:
 _NO_CHANGE_PLANNED = frozenset(
     {"No change", "Already granted", "Already absent", "Already a member"}
 )
-
-
-class _StudioStepIndicator(QWidget):
-    def __init__(self, *, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self._labels: list[QLabel] = []
-        row = QHBoxLayout(self)
-        row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(20)
-        for text in (
-            "1 · Mailboxes",
-            "2 · Delegates",
-            "3 · Permissions",
-            "4 · Review",
-            "5 · Results",
-        ):
-            label = QLabel(text)
-            self._labels.append(label)
-            row.addWidget(label)
-        row.addStretch()
-        self.set_active(STUDIO_PAGE_RESOURCES)
-
-    def set_resource_label(self, text: str) -> None:
-        self._labels[0].setText(text)
-
-    def set_active(self, index: int) -> None:
-        for step_index, label in enumerate(self._labels):
-            name = (
-                "WorkflowStepActive"
-                if step_index == index
-                else "WorkflowStepInactive"
-            )
-            label.setObjectName(name)
-            label.style().unpolish(label)
-            label.style().polish(label)
 
 
 def _format_names(names: tuple[str, ...]) -> str:
@@ -320,7 +286,15 @@ class ExchangePermissionStudio(QDialog):
         self._banner.setObjectName("Muted")
         self._banner.setWordWrap(True)
         self._banner.hide()
-        self._step_indicator = _StudioStepIndicator()
+        self._step_indicator = WorkflowStepper(
+            (
+                "1 · Mailboxes",
+                "2 · Delegates",
+                "3 · Permissions",
+                "4 · Review",
+                "5 · Results",
+            )
+        )
         self._stack = QStackedWidget()
         self._stack.addWidget(self._build_mailbox_page())
         self._stack.addWidget(self._build_delegate_page())
@@ -396,7 +370,7 @@ class ExchangePermissionStudio(QDialog):
                 "Distribution List permissions. Prepare, confirm, and apply Send As "
                 "and Send on Behalf through the existing Exchange safety engine."
             )
-            self._step_indicator.set_resource_label("1 · Groups")
+            self._step_indicator.set_step_text(0, "1 · Groups")
             self._resource_heading.setText("Select distribution lists")
             self._delegates_back.setText("← Groups")
             self._review_heading.setText("Distribution List permissions")
@@ -415,7 +389,7 @@ class ExchangePermissionStudio(QDialog):
                 "Shared mailbox permissions. Prepare, confirm, and apply through the "
                 "existing Exchange safety engine."
             )
-            self._step_indicator.set_resource_label("1 · Mailboxes")
+            self._step_indicator.set_step_text(0, "1 · Mailboxes")
             self._resource_heading.setText("Select shared mailboxes")
             self._delegates_back.setText("← Mailboxes")
             self._review_heading.setText("Shared mailbox permissions")

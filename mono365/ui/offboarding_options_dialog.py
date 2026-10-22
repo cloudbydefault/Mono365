@@ -263,7 +263,11 @@ class OffboardingOptionsDialog(QDialog):
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Cancel | QDialogButtonBox.StandardButton.Ok
         )
-        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Continue to preview")
+        continue_button = buttons.button(QDialogButtonBox.StandardButton.Ok)
+        continue_button.setText("Continue to preview")
+        continue_button.setObjectName("PrimaryAction")
+        continue_button.style().unpolish(continue_button)
+        continue_button.style().polish(continue_button)
         buttons.accepted.connect(self._accept)
         buttons.rejected.connect(self.reject)
         outer.addWidget(buttons)

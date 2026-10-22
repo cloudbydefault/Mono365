@@ -2,17 +2,17 @@
 
 from __future__ import annotations
 
-from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtCore import pyqtSignal
 from PyQt6.QtWidgets import (
-    QFrame,
-    QLabel,
-    QPushButton,
+    QGridLayout,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
 
+from mono365.ui.theme import COLORS
 from mono365.ui.views.shared_mailbox_permissions import SharedMailboxPermissionsView
+from mono365.ui.widgets import ActionCard, PageHeader
 
 
 class ExchangeHubPage(QWidget):
@@ -21,68 +21,45 @@ class ExchangeHubPage(QWidget):
 
     def __init__(self) -> None:
         super().__init__()
-        title = QLabel("Exchange")
-        title.setObjectName("PageTitle")
-        description = QLabel(
+        header = PageHeader(
+            "Exchange",
             "Exchange Online operations that require PowerShell where Microsoft "
-            "Graph is not sufficient."
+            "Graph is not sufficient.",
         )
-        description.setObjectName("Muted")
-        description.setWordWrap(True)
-        shared_card = self._utility_card(
+        self.shared_card = ActionCard(
             "Shared mailbox permissions",
             "Grant or remove Full Access, Send As, and Send on Behalf for "
             "shared mailboxes and user delegates.",
-            enabled=True,
-            handler=self.shared_mailbox_permissions_requested.emit,
+            icon_name="envelope-simple",
+            accent=COLORS["accent_secondary"],
         )
-        dl_card = self._utility_card(
+        self.shared_card.clicked.connect(self.shared_mailbox_permissions_requested.emit)
+        self.dl_card = ActionCard(
             "Distribution List members",
             "Add or remove users as members of Exchange distribution lists and "
             "supported mail-enabled security groups.",
-            enabled=True,
-            handler=self.distribution_list_permissions_requested.emit,
+            icon_name="user-plus",
+            accent=COLORS["teal"],
         )
+        self.dl_card.clicked.connect(self.distribution_list_permissions_requested.emit)
+        grid = QGridLayout()
+        grid.setSpacing(12)
+        grid.setColumnStretch(0, 1)
+        grid.setColumnStretch(1, 1)
+        grid.addWidget(self.shared_card, 0, 0)
+        grid.addWidget(self.dl_card, 0, 1)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(32, 30, 32, 30)
+        layout.setContentsMargins(24, 22, 24, 24)
         layout.setSpacing(12)
-        layout.addWidget(title)
-        layout.addWidget(description)
-        layout.addWidget(shared_card)
-        layout.addWidget(dl_card)
+        layout.addWidget(header)
+        layout.addLayout(grid)
         layout.addStretch()
-
-    def _utility_card(
-        self,
-        title: str,
-        detail: str,
-        *,
-        enabled: bool,
-        handler,
-    ) -> QFrame:
-        frame = QFrame()
-        frame.setObjectName("Panel")
-        heading = QLabel(title)
-        heading.setObjectName("PanelValue")
-        body = QLabel(detail)
-        body.setObjectName("Muted")
-        body.setWordWrap(True)
-        button = QPushButton("Open" if enabled else "Planned")
-        button.setEnabled(enabled)
-        if handler is not None:
-            button.clicked.connect(handler)
-        inner = QVBoxLayout(frame)
-        inner.setContentsMargins(16, 14, 16, 14)
-        inner.setSpacing(8)
-        inner.addWidget(heading)
-        inner.addWidget(body)
-        inner.addWidget(button, alignment=Qt.AlignmentFlag.AlignLeft)
-        return frame
 
 
 class ExchangeView(QWidget):
     studio_requested = pyqtSignal()
     distribution_list_studio_requested = pyqtSignal()
+    nested_context_changed = pyqtSignal()
 
     def __init__(self) -> None:
         super().__init__()
@@ -100,6 +77,11 @@ class ExchangeView(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self._stack)
 
+    def nested_leaf(self) -> str:
+        if self._stack.currentWidget() is self.shared_mailbox_permissions_view:
+            return "Shared mailbox permissions"
+        return ""
+
     def open_shared_mailbox_permissions(self) -> None:
         self.studio_requested.emit()
 
@@ -108,3 +90,4 @@ class ExchangeView(QWidget):
 
     def _show_hub(self) -> None:
         self._stack.setCurrentWidget(self._hub)
+        self.nested_context_changed.emit()
