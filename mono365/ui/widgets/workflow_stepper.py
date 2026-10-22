@@ -21,6 +21,10 @@ class WorkflowStepper(QWidget):
         if self._labels:
             self.set_active(0)
 
+    def set_step_text(self, index: int, text: str) -> None:
+        if 0 <= index < len(self._labels):
+            self._labels[index].setText(text)
+
     def set_active(self, index: int) -> None:
         for step_index, label in enumerate(self._labels):
             name = (

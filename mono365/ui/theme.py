@@ -230,6 +230,41 @@ def apply_theme(application: QApplication) -> None:
         QLabel#StatusChipText {{
             color: {COLORS["muted"]};
         }}
+        QDialog {{
+            background: {COLORS["background"]};
+        }}
+        QGroupBox {{
+            background: {COLORS["surface"]};
+            border: 1px solid {COLORS["border"]};
+            border-radius: 8px;
+            margin-top: 14px;
+            padding: 10px 8px 8px 8px;
+            font-weight: 600;
+        }}
+        QGroupBox::title {{
+            subcontrol-origin: margin;
+            left: 10px;
+            padding: 0 6px;
+            color: {COLORS["muted"]};
+        }}
+        QSpinBox, QDoubleSpinBox {{
+            background: {COLORS["surface"]};
+            color: {COLORS["text"]};
+            border: 1px solid {COLORS["border"]};
+            border-radius: 6px;
+            padding: 4px 8px;
+            min-height: 1em;
+        }}
+        QSpinBox:focus, QDoubleSpinBox:focus {{
+            border-color: {COLORS["accent"]};
+        }}
+        QCheckBox, QRadioButton {{
+            spacing: 8px;
+        }}
+        QCheckBox::indicator, QRadioButton::indicator {{
+            width: 14px;
+            height: 14px;
+        }}
         QFrame#Panel, QFrame#CategoryCard {{
             background: {COLORS["surface"]};
             border: 1px solid {COLORS["border"]};
@@ -444,6 +479,43 @@ def apply_theme(application: QApplication) -> None:
             background: #2a1b1e;
             color: {COLORS["muted"]};
             border: 1px solid #5c2a30;
+        }}
+        QScrollBar:vertical {{
+            background: {COLORS["surface"]};
+            width: 10px;
+            margin: 0px;
+            border: none;
+        }}
+        QScrollBar::handle:vertical {{
+            background: {COLORS["border"]};
+            min-height: 24px;
+            border-radius: 5px;
+        }}
+        QScrollBar::handle:vertical:hover {{
+            background: {COLORS["muted"]};
+        }}
+        QScrollBar:horizontal {{
+            background: {COLORS["surface"]};
+            height: 10px;
+            margin: 0px;
+            border: none;
+        }}
+        QScrollBar::handle:horizontal {{
+            background: {COLORS["border"]};
+            min-width: 24px;
+            border-radius: 5px;
+        }}
+        QScrollBar::handle:horizontal:hover {{
+            background: {COLORS["muted"]};
+        }}
+        QScrollBar::add-line, QScrollBar::sub-line {{
+            width: 0px;
+            height: 0px;
+            background: none;
+            border: none;
+        }}
+        QScrollBar::add-page, QScrollBar::sub-page {{
+            background: none;
         }}
         """
     )
