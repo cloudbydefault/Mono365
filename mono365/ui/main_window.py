@@ -2091,15 +2091,26 @@ class MainWindow(QMainWindow):
                 "This workflow is still executing. Wait for it to finish.",
             )
             return False
+        if plan is not None and plan.status is ActionStatus.PREVIEW_READY:
+            if staged_action_id and plan.action_id == staged_action_id:
+                if hasattr(view, "begin_new_operation"):
+                    view.begin_new_operation()
+                if not self._clear_action_plan_if_allowed():
+                    inform_action_blocked(
+                        self,
+                        "The staged preview could not be cleared.",
+                    )
+                    return False
+                return True
+            inform_action_blocked(
+                self,
+                "Another action is staged in Action Center. "
+                "Finish it, use New action, or return to that workflow before "
+                "opening a different one.",
+            )
+            return False
         if hasattr(view, "begin_new_operation"):
             view.begin_new_operation()
-        if (
-            staged_action_id
-            and plan is not None
-            and plan.action_id == staged_action_id
-            and plan.status is ActionStatus.PREVIEW_READY
-        ):
-            self._clear_action_plan_if_allowed()
         return True
 
     def _clear_action_plan_if_allowed(self) -> bool:
