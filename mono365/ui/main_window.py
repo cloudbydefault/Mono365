@@ -303,6 +303,7 @@ class MainWindow(QMainWindow):
         self._exchange_view.shared_mailbox_permissions_view.review_requested.connect(
             self._review_shared_mailbox_permissions
         )
+        self._pending_review_action_id: str | None = None
         self._exchange_studio_prepare_pending = False
         self._exchange_studio_operation_id: str | None = None
         self._exchange_studio = ExchangePermissionStudio(parent=self)
@@ -1882,6 +1883,27 @@ class MainWindow(QMainWindow):
         self._action_flow.clear_plan()
         self._action_center_view.show_plan(None, None)
 
+    _DEPLOYMENT_AUTH_REQUIRED_MESSAGE = (
+        "Deployment authentication is required for production actions."
+    )
+
+    def _finish_pending_access_review_prepare(
+        self,
+        action_id: str,
+        error: str | None = None,
+    ) -> None:
+        if self.__dict__.get("_pending_review_action_id") == action_id:
+            if "_pending_review_action_id" in self.__dict__:
+                self.__dict__["_pending_review_action_id"] = None
+        if action_id == ACTION_MANAGE_GROUP_MEMBERSHIPS:
+            self._access_view.manage_group_memberships_view.finish_review_prepare(
+                error
+            )
+        elif action_id == ACTION_MANAGE_ACCESS_PACKAGES:
+            self._access_view.manage_access_packages_view.finish_review_prepare(
+                error
+            )
+
     def _handle_manage_access_packages_prepare(
         self,
         targets,
@@ -1890,18 +1912,24 @@ class MainWindow(QMainWindow):
     ) -> None:
         session = self._graph_controller.service.session
         if session is None or not session.allows_production_actions:
-            inform_action_blocked(
-                self,
-                "Deployment authentication is required for production actions.",
+            self._finish_pending_access_review_prepare(
+                ACTION_MANAGE_ACCESS_PACKAGES,
+                self._DEPLOYMENT_AUTH_REQUIRED_MESSAGE,
             )
+            inform_action_blocked(self, self._DEPLOYMENT_AUTH_REQUIRED_MESSAGE)
             return
         try:
+            self._pending_review_action_id = ACTION_MANAGE_ACCESS_PACKAGES
             self._action_flow.prepare_manage_access_packages(
                 targets,
                 assign_keys,
                 remove_package_ids,
             )
         except ValueError as error:
+            self._finish_pending_access_review_prepare(
+                ACTION_MANAGE_ACCESS_PACKAGES,
+                str(error),
+            )
             inform_action_blocked(self, str(error))
             return
 
@@ -1913,18 +1941,24 @@ class MainWindow(QMainWindow):
     ) -> None:
         session = self._graph_controller.service.session
         if session is None or not session.allows_production_actions:
-            inform_action_blocked(
-                self,
-                "Deployment authentication is required for production actions.",
+            self._finish_pending_access_review_prepare(
+                ACTION_MANAGE_GROUP_MEMBERSHIPS,
+                self._DEPLOYMENT_AUTH_REQUIRED_MESSAGE,
             )
+            inform_action_blocked(self, self._DEPLOYMENT_AUTH_REQUIRED_MESSAGE)
             return
         try:
+            self._pending_review_action_id = ACTION_MANAGE_GROUP_MEMBERSHIPS
             self._action_flow.prepare_manage_group_memberships(
                 targets,
                 add_group_ids,
                 remove_group_ids,
             )
         except ValueError as error:
+            self._finish_pending_access_review_prepare(
+                ACTION_MANAGE_GROUP_MEMBERSHIPS,
+                str(error),
+            )
             inform_action_blocked(self, str(error))
             return
 
@@ -2383,18 +2417,26 @@ class MainWindow(QMainWindow):
             self.navigate_to("action_center")
         if (
             plan is not None
-            and plan.action_id == ACTION_MANAGE_GROUP_MEMBERSHIPS
             and preflight is not None
-            and preflight.ready_for_preview
+            and plan.action_id
+            in {
+                ACTION_MANAGE_GROUP_MEMBERSHIPS,
+                ACTION_MANAGE_ACCESS_PACKAGES,
+            }
+            and self.__dict__.get("_pending_review_action_id") == plan.action_id
         ):
-            self.navigate_to("action_center")
-        if (
-            plan is not None
-            and plan.action_id == ACTION_MANAGE_ACCESS_PACKAGES
-            and preflight is not None
-            and preflight.ready_for_preview
-        ):
-            self.navigate_to("action_center")
+            if preflight.ready_for_preview:
+                self._finish_pending_access_review_prepare(plan.action_id)
+                self.navigate_to("action_center")
+            else:
+                blocked_message = (
+                    preflight.blocked_reason
+                    or "The preview could not be prepared for the current selection."
+                )
+                self._finish_pending_access_review_prepare(
+                    plan.action_id,
+                    blocked_message,
+                )
         if (
             plan is not None
             and plan.action_id == ACTION_DEREGISTER_AUTOPILOT_DEVICES
@@ -2461,6 +2503,14 @@ class MainWindow(QMainWindow):
             self._dl_membership_studio.show_review_page()
 
     def _action_preparation_failed(self, message: str) -> None:
+        pending = self.__dict__.get("_pending_review_action_id")
+        if pending in {
+            ACTION_MANAGE_GROUP_MEMBERSHIPS,
+            ACTION_MANAGE_ACCESS_PACKAGES,
+        }:
+            self._finish_pending_access_review_prepare(pending, message)
+        elif "_pending_review_action_id" in self.__dict__:
+            self.__dict__["_pending_review_action_id"] = None
         if self._assisted_apply_pending and self._assisted_dialog is not None:
             self._clear_pending_assisted_apply()
             self._assisted_dialog.set_status(message)
@@ -2475,6 +2525,11 @@ class MainWindow(QMainWindow):
             self._dl_membership_studio_prepare_pending = False
             self._dl_membership_studio.finish_preparing()
             self._dl_membership_studio.show_prepare_error(message)
+            return
+        if pending in {
+            ACTION_MANAGE_GROUP_MEMBERSHIPS,
+            ACTION_MANAGE_ACCESS_PACKAGES,
+        }:
             return
         inform_action_blocked(self, message)
 

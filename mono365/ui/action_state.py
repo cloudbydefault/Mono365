@@ -1787,6 +1787,9 @@ class ActionFlowController(QObject):
             return
         if worker.generation != self._graph.generation:
             self._set_busy(False)
+            self.preparation_failed.emit(
+                "Graph session changed before preview could be prepared."
+            )
             return
         assert isinstance(value, PreparationResult)
         self._plan = value.plan

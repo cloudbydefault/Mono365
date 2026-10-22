@@ -2,16 +2,22 @@
 
 from __future__ import annotations
 
+from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QGuiApplication
 from PyQt6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
+    QScrollArea,
+    QSizePolicy,
     QVBoxLayout,
+    QWidget,
 )
 
 from mono365.actions.definitions import (
@@ -31,6 +37,23 @@ from mono365.actions.definitions import (
 from mono365.actions.plan import ActionPlan, TargetEligibility
 from mono365.targets.models import TargetType
 from mono365.targets.selection import TargetSelectionStore
+
+_DEFAULT_CONFIRM_WIDTH = 760
+_DEFAULT_CONFIRM_HEIGHT = 520
+
+
+def apply_confirm_dialog_geometry(dialog: QDialog) -> None:
+    screen = QGuiApplication.primaryScreen()
+    if screen is None:
+        dialog.resize(_DEFAULT_CONFIRM_WIDTH, _DEFAULT_CONFIRM_HEIGHT)
+        return
+    available = screen.availableGeometry()
+    width = min(_DEFAULT_CONFIRM_WIDTH, max(480, available.width() - 48))
+    height = min(_DEFAULT_CONFIRM_HEIGHT, max(360, available.height() - 96))
+    dialog.resize(width, height)
+    dialog.setMinimumSize(min(480, width), min(360, height))
+    dialog.setMaximumSize(available.width() - 24, available.height() - 24)
+    dialog.setSizeGripEnabled(True)
 
 
 class ActionTargetChooserDialog(QDialog):
@@ -99,6 +122,88 @@ class ActionTargetChooserDialog(QDialog):
         return self._paste_result or ""
 
 
+def _confirm_detail_paragraphs(
+    plan: ActionPlan,
+    *,
+    offboarding_confirmation: str | None = None,
+    group_copy_confirmation: str | None = None,
+    group_management_confirmation: str | None = None,
+    access_package_management_confirmation: str | None = None,
+    autopilot_deregistration_confirmation: str | None = None,
+    intune_device_delete_confirmation: str | None = None,
+    intune_device_delete_wipe: bool = False,
+    intune_device_delete_lines: tuple[str, ...] = (),
+    shared_mailbox_delegation_confirmation: str | None = None,
+) -> list[tuple[str, str | None]]:
+    """Return (text, object_name) detail blocks for the scroll area."""
+    blocks: list[tuple[str, str | None]] = []
+    if plan.action_id == ACTION_DEREGISTER_AUTOPILOT_DEVICES:
+        blocks.append(("AUTOPILOT DEREGISTRATION", None))
+        blocks.append(
+            (
+                f"{plan.eligible_target_count} registrations will be removed.",
+                None,
+            )
+        )
+        blocks.append(
+            ("This does not delete Intune or Entra records.", None)
+        )
+        blocks.append(
+            (
+                "Microsoft Intune correlation was rechecked before this preview.",
+                None,
+            )
+        )
+        if autopilot_deregistration_confirmation:
+            blocks.append((autopilot_deregistration_confirmation, None))
+    elif plan.action_id == ACTION_DELETE_INTUNE_DEVICES:
+        heading = (
+            "INTUNE DEVICE DELETE — WIPE EFFECT"
+            if intune_device_delete_wipe
+            else "INTUNE DEVICE DELETE"
+        )
+        blocks.append((heading, None))
+        for line in intune_device_delete_lines:
+            object_name = (
+                "DestructiveWarning"
+                if intune_device_delete_wipe and "FACTORY RESET" in line
+                else None
+            )
+            blocks.append((line, object_name))
+        if intune_device_delete_confirmation:
+            blocks.append((intune_device_delete_confirmation, None))
+    elif plan.action_id == ACTION_MANAGE_SHARED_MAILBOX_PERMISSIONS:
+        if shared_mailbox_delegation_confirmation:
+            blocks.append((shared_mailbox_delegation_confirmation, None))
+    elif offboarding_confirmation:
+        blocks.append((offboarding_confirmation, None))
+    elif group_copy_confirmation:
+        blocks.append((group_copy_confirmation, None))
+    elif group_management_confirmation:
+        blocks.append((group_management_confirmation, None))
+    elif access_package_management_confirmation:
+        blocks.append((access_package_management_confirmation, None))
+    elif plan.action_id == ACTION_COPY_GROUP_MEMBERSHIPS:
+        blocks.append(
+            (
+                "This action grants direct group memberships to the target user "
+                "in Microsoft Entra ID.",
+                None,
+            )
+        )
+    else:
+        blocks.append(
+            (
+                "This will change live Microsoft 365 state for the selected users.",
+                None,
+            )
+        )
+    warnings = _plan_warnings(plan)
+    if warnings:
+        blocks.append(("\n".join(warnings), None))
+    return blocks
+
+
 class ActionConfirmDialog(QDialog):
     def __init__(
         self,
@@ -117,88 +222,64 @@ class ActionConfirmDialog(QDialog):
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Confirm action")
-        layout = QVBoxLayout(self)
-        layout.addWidget(QLabel(f"Action: {plan.action_label}"))
-        layout.addWidget(QLabel(f"Targets: {plan.eligible_target_count}"))
-        layout.addWidget(QLabel(f"Tenant: {plan.tenant_id}"))
-        if plan.action_id == ACTION_DEREGISTER_AUTOPILOT_DEVICES:
-            heading = QLabel("AUTOPILOT DEREGISTRATION")
-            heading.setWordWrap(True)
-            layout.addWidget(heading)
-            count = QLabel(
-                f"{plan.eligible_target_count} registrations will be removed."
+        apply_confirm_dialog_geometry(self)
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(16, 16, 16, 16)
+        outer.setSpacing(10)
+
+        header = QFrame()
+        header_layout = QVBoxLayout(header)
+        header_layout.setContentsMargins(0, 0, 0, 0)
+        header_layout.setSpacing(4)
+        header_layout.addWidget(QLabel(f"Action: {plan.action_label}"))
+        header_layout.addWidget(QLabel(f"Targets: {plan.eligible_target_count}"))
+        header_layout.addWidget(QLabel(f"Tenant: {plan.tenant_id}"))
+        outer.addWidget(header)
+
+        self._details_scroll = QScrollArea()
+        self._details_scroll.setObjectName("ConfirmActionDetailsScroll")
+        self._details_scroll.setWidgetResizable(True)
+        self._details_scroll.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        self._details_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._details_scroll.setSizePolicy(
+            QSizePolicy.Policy.Expanding,
+            QSizePolicy.Policy.Expanding,
+        )
+        details_host = QWidget()
+        details_layout = QVBoxLayout(details_host)
+        details_layout.setContentsMargins(0, 0, 8, 0)
+        details_layout.setSpacing(8)
+        for text, object_name in _confirm_detail_paragraphs(
+            plan,
+            offboarding_confirmation=offboarding_confirmation,
+            group_copy_confirmation=group_copy_confirmation,
+            group_management_confirmation=group_management_confirmation,
+            access_package_management_confirmation=access_package_management_confirmation,
+            autopilot_deregistration_confirmation=autopilot_deregistration_confirmation,
+            intune_device_delete_confirmation=intune_device_delete_confirmation,
+            intune_device_delete_wipe=intune_device_delete_wipe,
+            intune_device_delete_lines=intune_device_delete_lines,
+            shared_mailbox_delegation_confirmation=shared_mailbox_delegation_confirmation,
+        ):
+            label = QLabel(text)
+            label.setWordWrap(True)
+            label.setTextInteractionFlags(
+                Qt.TextInteractionFlag.TextSelectableByMouse
             )
-            count.setWordWrap(True)
-            layout.addWidget(count)
-            untouched = QLabel("This does not delete Intune or Entra records.")
-            untouched.setWordWrap(True)
-            layout.addWidget(untouched)
-            rechecked = QLabel(
-                "Microsoft Intune correlation was rechecked before this preview."
-            )
-            rechecked.setWordWrap(True)
-            layout.addWidget(rechecked)
-            if autopilot_deregistration_confirmation:
-                scope = QLabel(autopilot_deregistration_confirmation)
-                scope.setWordWrap(True)
-                layout.addWidget(scope)
-        elif plan.action_id == ACTION_DELETE_INTUNE_DEVICES:
-            heading = QLabel(
-                "INTUNE DEVICE DELETE — WIPE EFFECT"
-                if intune_device_delete_wipe
-                else "INTUNE DEVICE DELETE"
-            )
-            heading.setWordWrap(True)
-            layout.addWidget(heading)
-            for line in intune_device_delete_lines:
-                label = QLabel(line)
-                label.setWordWrap(True)
-                if intune_device_delete_wipe and "FACTORY RESET" in line:
-                    label.setObjectName("DestructiveWarning")
-                layout.addWidget(label)
-            if intune_device_delete_confirmation:
-                scope = QLabel(intune_device_delete_confirmation)
-                scope.setWordWrap(True)
-                layout.addWidget(scope)
-        elif plan.action_id == ACTION_MANAGE_SHARED_MAILBOX_PERMISSIONS:
-            if shared_mailbox_delegation_confirmation:
-                scope = QLabel(shared_mailbox_delegation_confirmation)
-                scope.setWordWrap(True)
-                layout.addWidget(scope)
-        elif offboarding_confirmation:
-            scope = QLabel(offboarding_confirmation)
-            scope.setWordWrap(True)
-            layout.addWidget(scope)
-        elif group_copy_confirmation:
-            scope = QLabel(group_copy_confirmation)
-            scope.setWordWrap(True)
-            layout.addWidget(scope)
-        elif group_management_confirmation:
-            scope = QLabel(group_management_confirmation)
-            scope.setWordWrap(True)
-            layout.addWidget(scope)
-        elif access_package_management_confirmation:
-            scope = QLabel(access_package_management_confirmation)
-            scope.setWordWrap(True)
-            layout.addWidget(scope)
-        elif plan.action_id == ACTION_COPY_GROUP_MEMBERSHIPS:
-            layout.addWidget(
-                QLabel(
-                    "This action grants direct group memberships to the target user "
-                    "in Microsoft Entra ID."
-                )
-            )
-        else:
-            layout.addWidget(
-                QLabel(
-                    "This will change live Microsoft 365 state for the selected users."
-                )
-            )
-        warnings = _plan_warnings(plan)
-        if warnings:
-            warning_box = QLabel("\n".join(warnings))
-            warning_box.setWordWrap(True)
-            layout.addWidget(warning_box)
+            if object_name:
+                label.setObjectName(object_name)
+            details_layout.addWidget(label)
+        details_layout.addStretch(1)
+        self._details_scroll.setWidget(details_host)
+        outer.addWidget(self._details_scroll, 1)
+
+        footer = QFrame()
+        footer_layout = QVBoxLayout(footer)
+        footer_layout.setContentsMargins(0, 0, 0, 0)
+        footer_layout.setSpacing(8)
         self._typed: QLineEdit | None = None
         typed_actions = {
             ACTION_DISABLE_USERS: "DISABLE",
@@ -228,9 +309,9 @@ class ActionConfirmDialog(QDialog):
             confirm_token = "APPLY MEMBERSHIP"
             case_sensitive = True
         if confirm_token is not None:
-            layout.addWidget(QLabel(f"Type {confirm_token} to confirm:"))
+            footer_layout.addWidget(QLabel(f"Type {confirm_token} to confirm:"))
             self._typed = QLineEdit()
-            layout.addWidget(self._typed)
+            footer_layout.addWidget(self._typed)
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Yes | QDialogButtonBox.StandardButton.Cancel
         )
@@ -238,7 +319,11 @@ class ActionConfirmDialog(QDialog):
             buttons.button(QDialogButtonBox.StandardButton.Yes).setText("Execute")
             buttons.button(QDialogButtonBox.StandardButton.Yes).setEnabled(False)
 
-            def _typed_matches(text: str, token: str = confirm_token, exact: bool = case_sensitive) -> bool:
+            def _typed_matches(
+                text: str,
+                token: str = confirm_token,
+                exact: bool = case_sensitive,
+            ) -> bool:
                 if exact:
                     return text == token
                 return text.strip().upper() == token
@@ -263,7 +348,8 @@ class ActionConfirmDialog(QDialog):
         execute.style().polish(execute)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
+        footer_layout.addWidget(buttons)
+        outer.addWidget(footer)
 
 
 def _plan_warnings(plan: ActionPlan) -> tuple[str, ...]:
