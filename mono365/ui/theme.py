@@ -5,25 +5,43 @@ from __future__ import annotations
 from PyQt6.QtGui import QColor, QPalette
 from PyQt6.QtWidgets import QApplication
 
-# Mono365 operator console — restrained slate/navy with semantic accents.
+def mix_hex(foreground: str, background: str, amount: float) -> str:
+    """Blend `foreground` onto `background` by `amount` (0–1)."""
+
+    def _rgb(value: str) -> tuple[int, int, int]:
+        raw = value.removeprefix("#")
+        return int(raw[0:2], 16), int(raw[2:4], 16), int(raw[4:6], 16)
+
+    fr, fg, fb = _rgb(foreground)
+    br, bg, bb = _rgb(background)
+    amount = max(0.0, min(1.0, amount))
+    red = round(br + (fr - br) * amount)
+    green = round(bg + (fg - bg) * amount)
+    blue = round(bb + (fb - bb) * amount)
+    return f"#{red:02x}{green:02x}{blue:02x}"
+
+
+# Mono365 Operator Console — approved v0.27 tokens.
 COLORS = {
-    "background": "#0e1218",
-    "surface": "#151b24",
-    "surface_raised": "#1c2430",
-    "surface_selected": "#252d3d",
-    "border": "#2d3848",
-    "border_subtle": "#232c3a",
-    "text": "#e6ecf4",
-    "muted": "#8b98a8",
-    "accent": "#4d9bff",
-    "accent_muted": "#1a3352",
-    "accent_secondary": "#9b87b8",
-    "accent_secondary_muted": "#2a2438",
-    "teal": "#4db89a",
-    "teal_muted": "#1a3330",
-    "success": "#52b88a",
-    "warning": "#d4a24c",
-    "danger": "#c96b74",
+    "background": "#0D121A",
+    "sidebar": "#151D29",
+    "surface": "#1E2937",
+    "surface_raised": "#28374A",
+    "surface_selected": "#2A3A4E",
+    "border": "#2A3A4E",
+    "border_subtle": "#232C3A",
+    "text": "#E9EFF7",
+    "muted": "#A3B1C5",
+    "accent": "#87ACEC",
+    "accent_fill": "#3E6FBF",
+    "accent_muted": mix_hex("#87ACEC", "#0D121A", 0.22),
+    "accent_secondary": "#C4A1D0",
+    "accent_secondary_muted": mix_hex("#C4A1D0", "#0D121A", 0.18),
+    "teal": "#7BCDB8",
+    "teal_muted": mix_hex("#7BCDB8", "#0D121A", 0.16),
+    "success": "#7BCDB8",
+    "warning": "#DBB878",
+    "danger": "#D97983",
 }
 
 SPACING = {
@@ -35,10 +53,10 @@ SPACING = {
 }
 
 TYPOGRAPHY = {
-    "font_family": '"Inter", "Segoe UI", "SF Pro Text", sans-serif',
+    "font_family": '"Helvetica Neue", "Segoe UI Variable", "Segoe UI", sans-serif',
     "size_body": "13px",
-    "size_title": "20px",
-    "size_section": "12px",
+    "size_title": "22px",
+    "size_section": "11px",
 }
 
 
@@ -58,7 +76,6 @@ def apply_theme(application: QApplication) -> None:
         f"""
         * {{
             color: {COLORS["text"]};
-            font-family: {TYPOGRAPHY["font_family"]};
             font-size: {TYPOGRAPHY["size_body"]};
         }}
         QMainWindow, QDialog, QWidget#AppRoot, QWidget#SettingsPage,
@@ -73,13 +90,23 @@ def apply_theme(application: QApplication) -> None:
             background: {COLORS["background"]};
         }}
         QWidget#Sidebar {{
-            background: {COLORS["surface"]};
+            background: {COLORS["sidebar"]};
             border-right: 1px solid {COLORS["border_subtle"]};
         }}
         QLabel#Brand {{
-            font-size: 18px;
+            font-size: 16px;
             font-weight: 700;
-            letter-spacing: 0.02em;
+            letter-spacing: 0.01em;
+        }}
+        QLabel#BrandSubtitle, QLabel#NavSectionLabel {{
+            font-size: 11px;
+            font-weight: 500;
+            color: {COLORS["muted"]};
+        }}
+        QLabel#NavSectionLabel {{
+            font-weight: 600;
+            letter-spacing: 0.06em;
+            padding: 6px 10px 4px 10px;
         }}
         QLabel#PageTitle {{
             font-size: {TYPOGRAPHY["size_title"]};
@@ -98,9 +125,9 @@ def apply_theme(application: QApplication) -> None:
         QPushButton {{
             background: {COLORS["surface_raised"]};
             border: 1px solid {COLORS["border"]};
-            border-radius: 6px;
-            padding: 8px 12px;
-            text-align: left;
+            border-radius: 8px;
+            padding: 7px 12px;
+            text-align: center;
         }}
         QPushButton:hover {{
             border-color: {COLORS["accent"]};
@@ -146,22 +173,62 @@ def apply_theme(application: QApplication) -> None:
         }}
         QPushButton#NavigationButton {{
             background: transparent;
-            border: none;
-            border-radius: 0;
-            padding: 10px 14px;
-            margin: 1px 8px;
+            border: 2px solid transparent;
+            border-radius: 8px;
+            padding: 6px 10px;
+            margin: 1px 4px;
+            text-align: left;
         }}
         QPushButton#NavigationButton:hover {{
-            background: {COLORS["surface_raised"]};
+            background: {COLORS["surface"]};
+            border: 2px solid transparent;
         }}
         QPushButton#NavigationButton:checked {{
-            background: {COLORS["accent_secondary_muted"]};
-            color: {COLORS["accent_secondary"]};
-            border-left: 3px solid {COLORS["accent_secondary"]};
+            background: rgba(135, 172, 236, 41);
+            color: {COLORS["text"]};
+            border: 2px solid transparent;
+            border-left: 3px solid {COLORS["accent"]};
+            padding-left: 9px;
             font-weight: 600;
         }}
         QPushButton#NavigationButton:focus {{
             border: 1px solid {COLORS["accent"]};
+        }}
+        QPushButton#NavigationButton:checked:focus {{
+            background: rgba(135, 172, 236, 41);
+            border: 2px solid transparent;
+            border-left: 3px solid {COLORS["accent"]};
+        }}
+        QPushButton#HeaderButton {{
+            background: {COLORS["surface"]};
+            border: 1px solid {COLORS["border"]};
+            border-radius: 8px;
+            padding: 4px 10px;
+            min-height: 28px;
+        }}
+        QPushButton#ActionCard {{
+            text-align: left;
+            padding: 0px;
+            border-radius: 10px;
+        }}
+        QPushButton#ActionCard:focus {{
+            border: 2px solid {COLORS["accent"]};
+        }}
+        QLabel#ActionCardTitle {{
+            font-size: 15px;
+            font-weight: 650;
+        }}
+        QLabel#ActionCardBody {{
+            color: {COLORS["muted"]};
+            font-size: 12.5px;
+        }}
+        QFrame#StatusChip {{
+            background: {COLORS["surface"]};
+            border: 1px solid {COLORS["border"]};
+            border-radius: 14px;
+        }}
+        QLabel#StatusChipText {{
+            color: {COLORS["muted"]};
         }}
         QFrame#Panel, QFrame#CategoryCard {{
             background: {COLORS["surface"]};
@@ -300,7 +367,7 @@ def apply_theme(application: QApplication) -> None:
         }}
         QFrame#Header {{
             border-bottom: 1px solid {COLORS["border_subtle"]};
-            background: {COLORS["surface"]};
+            background: {COLORS["sidebar"]};
         }}
         QFrame#NavSeparator {{
             background: {COLORS["border_subtle"]};

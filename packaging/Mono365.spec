@@ -15,6 +15,7 @@ datas = [
     (str(ROOT / "mono365" / "resources" / "icons" / "mono365.png"), "mono365/resources/icons"),
     (str(ROOT / "mono365" / "resources" / "icons" / "mono365.icns"), "mono365/resources/icons"),
     (str(ROOT / "mono365" / "resources" / "icons" / "mono365.ico"), "mono365/resources/icons"),
+    (str(ROOT / "mono365" / "resources" / "icons" / "ui"), "mono365/resources/icons/ui"),
     (str(ROOT / "mono365" / "data" / "eff_large_wordlist.txt"), "mono365/data"),
 ]
 binaries = []
@@ -30,6 +31,7 @@ hiddenimports = [
     "PyQt6.QtCore",
     "PyQt6.QtGui",
     "PyQt6.QtWidgets",
+    "PyQt6.QtSvg",
     "PyQt6.sip",
 ]
 
