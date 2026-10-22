@@ -19,6 +19,8 @@ from mono365.ui.theme import COLORS
 from mono365.ui.views.home import HomeView
 from mono365.ui.widgets import (
     ActionCard,
+    BrandMark,
+    ElidingLabel,
     NavItem,
     PageHeader,
     ResultBanner,
@@ -28,6 +30,7 @@ from mono365.ui.widgets import (
     WorkflowStepper,
     icon_registry,
 )
+from mono365.ui.widgets.icons import BRAND_MARK_LOGICAL_PX, brand_mark_pixmap
 
 
 @pytest.fixture
@@ -166,3 +169,56 @@ def test_home_cards_reflow_at_compact_width(qapp) -> None:
     home.resizeEvent(QResizeEvent(QSize(1100, 800), QSize(700, 600)))
     assert home._columns == 3
     home.close()
+
+
+def test_brand_mark_uses_device_pixel_ratio(qapp) -> None:
+    from PyQt6.QtGui import QPixmap
+
+    from mono365.core.resources import application_png_icon
+
+    source = QPixmap(str(application_png_icon()))
+    assert not source.isNull()
+    assert source.width() >= 256
+    retina = brand_mark_pixmap(
+        BRAND_MARK_LOGICAL_PX, device_pixel_ratio=2.0, source=source
+    )
+    assert retina.devicePixelRatio() == 2.0
+    assert retina.width() == BRAND_MARK_LOGICAL_PX * 2
+    mark = BrandMark()
+    assert mark.width() == BRAND_MARK_LOGICAL_PX
+    mark.close()
+
+
+def test_eliding_label_preserves_full_text(qapp) -> None:
+    label = ElidingLabel("Access / Manage Group Memberships")
+    label.resize(80, 24)
+    qapp.processEvents()
+    assert label.text() == "Access / Manage Group Memberships"
+    label.close()
+
+
+def test_nested_breadcrumb_for_group_memberships(tmp_path: Path, qapp) -> None:
+    window = _main_window(tmp_path)
+    window.navigate_to("access")
+    assert window._title.isHidden()
+    assert window._title.text() == "Access"
+    window._access_view.open_manage_group_memberships()
+    assert window._title.isHidden() is False
+    assert window._header_spacer.isHidden()
+    assert window._title.text() == "Access / Manage Group Memberships"
+    window._access_view.manage_group_memberships_view.back_requested.emit()
+    qapp.processEvents()
+    assert window._title.isHidden()
+    assert window._header_spacer.isHidden() is False
+    window.close()
+
+
+def test_review_changes_is_primary_on_memberships(qapp) -> None:
+    from mono365.ui.views.manage_group_memberships import ManageGroupMembershipsView
+
+    view = ManageGroupMembershipsView()
+    assert view._review.text() == "Review Changes"
+    assert view._review.objectName() == "PrimaryAction"
+    assert isinstance(view._add_panel, WorkPanel)
+    assert isinstance(view._remove_panel, WorkPanel)
+    view.close()

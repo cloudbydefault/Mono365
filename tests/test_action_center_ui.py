@@ -253,6 +253,24 @@ def test_new_preview_hides_previous_results(qapp) -> None:
     assert view._results.isHidden()
 
 
+def test_terminal_result_shows_outcome_banner_and_primary_new_action(qapp) -> None:
+    view = ActionCenterView()
+    plan = _simple_plan(ACTION_REVOKE_SESSIONS, "Revoke user sessions").with_status(
+        ActionStatus.UNCERTAIN
+    )
+    view.show_plan(plan, ActionPreflight(True, None, frozenset()))
+    assert not view._outcome_banner.isHidden()
+    assert "Uncertain" in view._outcome_banner._title.text()
+    assert "not" in view._outcome_banner._detail.text().casefold()
+    assert view._new_action.objectName() == "PrimaryAction"
+    assert not view._new_action.isHidden()
+    succeeded = _simple_plan(ACTION_REVOKE_SESSIONS, "Revoke user sessions").with_status(
+        ActionStatus.SUCCEEDED
+    )
+    view.show_plan(succeeded, ActionPreflight(True, None, frozenset()))
+    assert "Succeeded" in view._outcome_banner._title.text()
+
+
 def test_execute_button_visible_during_preview(qapp) -> None:
     view = ActionCenterView()
     view.show_plan(
