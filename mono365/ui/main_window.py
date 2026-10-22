@@ -303,6 +303,7 @@ class MainWindow(QMainWindow):
         self._exchange_view.shared_mailbox_permissions_view.review_requested.connect(
             self._review_shared_mailbox_permissions
         )
+        self._pending_review_action_id: str | None = None
         self._exchange_studio_prepare_pending = False
         self._exchange_studio_operation_id: str | None = None
         self._exchange_studio = ExchangePermissionStudio(parent=self)
@@ -1896,12 +1897,17 @@ class MainWindow(QMainWindow):
             )
             return
         try:
+            self._pending_review_action_id = ACTION_MANAGE_ACCESS_PACKAGES
             self._action_flow.prepare_manage_access_packages(
                 targets,
                 assign_keys,
                 remove_package_ids,
             )
         except ValueError as error:
+            self._pending_review_action_id = None
+            self._access_view.manage_access_packages_view.finish_review_prepare(
+                str(error)
+            )
             inform_action_blocked(self, str(error))
             return
 
@@ -1919,12 +1925,17 @@ class MainWindow(QMainWindow):
             )
             return
         try:
+            self._pending_review_action_id = ACTION_MANAGE_GROUP_MEMBERSHIPS
             self._action_flow.prepare_manage_group_memberships(
                 targets,
                 add_group_ids,
                 remove_group_ids,
             )
         except ValueError as error:
+            self._pending_review_action_id = None
+            self._access_view.manage_group_memberships_view.finish_review_prepare(
+                str(error)
+            )
             inform_action_blocked(self, str(error))
             return
 
@@ -2387,6 +2398,8 @@ class MainWindow(QMainWindow):
             and preflight is not None
             and preflight.ready_for_preview
         ):
+            self._pending_review_action_id = None
+            self._access_view.manage_group_memberships_view.finish_review_prepare()
             self.navigate_to("action_center")
         if (
             plan is not None
@@ -2394,6 +2407,8 @@ class MainWindow(QMainWindow):
             and preflight is not None
             and preflight.ready_for_preview
         ):
+            self._pending_review_action_id = None
+            self._access_view.manage_access_packages_view.finish_review_prepare()
             self.navigate_to("action_center")
         if (
             plan is not None
@@ -2461,6 +2476,17 @@ class MainWindow(QMainWindow):
             self._dl_membership_studio.show_review_page()
 
     def _action_preparation_failed(self, message: str) -> None:
+        pending = self.__dict__.get("_pending_review_action_id")
+        if "_pending_review_action_id" in self.__dict__:
+            self.__dict__["_pending_review_action_id"] = None
+        if pending == ACTION_MANAGE_GROUP_MEMBERSHIPS:
+            self._access_view.manage_group_memberships_view.finish_review_prepare(
+                message
+            )
+        elif pending == ACTION_MANAGE_ACCESS_PACKAGES:
+            self._access_view.manage_access_packages_view.finish_review_prepare(
+                message
+            )
         if self._assisted_apply_pending and self._assisted_dialog is not None:
             self._clear_pending_assisted_apply()
             self._assisted_dialog.set_status(message)
@@ -2475,6 +2501,11 @@ class MainWindow(QMainWindow):
             self._dl_membership_studio_prepare_pending = False
             self._dl_membership_studio.finish_preparing()
             self._dl_membership_studio.show_prepare_error(message)
+            return
+        if pending in {
+            ACTION_MANAGE_GROUP_MEMBERSHIPS,
+            ACTION_MANAGE_ACCESS_PACKAGES,
+        }:
             return
         inform_action_blocked(self, message)
 

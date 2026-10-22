@@ -384,6 +384,7 @@ def _partial_main_window() -> MainWindow:
     window._exchange_studio_operation_id = None
     window._assisted_apply_pending = False
     window._assisted_dialog = None
+    window._pending_review_action_id = None
     window._action_center_view = MagicMock()
     window._activity_view = MagicMock()
     window._action_flow = MagicMock()
