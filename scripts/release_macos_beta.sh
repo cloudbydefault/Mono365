@@ -28,7 +28,7 @@ if [[ ! -x "$PYTHON" ]]; then
 fi
 
 VERSION="$("$PYTHON" -c 'from mono365 import __version__; print(__version__)')"
-EXPECTED="0.26.0-beta.1"
+EXPECTED="0.27.0-rc.1"
 if [[ "$VERSION" != "$EXPECTED" ]]; then
   echo "Expected version ${EXPECTED}, found ${VERSION}." >&2
   exit 1
@@ -54,7 +54,7 @@ CMD=(
   gh release create "$TAG"
   "$DMG"
   "$SHA"
-  --title "Mono365 v0.26.0 Beta 1"
+  --title "Mono365 v0.27.0 Release Candidate 1"
   --prerelease
   --target "$COMMIT"
 )
