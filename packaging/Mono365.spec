@@ -94,7 +94,7 @@ app = BUNDLE(
     info_plist={
         "CFBundleName": "Mono365",
         "CFBundleDisplayName": "Mono365",
-        "CFBundleShortVersionString": "0.26.0",
+        "CFBundleShortVersionString": "0.27.0",
         "CFBundleVersion": "1",
         "CFBundleIdentifier": "com.cloudbydefault.mono365",
         "NSHighResolutionCapable": True,
