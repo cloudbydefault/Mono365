@@ -41,6 +41,7 @@ from mono365.ui.compare_group_select_delegate import (
 )
 from mono365.ui.live_user_picker import LiveUserPicker
 from mono365.ui.theme import COLORS
+from mono365.ui.widgets import PageHeader
 
 _GROUP_ID_ROLE = Qt.ItemDataRole.UserRole + 1
 COMPARE_TABLE_MIN_HEIGHT_PX = 300
@@ -64,20 +65,20 @@ class CompareUserGroupsView(QWidget):
         self._graph_generation: int | None = None
 
         back = QPushButton("← Tools")
+        back.setObjectName("SecondaryAction")
         back.clicked.connect(self.back_requested.emit)
-        title = QLabel("Compare User Groups")
-        title.setObjectName("PageTitle")
-        subtitle = QLabel(
+        title = PageHeader(
+            "Compare User Groups",
             "Compare direct Microsoft Graph group memberships between two live users. "
             "Groups are matched by immutable object ID (not display name). "
-            "Transitive memberships are not included."
+            "Transitive memberships are not included.",
+            trailing=back,
         )
-        subtitle.setObjectName("Muted")
-        subtitle.setWordWrap(True)
 
         self._user1 = LiveUserPicker("User 1")
         self._user2 = LiveUserPicker("User 2")
         self._compare_button = QPushButton("Compare direct memberships")
+        self._compare_button.setObjectName("PrimaryAction")
         self._compare_button.setEnabled(False)
         self._compare_button.clicked.connect(self._start_compare)
 
@@ -150,11 +151,9 @@ class CompareUserGroupsView(QWidget):
         summary_filter_row.addWidget(self._filter)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(28, 20, 28, 20)
+        layout.setContentsMargins(24, 22, 24, 24)
         layout.setSpacing(8)
-        layout.addWidget(back)
         layout.addWidget(title)
-        layout.addWidget(subtitle)
         layout.addLayout(user_row)
         layout.addWidget(self._compare_button)
         layout.addWidget(self._status)
@@ -258,6 +257,18 @@ class CompareUserGroupsView(QWidget):
         self._status.setText(
             "Group memberships changed. Run Compare direct memberships again to refresh."
         )
+
+    def begin_new_operation(self) -> None:
+        """Clear comparison inputs and selections for a fresh copy/compare run."""
+        if self._controller is not None:
+            self._controller.invalidate_pending()
+        self._user1.reset_for_session_change()
+        self._user2.reset_for_session_change()
+        self._user1.set_busy(False)
+        self._user2.set_busy(False)
+        self._selected_group_ids.clear()
+        self._invalidate_result(clear_status=True)
+        self._update_compare_enabled()
 
     def set_assisted_resolver(self, handler) -> None:
         self._assisted_handler = handler

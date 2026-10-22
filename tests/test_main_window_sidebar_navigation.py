@@ -124,7 +124,7 @@ def test_navigate_groups_without_sidebar_button(tmp_path: Path, qapp: QApplicati
     groups_view = window._stack.widget(window._view_indexes["groups"])
     assert isinstance(groups_view, GroupsView)
 
-    window._commands.execute("navigate.groups")
+    window.navigate_to("groups")
 
     assert window._stack.currentWidget() is groups_view
     assert window._title.text() == "Groups"
@@ -148,7 +148,6 @@ def test_all_navigate_commands_execute_without_error(
         "navigate.activity",
         "navigate.devices",
         "navigate.exchange",
-        "navigate.groups",
         "navigate.home",
         "navigate.identities",
         "navigate.settings",
@@ -169,6 +168,17 @@ def test_navigate_to_unknown_section_raises_key_error(
     window = _main_window(tmp_path)
     with pytest.raises(KeyError, match="Unknown section"):
         window.navigate_to("not-a-real-section")
+    window.close()
+
+
+def test_groups_not_exposed_in_command_palette(tmp_path: Path, qapp: QApplication) -> None:
+    window = _main_window(tmp_path)
+    matches = tuple(
+        command
+        for command in window._commands.search("groups")
+        if command.command_id == "navigate.groups"
+    )
+    assert matches == ()
     window.close()
 
 

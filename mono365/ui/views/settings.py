@@ -21,6 +21,7 @@ from mono365.core.paths import AppPaths
 from mono365.core.settings import AppSettings, ReportSourceMode
 from mono365.graph.auth_mode import GraphAuthMode
 from mono365.graph.models import GraphConnection, GraphConnectionState
+from mono365.ui.widgets import PageHeader
 
 
 class SettingsView(QWidget):
@@ -53,17 +54,14 @@ class SettingsView(QWidget):
         content.setObjectName("PageScrollContent")
         content.setAutoFillBackground(True)
         layout = QVBoxLayout(content)
-        layout.setContentsMargins(32, 30, 32, 30)
-        layout.setSpacing(8)
+        layout.setContentsMargins(24, 22, 24, 24)
+        layout.setSpacing(12)
 
-        heading = QLabel("Settings")
-        heading.setObjectName("PageTitle")
-        description = QLabel(
+        heading = PageHeader(
+            "Settings",
             "Choose where Mono365 discovers current report snapshots. "
-            "Discovery is read-only and does not load CSV rows."
+            "Discovery is read-only and does not load CSV rows.",
         )
-        description.setObjectName("Muted")
-        description.setWordWrap(True)
 
         panel = QFrame()
         panel.setObjectName("Panel")
@@ -154,9 +152,12 @@ class SettingsView(QWidget):
         exchange_actions.addWidget(self.exchange_disconnect_button)
         exchange_layout.addLayout(exchange_actions)
 
+        self.save_button.setObjectName("PrimaryAction")
+        self.graph_connect_button.setObjectName("PrimaryAction")
+        self.exchange_connect_button.setObjectName("PrimaryAction")
+
         layout.addWidget(heading)
-        layout.addWidget(description)
-        layout.addSpacing(14)
+        layout.addSpacing(6)
         layout.addWidget(panel)
         layout.addWidget(graph_panel)
         layout.addWidget(exchange_panel)

@@ -59,6 +59,7 @@ from mono365.ui.exchange_distribution_group_search_state import (
     ExchangeDistributionGroupSearchController,
     ExchangeDistributionGroupSearchPayload,
 )
+from mono365.ui.widgets import WorkflowStepper
 
 STUDIO_PAGE_GROUPS = 0
 STUDIO_PAGE_USERS = 1
@@ -80,37 +81,6 @@ class DistributionListMembershipReviewRequest:
     @property
     def groups(self) -> tuple[DistributionListGroup, ...]:
         return (*self.add_groups, *self.remove_groups)
-
-
-class _MembershipStepIndicator(QWidget):
-    def __init__(self, *, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self._labels: list[QLabel] = []
-        row = QHBoxLayout(self)
-        row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(20)
-        for text in (
-            "1 · Distribution lists",
-            "2 · Users",
-            "3 · Review",
-            "4 · Results",
-        ):
-            label = QLabel(text)
-            self._labels.append(label)
-            row.addWidget(label)
-        row.addStretch()
-        self.set_active(STUDIO_PAGE_GROUPS)
-
-    def set_active(self, index: int) -> None:
-        for step_index, label in enumerate(self._labels):
-            name = (
-                "WorkflowStepActive"
-                if step_index == index
-                else "WorkflowStepInactive"
-            )
-            label.setObjectName(name)
-            label.style().unpolish(label)
-            label.style().polish(label)
 
 
 class _DlGroupPanel(QGroupBox):
@@ -498,7 +468,14 @@ class DistributionListMembershipStudio(QDialog):
         self._banner.setObjectName("Muted")
         self._banner.setWordWrap(True)
         self._banner.hide()
-        self._step_indicator = _MembershipStepIndicator()
+        self._step_indicator = WorkflowStepper(
+            (
+                "1 · Distribution lists",
+                "2 · Users",
+                "3 · Review",
+                "4 · Results",
+            )
+        )
         self._stack = QStackedWidget()
         self._stack.addWidget(self._build_groups_page())
         self._stack.addWidget(self._build_users_page())
@@ -816,7 +793,9 @@ class DistributionListMembershipStudio(QDialog):
         heading.setObjectName("PageTitle")
         self._resource_heading = heading
         self._add_panel = _DlGroupPanel("Add membership to")
+        self._add_panel.setObjectName("AddGroupsPanel")
         self._remove_panel = _DlGroupPanel("Remove membership from")
+        self._remove_panel.setObjectName("RemoveGroupsPanel")
         self._add_panel.selection_changed.connect(self._sync_mutual_exclusion)
         self._remove_panel.selection_changed.connect(self._sync_mutual_exclusion)
         self._group_search_box = self._add_panel.search_box

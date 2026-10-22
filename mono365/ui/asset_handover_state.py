@@ -96,6 +96,11 @@ class AssetHandoverSearchController(QObject):
         self._pool.start(worker)
         return token
 
+    def invalidate_pending(self) -> None:
+        self._user_token += 1
+        self._device_token += 1
+        self._profile_token += 1
+
     def load_profile(self, object_id: str) -> int:
         self._profile_token += 1
         token = self._profile_token

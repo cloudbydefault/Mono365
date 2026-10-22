@@ -4,20 +4,20 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtCore import pyqtSignal
 from PyQt6.QtWidgets import (
-    QFrame,
-    QLabel,
-    QPushButton,
+    QGridLayout,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
 
+from mono365.ui.theme import COLORS
 from mono365.ui.views.compare_entra_roles import CompareEntraRolesView
 from mono365.ui.views.compare_user_groups import CompareUserGroupsView
 from mono365.ui.views.resolve_devices import ResolveDevicesView
 from mono365.ui.views.resolve_upns import ResolveUpnsView
+from mono365.ui.widgets import ActionCard, PageHeader
 
 
 class ToolsHubPage(QWidget):
@@ -28,68 +28,61 @@ class ToolsHubPage(QWidget):
 
     def __init__(self) -> None:
         super().__init__()
-        title = QLabel("Tools")
-        title.setObjectName("PageTitle")
-        description = QLabel(
+        header = PageHeader(
+            "Tools",
             "Operational utilities for live Microsoft Graph data. "
-            "Comparisons use immutable object IDs and direct memberships only."
+            "Comparisons use immutable object IDs and direct memberships only.",
         )
-        description.setObjectName("Muted")
-        description.setWordWrap(True)
-        resolve_card = self._utility_card(
+        self.resolve_upns_card = ActionCard(
             "Resolve UPNs",
             "Paste display names, UPNs, emails or object IDs and resolve their "
             "current live Microsoft Entra UPNs.",
-            self.resolve_upns_requested.emit,
+            icon_name="clipboard-text",
+            accent=COLORS["accent"],
         )
-        devices_card = self._utility_card(
+        self.resolve_upns_card.clicked.connect(self.resolve_upns_requested.emit)
+        self.resolve_devices_card = ActionCard(
             "Resolve Devices / Serials",
             "Paste serial numbers, Intune device names, managed names or UPNs and "
             "resolve current live device identities.",
-            self.resolve_devices_requested.emit,
+            icon_name="laptop",
+            accent="#7BA6E8",
         )
-        compare_card = self._utility_card(
+        self.resolve_devices_card.clicked.connect(self.resolve_devices_requested.emit)
+        self.compare_groups_card = ActionCard(
             "Compare User Groups",
             "Compare direct group memberships between two live users.",
-            self.compare_groups_requested.emit,
+            icon_name="user-plus",
+            accent=COLORS["teal"],
         )
-        roles_card = self._utility_card(
+        self.compare_groups_card.clicked.connect(self.compare_groups_requested.emit)
+        self.compare_roles_card = ActionCard(
             "Compare Entra Roles",
             "Compare active and PIM-eligible Entra directory roles between two live users.",
-            self.compare_entra_roles_requested.emit,
+            icon_name="key",
+            accent=COLORS["accent_secondary"],
         )
+        self.compare_roles_card.clicked.connect(self.compare_entra_roles_requested.emit)
+        grid = QGridLayout()
+        grid.setSpacing(12)
+        grid.setColumnStretch(0, 1)
+        grid.setColumnStretch(1, 1)
+        grid.addWidget(self.resolve_upns_card, 0, 0)
+        grid.addWidget(self.resolve_devices_card, 0, 1)
+        grid.addWidget(self.compare_groups_card, 1, 0)
+        grid.addWidget(self.compare_roles_card, 1, 1)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(32, 30, 32, 30)
+        layout.setContentsMargins(24, 22, 24, 24)
         layout.setSpacing(12)
-        layout.addWidget(title)
-        layout.addWidget(description)
-        layout.addWidget(resolve_card)
-        layout.addWidget(devices_card)
-        layout.addWidget(compare_card)
-        layout.addWidget(roles_card)
+        layout.addWidget(header)
+        layout.addLayout(grid)
         layout.addStretch()
-
-    def _utility_card(self, title: str, detail: str, handler) -> QFrame:
-        frame = QFrame()
-        frame.setObjectName("Panel")
-        heading = QLabel(title)
-        heading.setObjectName("PanelValue")
-        body = QLabel(detail)
-        body.setObjectName("Muted")
-        body.setWordWrap(True)
-        button = QPushButton("Open")
-        button.clicked.connect(handler)
-        inner = QVBoxLayout(frame)
-        inner.setContentsMargins(16, 14, 16, 14)
-        inner.setSpacing(8)
-        inner.addWidget(heading)
-        inner.addWidget(body)
-        inner.addWidget(button, alignment=Qt.AlignmentFlag.AlignLeft)
-        return frame
 
 
 class ToolsView(QWidget):
     """Stacked Tools hub and utility pages."""
+
+    nested_context_changed = pyqtSignal()
 
     def __init__(self) -> None:
         super().__init__()
@@ -106,29 +99,31 @@ class ToolsView(QWidget):
         self._stack.addWidget(self.resolve_devices_view)
         self._stack.addWidget(self.compare_groups_view)
         self._stack.addWidget(self.compare_entra_roles_view)
-        self._hub.resolve_upns_requested.connect(
-            lambda: self._stack.setCurrentWidget(self.resolve_upns_view)
-        )
-        self._hub.resolve_devices_requested.connect(
-            lambda: self._stack.setCurrentWidget(self.resolve_devices_view)
-        )
+        self._hub.resolve_upns_requested.connect(self.open_resolve_upns)
+        self._hub.resolve_devices_requested.connect(self.open_resolve_devices)
         self._hub.compare_groups_requested.connect(
-            lambda: self._stack.setCurrentWidget(self.compare_groups_view)
+            lambda: self._show_page(self.compare_groups_view)
         )
+        self._hub.compare_entra_roles_requested.connect(self.open_compare_entra_roles)
         self.resolve_upns_view.back_requested.connect(self._leave_resolve_upns)
         self.resolve_devices_view.back_requested.connect(self._leave_resolve_devices)
-        self.compare_groups_view.back_requested.connect(
-            lambda: self._stack.setCurrentWidget(self._hub)
-        )
-        self._hub.compare_entra_roles_requested.connect(
-            lambda: self._stack.setCurrentWidget(self.compare_entra_roles_view)
-        )
-        self.compare_entra_roles_view.back_requested.connect(
-            lambda: self._stack.setCurrentWidget(self._hub)
-        )
+        self.compare_groups_view.back_requested.connect(self._show_hub)
+        self.compare_entra_roles_view.back_requested.connect(self._show_hub)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self._stack)
+
+    def nested_leaf(self) -> str:
+        current = self._stack.currentWidget()
+        if current is self.resolve_upns_view:
+            return "Resolve UPNs"
+        if current is self.resolve_devices_view:
+            return "Resolve Devices"
+        if current is self.compare_groups_view:
+            return "Compare User Groups"
+        if current is self.compare_entra_roles_view:
+            return "Compare Entra Roles"
+        return ""
 
     def set_leave_resolve_upns_hook(self, hook: Callable[[], None] | None) -> None:
         self._leave_resolve_upns_hook = hook
@@ -139,24 +134,32 @@ class ToolsView(QWidget):
     ) -> None:
         self._leave_resolve_devices_hook = hook
 
+    def _show_page(self, page: QWidget) -> None:
+        self._stack.setCurrentWidget(page)
+        self.nested_context_changed.emit()
+
+    def _show_hub(self) -> None:
+        self._show_page(self._hub)
+
     def _leave_resolve_upns(self) -> None:
         if self._leave_resolve_upns_hook is not None:
             self._leave_resolve_upns_hook()
-        self._stack.setCurrentWidget(self._hub)
+        self._show_hub()
 
     def _leave_resolve_devices(self) -> None:
         if self._leave_resolve_devices_hook is not None:
             self._leave_resolve_devices_hook()
-        self._stack.setCurrentWidget(self._hub)
+        self._show_hub()
 
     def open_resolve_upns(self) -> None:
-        self._stack.setCurrentWidget(self.resolve_upns_view)
+        self._show_page(self.resolve_upns_view)
 
     def open_resolve_devices(self) -> None:
-        self._stack.setCurrentWidget(self.resolve_devices_view)
+        self._show_page(self.resolve_devices_view)
 
     def open_compare_groups(self) -> None:
-        self._stack.setCurrentWidget(self.compare_groups_view)
+        self.compare_groups_view.begin_new_operation()
+        self._show_page(self.compare_groups_view)
 
     def open_compare_entra_roles(self) -> None:
-        self._stack.setCurrentWidget(self.compare_entra_roles_view)
+        self._show_page(self.compare_entra_roles_view)

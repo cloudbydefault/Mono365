@@ -7,7 +7,7 @@ import sys
 
 logger = logging.getLogger(__name__)
 
-from PyQt6.QtCore import QTimer
+from PyQt6.QtCore import QTimer, Qt
 from PyQt6.QtGui import QKeySequence, QShortcut
 from PyQt6.QtWidgets import (
     QFrame,
@@ -15,6 +15,7 @@ from PyQt6.QtWidgets import (
     QLabel,
     QMainWindow,
     QPushButton,
+    QSizePolicy,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
@@ -79,7 +80,20 @@ from mono365.ui.current_data_state import CurrentDataController
 from mono365.ui.current_search import CurrentDataSearchDialog
 from mono365.ui.deployment_setup import DeploymentSetupDialog
 from mono365.ui.graph_state import GraphStateController
-from mono365.ui.qt_labels import escape_ampersand_for_button
+from mono365.ui.theme import COLORS
+from mono365.ui.widgets import BrandMark, ElidingLabel, NavItem, StatusChip
+
+_NAV_ICONS = {
+    "home": ("house", COLORS["muted"]),
+    "identities": ("user", COLORS["muted"]),
+    "access": ("key", COLORS["muted"]),
+    "devices": ("laptop", COLORS["muted"]),
+    "exchange": ("envelope-simple", COLORS["muted"]),
+    "tools": ("wrench", COLORS["muted"]),
+    "action_center": ("clipboard-text", COLORS["muted"]),
+    "activity": ("clock", COLORS["muted"]),
+    "settings": ("gear", COLORS["muted"]),
+}
 from mono365.ui.exchange_state import ExchangeStateController
 from mono365.exchange.session import ExchangeSessionService
 from mono365.exchange.models import ExchangeSessionStatus
@@ -117,6 +131,15 @@ from mono365.ui.views.groups import GroupsView
 from mono365.ui.views.home import HomeView
 from mono365.ui.views.identities import IdentitiesView
 from mono365.ui.views.settings import SettingsView
+from mono365.ui.workflow_lifecycle import (
+    can_release_action_plan,
+    fresh_entry_allowed,
+    plan_is_terminal,
+)
+from mono365.ui.workflow_routing import (
+    IDENTITY_PRODUCTION_ACTION_IDS,
+    workflow_origin_section,
+)
 from mono365.targets.models import TargetIdentity
 from mono365.targets.selection import TargetSelectionStore
 
@@ -347,8 +370,8 @@ class MainWindow(QMainWindow):
         self.resize(1220, 780)
 
         self._stack = QStackedWidget()
-        self._title = QLabel()
-        self._title.setObjectName("PageTitle")
+        self._title = ElidingLabel()
+        self._title.setObjectName("Muted")
         self._navigation_buttons: dict[str, QPushButton] = {}
         self._view_indexes: dict[str, int] = {}
         self._section_titles: dict[str, str] = {}
@@ -393,6 +416,20 @@ class MainWindow(QMainWindow):
         )
         self._home_view.open_access_requested.connect(
             lambda: self.navigate_to("access")
+        )
+        self._access_view.workflow_open_requested.connect(self._on_access_workflow_open)
+        self._access_view.nested_context_changed.connect(
+            lambda: self._sync_breadcrumb("access")
+        )
+        self._devices_view.workflow_open_requested.connect(self._on_devices_workflow_open)
+        self._devices_view.nested_context_changed.connect(
+            lambda: self._sync_breadcrumb("devices")
+        )
+        self._tools_view.nested_context_changed.connect(
+            lambda: self._sync_breadcrumb("tools")
+        )
+        self._exchange_view.nested_context_changed.connect(
+            lambda: self._sync_breadcrumb("exchange")
         )
         self._home_view.open_devices_requested.connect(
             lambda: self.navigate_to("devices")
@@ -448,6 +485,9 @@ class MainWindow(QMainWindow):
         self._identities_view.action_requested.connect(self._start_action)
         self._action_center_view.set_execute_handler(self._confirm_and_execute)
         self._action_center_view.set_resolve_handler(self._open_assisted_resolution)
+        self._action_center_view.new_action_requested.connect(
+            self._on_action_center_new_action
+        )
         self._assisted_dialog = None
         self._pending_assisted_token = None
         self._assisted_apply_pending = False
@@ -689,16 +729,29 @@ class MainWindow(QMainWindow):
     def _build_sidebar(self) -> QWidget:
         sidebar = QWidget()
         sidebar.setObjectName("Sidebar")
-        sidebar.setFixedWidth(214)
+        sidebar.setFixedWidth(232)
 
-        brand = QLabel("Mono365")
-        brand.setObjectName("Brand")
+        brand_icon = BrandMark()
+        brand_title = QLabel("Mono365")
+        brand_title.setObjectName("Brand")
+        brand_subtitle = QLabel("Operator Console")
+        brand_subtitle.setObjectName("BrandSubtitle")
+        brand_text = QVBoxLayout()
+        brand_text.setContentsMargins(0, 0, 0, 0)
+        brand_text.setSpacing(1)
+        brand_text.addWidget(brand_title)
+        brand_text.addWidget(brand_subtitle)
+        brand_row = QHBoxLayout()
+        brand_row.setContentsMargins(8, 4, 8, 0)
+        brand_row.setSpacing(10)
+        brand_row.addWidget(brand_icon)
+        brand_row.addLayout(brand_text, 1)
 
         layout = QVBoxLayout(sidebar)
-        layout.setContentsMargins(14, 20, 14, 16)
+        layout.setContentsMargins(12, 16, 12, 12)
         layout.setSpacing(3)
-        layout.addWidget(brand)
-        layout.addSpacing(20)
+        layout.addLayout(brand_row)
+        layout.addSpacing(16)
 
         primary = (
             ("home", "Home", self._home_view),
@@ -713,19 +766,16 @@ class MainWindow(QMainWindow):
             ("activity", "Activity", self._activity_view),
             ("settings", "Settings", self._settings_view),
         )
+        # Groups administration is not implemented; keep the stack page for internal
+        # use only (no command-palette entry).
         for key, label, view in (("groups", "Groups", GroupsView()),):
             index = self._stack.addWidget(view)
             self._view_indexes[key] = index
             self._section_titles[key] = label
-            self._commands.register(
-                Command(
-                    command_id=f"navigate.{key}",
-                    label=f"Go to {label}",
-                    handler=lambda section=key: self.navigate_to(section),
-                    keywords=("navigation", label),
-                )
-            )
 
+        workflows = QLabel("WORKFLOWS")
+        workflows.setObjectName("NavSectionLabel")
+        layout.addWidget(workflows)
         for key, label, factory in primary:
             layout.addWidget(self._add_section(key, label, factory))
 
@@ -736,6 +786,9 @@ class MainWindow(QMainWindow):
         layout.addWidget(separator)
         layout.addSpacing(8)
 
+        operations = QLabel("OPERATIONS")
+        operations.setObjectName("NavSectionLabel")
+        layout.addWidget(operations)
         for key, label, factory in secondary:
             layout.addWidget(self._add_section(key, label, factory))
 
@@ -755,9 +808,8 @@ class MainWindow(QMainWindow):
         self._view_indexes[key] = index
         self._section_titles[key] = label
 
-        button = QPushButton(escape_ampersand_for_button(label))
-        button.setObjectName("NavigationButton")
-        button.setCheckable(True)
+        icon_name, icon_color = _NAV_ICONS[key]
+        button = NavItem(label, icon_name=icon_name, icon_color=icon_color)
         button.clicked.connect(lambda _checked=False, section=key: self.navigate_to(section))
         self._navigation_buttons[key] = button
 
@@ -783,33 +835,38 @@ class MainWindow(QMainWindow):
     def _build_header(self) -> QWidget:
         header = QFrame()
         header.setObjectName("Header")
-        header.setFixedHeight(72)
+        header.setFixedHeight(52)
         layout = QHBoxLayout(header)
-        layout.setContentsMargins(26, 0, 24, 0)
-        layout.setSpacing(18)
-        layout.addWidget(self._title)
-        layout.addStretch()
+        layout.setContentsMargins(20, 0, 16, 0)
+        layout.setSpacing(8)
+        self._title.hide()
+        self._header_spacer = QWidget()
+        self._header_spacer.setSizePolicy(
+            QSizePolicy.Policy.Expanding,
+            QSizePolicy.Policy.Preferred,
+        )
+        layout.addWidget(self._title, 1)
+        layout.addWidget(self._header_spacer, 1)
 
-        self._tenant_status = QLabel("Tenant: Not configured")
-        self._tenant_status.setObjectName("StatusText")
+        self._tenant_status = StatusChip("Tenant: Not configured", tone="idle", max_width=210)
         layout.addWidget(self._tenant_status)
-        self._graph_status = QLabel("Graph: Disconnected")
-        self._graph_status.setObjectName("StatusText")
+        self._graph_status = StatusChip("Graph: Disconnected", tone="idle", max_width=240)
         layout.addWidget(self._graph_status)
-
-        self._report_status = QLabel("Reports: Not configured")
-        self._report_status.setObjectName("StatusText")
+        self._report_status = StatusChip("Reports: Not configured", tone="idle", max_width=180)
         layout.addWidget(self._report_status)
 
         search_button = QPushButton("Search")
+        search_button.setObjectName("HeaderButton")
         search_button.setToolTip("Search current users and devices")
         search_button.clicked.connect(self._open_current_search)
         layout.addWidget(search_button)
         self._targets_button = QPushButton("Targets: 0")
+        self._targets_button.setObjectName("HeaderButton")
         self._targets_button.clicked.connect(self._open_targets)
         layout.addWidget(self._targets_button)
 
         palette_button = QPushButton("⌘K" if sys.platform == "darwin" else "Ctrl+K")
+        palette_button.setObjectName("HeaderButton")
         palette_button.setToolTip("Open command palette")
         palette_button.clicked.connect(self._open_palette)
         layout.addWidget(palette_button)
@@ -844,13 +901,56 @@ class MainWindow(QMainWindow):
             self._devices_view.on_section_hidden()
 
         self._stack.setCurrentIndex(self._view_indexes[section])
+        selected_button = None
         for key, button in self._navigation_buttons.items():
-            button.setChecked(key == section)
+            checked = key == section
+            button.setChecked(checked)
+            if checked:
+                selected_button = button
+        if selected_button is not None:
+            selected_button.setFocus(Qt.FocusReason.OtherFocusReason)
         self._title.setText(self._section_titles[section])
+        self._sync_breadcrumb(section)
         if section == "identities":
             self._current_data_controller.load_users()
         elif section == "devices":
             self._current_data_controller.load_devices()
+
+    def _current_section(self) -> str | None:
+        index = self._stack.currentIndex()
+        for key, value in self._view_indexes.items():
+            if value == index:
+                return key
+        return None
+
+    def _sync_breadcrumb(self, section: str) -> None:
+        if self._current_section() != section:
+            return
+        if section == "access":
+            self._apply_breadcrumb("Access", self._access_view.nested_leaf())
+            return
+        if section == "devices":
+            self._apply_breadcrumb("Devices & Assets", self._devices_view.nested_leaf())
+            return
+        if section == "tools":
+            self._apply_breadcrumb("Tools", self._tools_view.nested_leaf())
+            return
+        if section == "exchange":
+            self._apply_breadcrumb("Exchange", self._exchange_view.nested_leaf())
+            return
+        self._title.hide()
+        self._header_spacer.show()
+
+    def _apply_breadcrumb(self, parent: str, leaf: str) -> None:
+        if not leaf:
+            self._title.hide()
+            self._header_spacer.show()
+            return
+        crumb = f"{parent} / {leaf}"
+        self._title.setText(crumb)
+        self._title.setToolTip(crumb)
+        self._title.show()
+        self._header_spacer.hide()
 
     def _load_settings(self) -> AppSettings:
         try:
@@ -1239,6 +1339,12 @@ class MainWindow(QMainWindow):
             powershell_test=powershell_test,
         )
         self._tenant_status.setText(f"Tenant: {tenant_label}")
+        if connection.state is GraphConnectionState.WRONG_TENANT:
+            self._tenant_status.set_tone("bad")
+        elif tenant_label in {"Not connected", "Not configured"}:
+            self._tenant_status.set_tone("idle")
+        else:
+            self._tenant_status.set_tone("ok")
         labels = {
             GraphConnectionState.NOT_CONFIGURED: "Disconnected",
             GraphConnectionState.DISCONNECTED: "Disconnected",
@@ -1247,6 +1353,15 @@ class MainWindow(QMainWindow):
             GraphConnectionState.PERMISSION_LIMITED: "Permission limited",
             GraphConnectionState.WRONG_TENANT: "Wrong tenant",
             GraphConnectionState.ERROR: "Error",
+        }
+        graph_tones = {
+            GraphConnectionState.NOT_CONFIGURED: "idle",
+            GraphConnectionState.DISCONNECTED: "idle",
+            GraphConnectionState.CONNECTING: "warn",
+            GraphConnectionState.CONNECTED: "ok",
+            GraphConnectionState.PERMISSION_LIMITED: "warn",
+            GraphConnectionState.WRONG_TENANT: "bad",
+            GraphConnectionState.ERROR: "bad",
         }
         graph_text = labels[connection.state]
         if session and session.operator:
@@ -1257,6 +1372,7 @@ class MainWindow(QMainWindow):
             if username:
                 graph_text = f"{graph_text} · {username}"
         self._graph_status.setText(f"Graph: {graph_text}")
+        self._graph_status.set_tone(graph_tones[connection.state])
         connected = connection.state in {
             GraphConnectionState.CONNECTED,
             GraphConnectionState.PERMISSION_LIMITED,
@@ -1586,22 +1702,57 @@ class MainWindow(QMainWindow):
         except Exception:
             return False
 
+    def _on_access_workflow_open(self, workflow: str) -> None:
+        if workflow == "manage_group_memberships":
+            self._open_manage_group_memberships()
+        elif workflow == "manage_access_packages":
+            self._open_manage_access_packages()
+
+    def _on_devices_workflow_open(self, workflow: str) -> None:
+        if workflow == "autopilot_assignment":
+            self._open_autopilot_assignment()
+        elif workflow == "autopilot_cleanup":
+            self._open_autopilot_cleanup()
+        elif workflow == "intune_cleanup":
+            self._open_intune_cleanup()
+
     def _open_manage_group_memberships(self) -> None:
+        view = self._access_view.manage_group_memberships_view
+        if not self._begin_fresh_workflow_entry(
+            view,
+            staged_action_id=ACTION_MANAGE_GROUP_MEMBERSHIPS,
+        ):
+            return
         self.navigate_to("access")
         self._access_view.open_manage_group_memberships()
-        self._access_view.manage_group_memberships_view.focus_users_input()
+        view.focus_users_input()
 
     def _open_manage_access_packages(self) -> None:
+        view = self._access_view.manage_access_packages_view
+        if not self._begin_fresh_workflow_entry(
+            view,
+            staged_action_id=ACTION_MANAGE_ACCESS_PACKAGES,
+        ):
+            return
         self.navigate_to("access")
         self._access_view.open_manage_access_packages()
-        self._access_view.manage_access_packages_view.focus_users_input()
+        view.focus_users_input()
 
     def _open_autopilot_assignment(self) -> None:
+        view = self._devices_view.autopilot_assignment_view
+        if not self._begin_fresh_workflow_entry(view, staged_action_id=""):
+            return
         self.navigate_to("devices")
         self._devices_view.open_autopilot_assignment()
-        self._devices_view.autopilot_assignment_view.focus_device_search()
+        view.focus_device_search()
 
     def _open_autopilot_cleanup(self) -> None:
+        view = self._devices_view.autopilot_cleanup_view
+        if not self._begin_fresh_workflow_entry(
+            view,
+            staged_action_id=ACTION_DEREGISTER_AUTOPILOT_DEVICES,
+        ):
+            return
         self.navigate_to("devices")
         self._devices_view.open_autopilot_cleanup()
 
@@ -1678,6 +1829,12 @@ class MainWindow(QMainWindow):
             inform_action_blocked(self, str(error))
 
     def _open_intune_cleanup(self) -> None:
+        view = self._devices_view.intune_cleanup_view
+        if not self._begin_fresh_workflow_entry(
+            view,
+            staged_action_id=ACTION_DELETE_INTUNE_DEVICES,
+        ):
+            return
         self.navigate_to("devices")
         self._devices_view.open_intune_cleanup()
 
@@ -1789,22 +1946,27 @@ class MainWindow(QMainWindow):
         if operation == "connect":
             self._settings_view.set_graph_connecting(True)
             self._graph_status.setText("Graph: Connecting")
+            self._graph_status.set_tone("warn")
 
     def _graph_operation_failed(self, operation: str, message: str) -> None:
         if operation == "connect":
             self._settings_view.set_graph_connecting(False)
             self._settings_view.graph_status.setText(message)
             self._graph_status.setText("Graph: Error")
+            self._graph_status.set_tone("bad")
 
     def _update_report_catalog(self, catalog: CurrentSnapshotCatalog) -> None:
         self._home_view.update_catalog(catalog)
         changed_families = self._current_data_controller.update_catalog(catalog)
         if catalog.source_state is ReportSourceState.NOT_CONFIGURED:
             summary = "Reports: Not configured"
+            report_tone = "idle"
         elif catalog.source_state is ReportSourceState.UNAVAILABLE:
             summary = "Reports: Source unavailable"
+            report_tone = "bad"
         elif catalog.family_count == 0:
             summary = "Reports: No data"
+            report_tone = "warn"
         else:
             freshness = catalog.freshness(now=catalog.scanned_at)
             freshness_label = {
@@ -1814,7 +1976,14 @@ class MainWindow(QMainWindow):
                 FreshnessState.STALE: "Stale",
             }[freshness]
             summary = f"Reports: {catalog.family_count} families · {freshness_label}"
+            report_tone = {
+                FreshnessState.NO_DATA: "warn",
+                FreshnessState.FRESH: "ok",
+                FreshnessState.AGING: "warn",
+                FreshnessState.STALE: "bad",
+            }[freshness]
         self._report_status.setText(summary)
+        self._report_status.set_tone(report_tone)
 
         self._settings_view.show_catalog_result(
             f"Active source updated · {format_settings_scan_summary(catalog)}"
@@ -1837,6 +2006,7 @@ class MainWindow(QMainWindow):
     def _report_refresh_failed(self, message: str) -> None:
         self._home_view.set_refreshing(False)
         self._report_status.setText("Reports: Source unavailable")
+        self._report_status.set_tone("bad")
         self._settings_view.show_catalog_result(f"Active refresh failed · {message}")
 
     def _open_current_search(self, _checked: bool = False) -> None:
@@ -1860,6 +2030,8 @@ class MainWindow(QMainWindow):
                 self,
                 "Deployment authentication is required for production actions.",
             )
+            return
+        if not self._prepare_palette_action_start(action_id):
             return
         try:
             self._action_flow.start_action(action_id)
@@ -2013,7 +2185,191 @@ class MainWindow(QMainWindow):
         ):
             self._assisted_dialog.mark_token_resolved(self._pending_assisted_token)
             self._clear_pending_assisted_apply()
+        self._sync_workflow_views_for_plan(plan)
         self._refresh_action_center()
+
+    def _begin_fresh_workflow_entry(self, view, *, staged_action_id: str) -> bool:
+        plan = self._action_flow.plan
+        plan_status = plan.status if plan is not None else None
+        if not fresh_entry_allowed(
+            action_busy=self._action_flow.busy,
+            plan_status=plan_status,
+        ):
+            inform_action_blocked(
+                self,
+                "Finish the current operation before starting a new one.",
+            )
+            return False
+        if getattr(view, "workflow_blocks_fresh_entry", lambda: False)():
+            inform_action_blocked(
+                self,
+                "This workflow is still executing. Wait for it to finish.",
+            )
+            return False
+        if plan is not None and plan.status is ActionStatus.PREVIEW_READY:
+            if staged_action_id and plan.action_id == staged_action_id:
+                if hasattr(view, "begin_new_operation"):
+                    view.begin_new_operation()
+                if not self._clear_action_plan_if_allowed():
+                    inform_action_blocked(
+                        self,
+                        "The staged preview could not be cleared.",
+                    )
+                    return False
+                return True
+            inform_action_blocked(
+                self,
+                "Another action is staged in Action Center. "
+                "Finish it, use New action, or return to that workflow before "
+                "opening a different one.",
+            )
+            return False
+        if hasattr(view, "begin_new_operation"):
+            view.begin_new_operation()
+        return True
+
+    def _clear_action_plan_if_allowed(self) -> bool:
+        plan = self._action_flow.plan
+        if not can_release_action_plan(
+            action_busy=self._action_flow.busy,
+            plan_status=plan.status if plan else None,
+        ):
+            return False
+        try:
+            self._action_flow.clear_plan()
+        except ValueError:
+            return False
+        self._refresh_action_center()
+        return True
+
+    def _prepare_palette_action_start(self, action_id: str) -> bool:
+        plan = self._action_flow.plan
+        if not can_release_action_plan(
+            action_busy=self._action_flow.busy,
+            plan_status=plan.status if plan else None,
+        ):
+            inform_action_blocked(
+                self,
+                "Finish the current operation before starting a new one.",
+            )
+            return False
+        if plan is None:
+            return True
+        if plan.action_id == action_id:
+            if plan.status is ActionStatus.PREVIEW_READY:
+                self._reset_workflow_surface_for_action(action_id)
+                return self._clear_action_plan_if_allowed()
+            if plan_is_terminal(plan.status):
+                self._reset_workflow_surface_for_action(action_id)
+                return self._clear_action_plan_if_allowed()
+            return True
+        if plan.status is ActionStatus.PREVIEW_READY:
+            inform_action_blocked(
+                self,
+                "Another action is staged in Action Center. "
+                "Finish it or use New action before starting a different operation.",
+            )
+            return False
+        if plan_is_terminal(plan.status):
+            self._reset_workflow_surface_for_action(plan.action_id)
+            return self._clear_action_plan_if_allowed()
+        inform_action_blocked(
+            self,
+            "Another operation is in progress. Finish it before starting a new one.",
+        )
+        return False
+
+    def _sync_workflow_views_for_plan(self, plan) -> None:
+        if plan is None:
+            return
+        if plan.status is ActionStatus.EXECUTING:
+            self._mark_workflow_executing(plan.action_id)
+        elif plan_is_terminal(plan.status):
+            self._mark_workflow_completed(plan.action_id)
+
+    def _mark_workflow_executing(self, action_id: str) -> None:
+        if action_id == ACTION_MANAGE_GROUP_MEMBERSHIPS:
+            self._access_view.manage_group_memberships_view.mark_workflow_executing()
+        elif action_id == ACTION_MANAGE_ACCESS_PACKAGES:
+            self._access_view.manage_access_packages_view.mark_workflow_executing()
+
+    def _mark_workflow_completed(self, action_id: str) -> None:
+        if action_id == ACTION_MANAGE_GROUP_MEMBERSHIPS:
+            self._access_view.manage_group_memberships_view.mark_workflow_completed()
+        elif action_id == ACTION_MANAGE_ACCESS_PACKAGES:
+            self._access_view.manage_access_packages_view.mark_workflow_completed()
+        elif action_id == ACTION_DEREGISTER_AUTOPILOT_DEVICES:
+            pass
+        elif action_id == ACTION_DELETE_INTUNE_DEVICES:
+            pass
+
+    def _reset_workflow_surface_for_action(self, action_id: str) -> None:
+        if action_id == ACTION_MANAGE_GROUP_MEMBERSHIPS:
+            self._access_view.manage_group_memberships_view.begin_new_operation()
+        elif action_id == ACTION_MANAGE_ACCESS_PACKAGES:
+            self._access_view.manage_access_packages_view.begin_new_operation()
+        elif action_id == ACTION_COPY_GROUP_MEMBERSHIPS:
+            self._tools_view.compare_groups_view.begin_new_operation()
+        elif action_id == ACTION_DEREGISTER_AUTOPILOT_DEVICES:
+            self._devices_view.autopilot_cleanup_view.begin_new_operation()
+        elif action_id == ACTION_DELETE_INTUNE_DEVICES:
+            self._devices_view.intune_cleanup_view.begin_new_operation()
+        elif action_id in STUDIO_EXCHANGE_ACTION_IDS:
+            if not self._exchange_studio.is_executing():
+                self._exchange_studio.reset_workflow()
+            self._clear_exchange_studio_ownership()
+        elif action_id in STUDIO_DL_MEMBERSHIP_ACTION_IDS:
+            if not self._dl_membership_studio.is_executing():
+                self._dl_membership_studio.reset_workflow()
+            self._clear_dl_membership_ownership()
+        elif action_id == ACTION_MANAGE_SHARED_MAILBOX_PERMISSIONS:
+            self._exchange_view.shared_mailbox_permissions_view.begin_new_operation()
+
+    def _navigate_to_workflow_origin(self, action_id: str) -> None:
+        section = workflow_origin_section(action_id)
+        if section:
+            self.navigate_to(section)
+        if action_id == ACTION_MANAGE_GROUP_MEMBERSHIPS:
+            self._access_view.open_manage_group_memberships()
+            self._access_view.manage_group_memberships_view.focus_users_input()
+        elif action_id == ACTION_MANAGE_ACCESS_PACKAGES:
+            self._access_view.open_manage_access_packages()
+            self._access_view.manage_access_packages_view.focus_users_input()
+        elif action_id == ACTION_COPY_GROUP_MEMBERSHIPS:
+            self._tools_view.open_compare_groups()
+        elif action_id == ACTION_DEREGISTER_AUTOPILOT_DEVICES:
+            self._devices_view.open_autopilot_cleanup()
+        elif action_id == ACTION_DELETE_INTUNE_DEVICES:
+            self._devices_view.open_intune_cleanup()
+        elif action_id in STUDIO_EXCHANGE_ACTION_IDS:
+            self._open_exchange_permission_studio()
+        elif action_id in STUDIO_DL_MEMBERSHIP_ACTION_IDS:
+            self._open_distribution_list_membership_studio()
+        elif action_id in IDENTITY_PRODUCTION_ACTION_IDS:
+            pass
+
+    def _on_action_center_new_action(self) -> None:
+        plan = self._action_flow.plan
+        if plan is None:
+            return
+        if not can_release_action_plan(
+            action_busy=self._action_flow.busy,
+            plan_status=plan.status,
+        ):
+            inform_action_blocked(
+                self,
+                "Finish the current operation before starting a new one.",
+            )
+            return
+        action_id = plan.action_id
+        self._reset_workflow_surface_for_action(action_id)
+        if not self._clear_action_plan_if_allowed():
+            inform_action_blocked(
+                self,
+                "The current operation could not be cleared.",
+            )
+            return
+        self._navigate_to_workflow_origin(action_id)
 
     def _action_preflight_changed(self, preflight) -> None:
         self._refresh_action_center()
@@ -2497,6 +2853,7 @@ class MainWindow(QMainWindow):
     def _action_execution_done(self, outcome) -> None:
         if outcome.plan.action_id == ACTION_COPY_GROUP_MEMBERSHIPS:
             self._tools_view.compare_groups_view.invalidate_after_copy_execution()
+        self._mark_workflow_completed(outcome.plan.action_id)
         self._refresh_action_center()
         self._activity_view.refresh()
         if (

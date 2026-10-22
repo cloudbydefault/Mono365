@@ -35,6 +35,7 @@ from mono365.graph.session import GraphSessionService
 from mono365.targets.models import TargetIdentity
 from mono365.ui.exchange_delegate_selector import ExchangeDelegateSelectorWidget
 from mono365.ui.exchange_delegate_search_state import ExchangeDelegateSearchController
+from mono365.ui.widgets import PageHeader, WorkflowStepper
 
 WORKFLOW_PAGE_MAILBOXES = 0
 WORKFLOW_PAGE_DELEGATES = 1
@@ -48,37 +49,6 @@ class SharedMailboxReviewRequest:
     full_access: SharedMailboxPermissionChange
     send_as: SharedMailboxPermissionChange
     send_on_behalf: SharedMailboxPermissionChange
-
-
-class _WorkflowStepIndicator(QWidget):
-    def __init__(self, *, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self._labels: list[QLabel] = []
-        row = QHBoxLayout(self)
-        row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(20)
-        for text in (
-            "1 · Mailboxes",
-            "2 · Delegates",
-            "3 · Permissions",
-            "4 · Review",
-        ):
-            label = QLabel(text)
-            self._labels.append(label)
-            row.addWidget(label)
-        row.addStretch()
-        self.set_active(WORKFLOW_PAGE_MAILBOXES)
-
-    def set_active(self, index: int) -> None:
-        for step_index, label in enumerate(self._labels):
-            name = (
-                "WorkflowStepActive"
-                if step_index == index
-                else "WorkflowStepInactive"
-            )
-            label.setObjectName(name)
-            label.style().unpolish(label)
-            label.style().polish(label)
 
 
 def _format_name_summary(names: tuple[str, ...]) -> str:
@@ -107,17 +77,18 @@ class SharedMailboxPermissionsView(QWidget):
         self._selected_mailbox_keys: list[str] = []
 
         back = QPushButton("← Exchange")
+        back.setObjectName("SecondaryAction")
         back.clicked.connect(self.back_requested.emit)
-        title = QLabel("Shared mailbox permissions")
-        title.setObjectName("PageTitle")
-        subtitle = QLabel(
+        title = PageHeader(
+            "Shared mailbox permissions",
             "Select shared mailboxes, choose delegates, then grant or remove "
-            "Full Access, Send As, and Send on Behalf. Review stays in Action Center."
+            "Full Access, Send As, and Send on Behalf. Review stays in Action Center.",
+            trailing=back,
         )
-        subtitle.setObjectName("Muted")
-        subtitle.setWordWrap(True)
 
-        self._step_indicator = _WorkflowStepIndicator()
+        self._step_indicator = WorkflowStepper(
+            ("Mailboxes", "Delegates", "Permissions", "Review")
+        )
         self._stack = QStackedWidget()
         self._mailbox_page = self._build_mailbox_page()
         self._delegate_page = self._build_delegate_page()
@@ -128,10 +99,9 @@ class SharedMailboxPermissionsView(QWidget):
         self._stack.currentChanged.connect(self._on_workflow_page_changed)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(32, 30, 32, 30)
-        layout.addWidget(back, alignment=Qt.AlignmentFlag.AlignLeft)
+        layout.setContentsMargins(24, 22, 24, 24)
+        layout.setSpacing(12)
         layout.addWidget(title)
-        layout.addWidget(subtitle)
         layout.addWidget(self._step_indicator)
         layout.addWidget(self._stack, 1)
         self.show_mailboxes_page()
@@ -210,6 +180,9 @@ class SharedMailboxPermissionsView(QWidget):
         self._load_mailboxes_button.setEnabled(executable)
         if not executable:
             self.reset_workflow()
+
+    def begin_new_operation(self) -> None:
+        self.reset_workflow()
 
     def reset_workflow(self) -> None:
         self._mailboxes.clear()

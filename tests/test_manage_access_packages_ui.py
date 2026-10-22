@@ -104,12 +104,20 @@ def _direct_row(**kwargs) -> AccessPackageAssignSearchRow:
 def test_hub_has_manage_access_packages_card(qapp) -> None:
     from PyQt6.QtWidgets import QLabel
 
+    from mono365.ui.widgets import ActionCard, WorkPanel
+    from mono365.ui.views.manage_access_packages import ManageAccessPackagesView
+
     hub = AccessHubPage()
     labels = [w.text() for w in hub.findChildren(QLabel)]
     assert "Manage Access Packages" in labels
     assert "Manage Group Memberships" in labels
     buttons = hub.findChildren(QPushButton)
     assert len(buttons) >= 2
+    assert len(hub.findChildren(ActionCard)) == 2
+    view = ManageAccessPackagesView()
+    assert view._review.text() == "Review Changes"
+    assert isinstance(view._assign_panel, WorkPanel)
+    assert isinstance(view._remove_panel, WorkPanel)
 
 
 def test_access_view_opens_manage_access_packages(qapp) -> None:

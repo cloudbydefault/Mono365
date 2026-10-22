@@ -47,6 +47,7 @@ class TargetBasketDialog(QDialog):
         self.list_widget = QListWidget()
         self.remove_button = QPushButton("Remove")
         self.validate_button = QPushButton("Validate live")
+        self.validate_button.setObjectName("PrimaryAction")
         self.validate_button.setEnabled(graph is not None)
         clear_button = QPushButton("Clear All")
         close_button = QPushButton("Close")

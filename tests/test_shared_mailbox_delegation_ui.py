@@ -80,14 +80,18 @@ def _operator() -> OperatorIdentity:
 
 
 def test_exchange_hub_cards(qapp) -> None:
+    from mono365.ui.widgets import ActionCard
+
     view = ExchangeView()
     labels = [widget.text() for widget in view.findChildren(QLabel)]
-    buttons = [widget.text() for widget in view.findChildren(QPushButton)]
+    cards = view.findChildren(ActionCard)
     assert "Shared mailbox permissions" in labels
     assert "Distribution List members" in labels
-    assert "Open" in buttons
-    assert buttons.count("Open") >= 2
-    assert "Planned" not in buttons
+    assert [card.title() for card in cards] == [
+        "Shared mailbox permissions",
+        "Distribution List members",
+    ]
+    assert all(card.isEnabled() for card in cards)
 
 
 def test_automapping_only_for_new_full_access_grant(qapp) -> None:

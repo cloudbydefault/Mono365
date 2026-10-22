@@ -27,42 +27,13 @@ from mono365.ui.autopilot_assignment_state import (
     AutopilotScopePayload,
     AutopilotUserSearchPayload,
 )
+from mono365.ui.widgets import WorkflowStepper
 
 WORKFLOW_PAGE_DEVICES = 0
 WORKFLOW_PAGE_USER = 1
 
 _AUTOPILOT_ID_ROLE = Qt.ItemDataRole.UserRole + 1
 _TABLE_MIN_HEIGHT = 330
-
-
-class _WorkflowStepIndicator(QWidget):
-    def __init__(self, *, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self._labels: list[QLabel] = []
-        row = QHBoxLayout(self)
-        row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(20)
-        for text in (
-            "1 · Autopilot devices",
-            "2 · Target user",
-            "3 · Review",
-        ):
-            label = QLabel(text)
-            self._labels.append(label)
-            row.addWidget(label)
-        row.addStretch()
-        self.set_active(WORKFLOW_PAGE_DEVICES)
-
-    def set_active(self, index: int) -> None:
-        for step_index, label in enumerate(self._labels):
-            name = (
-                "WorkflowStepActive"
-                if step_index == index
-                else "WorkflowStepInactive"
-            )
-            label.setObjectName(name)
-            label.style().unpolish(label)
-            label.style().polish(label)
 
 
 def _format_serial_summary(serials: tuple[str, ...]) -> str:
@@ -139,19 +110,23 @@ class AutopilotAssignmentView(QWidget):
         self._user_page = QWidget()
         self._workflow_stack.addWidget(self._devices_page)
         self._workflow_stack.addWidget(self._user_page)
-        self._step_indicator = _WorkflowStepIndicator()
+        self._step_indicator = WorkflowStepper(
+            ("Autopilot devices", "Target user", "Review")
+        )
 
         self._build_devices_page()
         self._build_user_page()
 
         back_hub = QPushButton("← Devices")
+        back_hub.setObjectName("SecondaryAction")
         back_hub.clicked.connect(self.back_requested.emit)
         top = QHBoxLayout()
         top.addStretch()
         top.addWidget(back_hub)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(32, 30, 32, 30)
+        layout.setContentsMargins(24, 22, 24, 24)
+        layout.setSpacing(12)
         layout.addLayout(top)
         layout.addWidget(self._step_indicator)
         layout.addWidget(self._workflow_stack, 1)
@@ -209,6 +184,13 @@ class AutopilotAssignmentView(QWidget):
                 self._controller.invalidate_pending()
             self._reset_workflow_state()
             self.show_devices_page()
+
+    def begin_new_operation(self) -> None:
+        if self._controller is not None:
+            self._controller.invalidate_pending()
+        self._user_debounce.stop()
+        self._reset_workflow_state()
+        self.show_devices_page()
 
     def _reset_workflow_state(self) -> None:
         self._inventory = ()
@@ -273,6 +255,7 @@ class AutopilotAssignmentView(QWidget):
         self._devices_selected_label = QLabel("0 devices selected")
         self._devices_selected_label.setObjectName("Muted")
         self._continue_devices = QPushButton("Continue with 0 device(s) →")
+        self._continue_devices.setObjectName("PrimaryAction")
         self._continue_devices.setEnabled(False)
         self._continue_devices.clicked.connect(self._continue_to_user)
 
@@ -341,10 +324,12 @@ class AutopilotAssignmentView(QWidget):
         self._user_classification.setWordWrap(True)
 
         back_devices = QPushButton("← Devices")
+        back_devices.setObjectName("SecondaryAction")
         back_devices.clicked.connect(self.show_devices_page)
         self._user_footer_summary = QLabel("")
         self._user_footer_summary.setObjectName("Muted")
         self._review_button = QPushButton("Review in Action Center →")
+        self._review_button.setObjectName("PrimaryAction")
         self._review_button.setEnabled(False)
         self._review_button.setToolTip(
             "Action Center execution will be enabled after assignment safety wiring."

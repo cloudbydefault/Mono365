@@ -47,6 +47,7 @@ from mono365.ui.compare_group_select_delegate import (
 )
 from mono365.ui.theme import COLORS
 from mono365.ui.upn_assisted_review import UpnAssistedReviewDialog
+from mono365.ui.widgets import PageHeader
 from mono365.ui.upn_resolver_state import (
     UpnAssistedApplyPayload,
     UpnAssistedSearchPayload,
@@ -87,15 +88,14 @@ class ResolveUpnsView(QWidget):
         self._assisted_search_tenant_id = ""
 
         back = QPushButton("← Tools")
+        back.setObjectName("SecondaryAction")
         back.clicked.connect(self.back_requested.emit)
-        title = QLabel("Resolve UPNs")
-        title.setObjectName("PageTitle")
-        subtitle = QLabel(
+        title = PageHeader(
+            "Resolve UPNs",
             "Paste display names, UPNs, emails or object IDs. "
-            "Resolution uses current live Microsoft Graph data."
+            "Resolution uses current live Microsoft Graph data.",
+            trailing=back,
         )
-        subtitle.setObjectName("Muted")
-        subtitle.setWordWrap(True)
 
         self._input = QPlainTextEdit()
         self._input.setPlaceholderText(
@@ -226,11 +226,9 @@ class ResolveUpnsView(QWidget):
         summary_filter_row.addWidget(self._filter)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(28, 20, 28, 20)
+        layout.setContentsMargins(24, 22, 24, 24)
         layout.setSpacing(8)
-        layout.addWidget(back)
         layout.addWidget(title)
-        layout.addWidget(subtitle)
         layout.addWidget(self._input)
         layout.addLayout(input_buttons)
         layout.addWidget(self._graph_note)

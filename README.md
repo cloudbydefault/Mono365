@@ -164,6 +164,7 @@ Bundled icons live under `mono365/resources/icons/`:
 | `mono365.png` | Runtime Qt / general-purpose application icon (`QApplication.setWindowIcon`) |
 | `mono365.icns` | Future macOS `.app` bundle icon when Mono365 is packaged natively |
 | `mono365.ico` | Future Windows executable and installer icon |
+| `ui/*.svg` | Operator Console Phosphor Icons subset (MIT; see `ui/LICENSE`) |
 
 When you run Mono365 from source with `python run.py`, macOS may still show the
 Python interpreter in the Dock. The packaged macOS `.app` embeds `mono365.icns`

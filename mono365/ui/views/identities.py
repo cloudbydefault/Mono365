@@ -5,6 +5,7 @@ from __future__ import annotations
 from PyQt6.QtCore import pyqtSignal
 from PyQt6.QtWidgets import (
     QAbstractItemView,
+    QFrame,
     QGridLayout,
     QHBoxLayout,
     QLabel,
@@ -34,6 +35,7 @@ from mono365.targets.selection import TargetSelectionStore
 from mono365.ui.current_data_state import CurrentDataController
 from mono365.ui.graph_state import GraphStateController
 from mono365.ui.targets import PasteUsersDialog, TargetBasketDialog
+from mono365.ui.widgets import PageHeader
 
 
 class IdentitiesView(QWidget):
@@ -54,8 +56,11 @@ class IdentitiesView(QWidget):
         self._visible_users: tuple[UserSummary, ...] = ()
         self._resolutions: dict[tuple[object, str], LiveTargetResolution] = {}
 
-        heading = QLabel("Identity")
-        heading.setObjectName("PageTitle")
+        heading = PageHeader(
+            "Identity",
+            "Snapshot inventory is optional context. Live Microsoft Graph is the "
+            "source of truth for actions.",
+        )
         actions_label = QLabel("Operations")
         actions_label.setObjectName("SectionTitle")
         actions = QGridLayout()
@@ -124,19 +129,27 @@ class IdentitiesView(QWidget):
         self.details = QLabel("Select a user to inspect snapshot context.")
         self.details.setObjectName("Muted")
         self.details.setWordWrap(True)
-        self.details.setMinimumWidth(270)
+        details_panel = QFrame()
+        details_panel.setObjectName("Panel")
+        details_layout = QVBoxLayout(details_panel)
+        details_layout.setContentsMargins(14, 12, 14, 12)
+        details_layout.addWidget(self.details)
+        details_layout.addStretch()
         splitter = QSplitter()
         splitter.addWidget(self.table)
-        splitter.addWidget(self.details)
+        splitter.addWidget(details_panel)
         splitter.setSizes((760, 280))
+        details_panel.setMinimumWidth(240)
 
         add_button = QPushButton("Add selected rows to Targets")
+        add_button.setObjectName("PrimaryAction")
         footer = QHBoxLayout()
         footer.addWidget(add_button)
         footer.addStretch()
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(32, 30, 32, 30)
+        layout.setContentsMargins(24, 22, 24, 24)
+        layout.setSpacing(12)
         layout.addWidget(heading)
         layout.addWidget(actions_label)
         layout.addLayout(actions)
@@ -286,6 +299,8 @@ class IdentitiesView(QWidget):
         enabled: bool = True,
     ) -> QPushButton:
         button = QPushButton(label)
+        if action_id is ACTION_OFFBOARD_USERS:
+            button.setObjectName("DestructiveAction")
         if action_id is None:
             button.setEnabled(False)
             button.setToolTip("Coming in a later release")

@@ -238,13 +238,7 @@ def test_dl_card_opens_studio(qapp) -> None:
     view = ExchangeView()
     seen: list[int] = []
     view.distribution_list_studio_requested.connect(lambda: seen.append(1))
-    buttons = [
-        widget
-        for widget in view._hub.findChildren(QPushButton)
-        if widget.text() == "Open"
-    ]
-    assert len(buttons) == 2
-    buttons[1].click()
+    view._hub.dl_card.click()
     assert seen == [1]
 
 

@@ -43,6 +43,7 @@ from mono365.ui.device_resolver_state import (
     DeviceResolveCompletedPayload,
     DeviceResolverController,
 )
+from mono365.ui.widgets import PageHeader
 
 _CANDIDATE_ID_ROLE = Qt.ItemDataRole.UserRole + 1
 _ROW_ID_ROLE = Qt.ItemDataRole.UserRole + 2
@@ -66,15 +67,14 @@ class ResolveDevicesView(QWidget):
         self._resolve_busy = False
 
         back = QPushButton("← Tools")
+        back.setObjectName("SecondaryAction")
         back.clicked.connect(self.back_requested.emit)
-        title = QLabel("Resolve Devices / Serials")
-        title.setObjectName("PageTitle")
-        subtitle = QLabel(
+        title = PageHeader(
+            "Resolve Devices / Serials",
             "Paste serial numbers, device names, managed device names or UPNs. "
-            "Resolution uses current Microsoft Graph / Intune data."
+            "Resolution uses current Microsoft Graph / Intune data.",
+            trailing=back,
         )
-        subtitle.setObjectName("Muted")
-        subtitle.setWordWrap(True)
 
         self._input = QPlainTextEdit()
         self._input.setPlaceholderText(
@@ -190,11 +190,9 @@ class ResolveDevicesView(QWidget):
         summary_filter_row.addWidget(self._filter)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(28, 20, 28, 20)
+        layout.setContentsMargins(24, 22, 24, 24)
         layout.setSpacing(8)
-        layout.addWidget(back)
         layout.addWidget(title)
-        layout.addWidget(subtitle)
         layout.addWidget(self._input)
         layout.addLayout(input_buttons)
         layout.addWidget(self._graph_note)

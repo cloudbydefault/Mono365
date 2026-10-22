@@ -71,15 +71,15 @@ class ActionTargetChooserDialog(QDialog):
         use_basket.setEnabled(basket_count > 0)
         use_basket.clicked.connect(self._choose_basket)
         continue_button = QPushButton("Resolve users")
+        continue_button.setObjectName("PrimaryAction")
         continue_button.clicked.connect(self._choose_paste)
+        cancel = QPushButton("Cancel")
+        cancel.clicked.connect(self.reject)
         buttons.addWidget(use_basket)
         buttons.addStretch()
+        buttons.addWidget(cancel)
         buttons.addWidget(continue_button)
         layout.addLayout(buttons)
-
-        cancel = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
-        cancel.rejected.connect(self.reject)
-        layout.addWidget(cancel)
         self._targets = targets
 
     def _choose_basket(self) -> None:
@@ -250,6 +250,17 @@ class ActionConfirmDialog(QDialog):
             )
         else:
             buttons.button(QDialogButtonBox.StandardButton.Yes).setText("Execute")
+        execute = buttons.button(QDialogButtonBox.StandardButton.Yes)
+        if plan.action_id in {
+            ACTION_OFFBOARD_USERS,
+            ACTION_DELETE_INTUNE_DEVICES,
+            ACTION_DEREGISTER_AUTOPILOT_DEVICES,
+        }:
+            execute.setObjectName("DestructiveAction")
+        else:
+            execute.setObjectName("PrimaryAction")
+        execute.style().unpolish(execute)
+        execute.style().polish(execute)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
