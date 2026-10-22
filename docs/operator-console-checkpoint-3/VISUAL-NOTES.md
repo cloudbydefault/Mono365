@@ -47,7 +47,7 @@ windows.
   sections
 - Destructive confirmations remain on Offboard, Autopilot cleanup, Intune
   cleanup, and matching Execute buttons
-- Groups is command-palette only and leaves no sidebar item selected
+- Groups placeholder is stack-only (not in the command palette)
 - Exchange hub **Open →** still launches the dedicated Permission Studio
   window; the stacked Shared mailbox page remains available internally
 

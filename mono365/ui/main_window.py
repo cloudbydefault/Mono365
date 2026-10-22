@@ -766,18 +766,12 @@ class MainWindow(QMainWindow):
             ("activity", "Activity", self._activity_view),
             ("settings", "Settings", self._settings_view),
         )
+        # Groups administration is not implemented; keep the stack page for internal
+        # use only (no command-palette entry).
         for key, label, view in (("groups", "Groups", GroupsView()),):
             index = self._stack.addWidget(view)
             self._view_indexes[key] = index
             self._section_titles[key] = label
-            self._commands.register(
-                Command(
-                    command_id=f"navigate.{key}",
-                    label=f"Go to {label}",
-                    handler=lambda section=key: self.navigate_to(section),
-                    keywords=("navigation", label),
-                )
-            )
 
         workflows = QLabel("WORKFLOWS")
         workflows.setObjectName("NavSectionLabel")
@@ -952,7 +946,9 @@ class MainWindow(QMainWindow):
             self._title.hide()
             self._header_spacer.show()
             return
-        self._title.setText(f"{parent} / {leaf}")
+        crumb = f"{parent} / {leaf}"
+        self._title.setText(crumb)
+        self._title.setToolTip(crumb)
         self._title.show()
         self._header_spacer.hide()
 
