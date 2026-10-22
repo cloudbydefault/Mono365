@@ -6,15 +6,14 @@ import os
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from unittest.mock import MagicMock
-
 import pytest
-from PyQt6.QtWidgets import QApplication, QPushButton
+from PyQt6.QtWidgets import QApplication
 
 from mono365.ui.current_data_state import CurrentDataController
 from mono365.current_data.service import CurrentDataService
 from mono365.targets.selection import TargetSelectionStore
 from mono365.ui.views.devices import DevicesHubPage, DevicesView
+from mono365.ui.widgets import ActionCard
 
 
 @pytest.fixture
@@ -54,17 +53,25 @@ def test_autopilot_card_opens_workflow(qapp) -> None:
 
 def test_cleanup_cards_enabled(qapp) -> None:
     hub = DevicesHubPage()
-    planned = [
-        button
-        for button in hub.findChildren(QPushButton)
-        if button.text() == "Planned"
+    cards = hub.findChildren(ActionCard)
+    assert [card.title() for card in cards] == [
+        "Device inventory",
+        "Autopilot assignment",
+        "Autopilot device cleanup",
+        "Intune device cleanup",
+        "Asset Handover",
     ]
-    assert planned == []
-    open_buttons = [
-        button for button in hub.findChildren(QPushButton) if button.text() == "Open"
-    ]
-    assert len(open_buttons) == 5
-    assert all(button.isEnabled() for button in open_buttons)
+    assert all(card.isEnabled() for card in cards)
+
+
+def test_hub_action_cards_emit_navigation(qapp) -> None:
+    hub = DevicesHubPage()
+    received: list[str] = []
+    hub.inventory_requested.connect(lambda: received.append("inventory"))
+    hub.autopilot_assignment_requested.connect(lambda: received.append("autopilot"))
+    hub.inventory_card.click()
+    hub.autopilot_card.click()
+    assert received == ["inventory", "autopilot"]
 
 
 def test_back_returns_to_hub(qapp) -> None:

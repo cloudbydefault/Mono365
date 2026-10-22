@@ -43,6 +43,34 @@ def test_macos_spec_bundle_metadata() -> None:
     assert '"CFBundleShortVersionString": "0.26.0"' in spec
     assert '"CFBundleVersion": "1"' in spec
     assert '"CFBundleVersion": "0.26.0-beta.1"' not in spec
+    assert "PyQt6.QtSvg" in spec
+    assert "mono365/resources/icons/ui" in spec
+
+
+def test_operator_console_phosphor_icons_are_vendored() -> None:
+    folder = REPO_ROOT / "mono365" / "resources" / "icons" / "ui"
+    license_text = (folder / "LICENSE").read_text(encoding="utf-8")
+    assert "Phosphor Icons" in license_text
+    assert "MIT License" in license_text
+    required = (
+        "house",
+        "user",
+        "key",
+        "laptop",
+        "envelope-simple",
+        "wrench",
+        "clipboard-text",
+        "clock",
+        "gear",
+        "list-bullets",
+        "user-plus",
+        "broom",
+        "trash",
+        "handshake",
+        "arrow-right",
+    )
+    for name in required:
+        assert (folder / f"{name}.svg").is_file()
 
 
 def test_built_macos_app_info_plist_bundle_metadata() -> None:

@@ -5,7 +5,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pytest
 from PyQt6.QtWidgets import QApplication
 
-from mono365.ui.theme import COLORS, apply_theme
+from mono365.ui.theme import COLORS, apply_theme, mix_hex
 
 
 @pytest.fixture(scope="module")
@@ -31,6 +31,22 @@ def test_stylesheet_includes_disabled_pushbutton_selectors(qapp) -> None:
     assert "QPushButton:disabled:hover" in sheet
     assert COLORS["muted"] in sheet
     assert "QPushButton#NavigationButton" in sheet
+
+
+def test_mix_hex_blends_toward_foreground() -> None:
+    assert mix_hex("#ffffff", "#000000", 0.0) == "#000000"
+    assert mix_hex("#ffffff", "#000000", 1.0) == "#ffffff"
+    assert mix_hex("#87ACEC", "#0D121A", 0.22).startswith("#")
+
+
+def test_stylesheet_includes_operator_console_selectors(qapp) -> None:
+    apply_theme(qapp)
+    sheet = qapp.styleSheet()
+    assert "QPushButton#ActionCard" in sheet
+    assert "QFrame#StatusChip" in sheet
+    assert "QPushButton#HeaderButton" in sheet
+    assert "QLabel#NavSectionLabel" in sheet
+    assert COLORS["sidebar"] in sheet
 
 
 def test_stylesheet_includes_dark_combobox_selectors(qapp) -> None:
