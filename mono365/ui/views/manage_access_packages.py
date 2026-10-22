@@ -5,8 +5,6 @@ from __future__ import annotations
 from PyQt6.QtCore import QSignalBlocker, Qt, QTimer, pyqtSignal
 from PyQt6.QtWidgets import (
     QCheckBox,
-    QFrame,
-    QGroupBox,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -36,7 +34,9 @@ from mono365.ui.access_package_management_state import (
     user_set_signature,
 )
 from mono365.ui.bulk_user_selector import BulkUserSelectorWidget
+from mono365.ui.theme import COLORS
 from mono365.ui.upn_resolver_state import UpnResolverController
+from mono365.ui.widgets import ResultBanner, SelectionChip, WorkPanel, WorkflowStepper
 from mono365.ui.workflow_lifecycle import WorkflowOperationScope, WorkflowPhase
 
 _PACKAGE_ID_ROLE = Qt.ItemDataRole.UserRole + 1
@@ -62,32 +62,6 @@ _POLICY_TOOLTIPS = {
 
 WORKFLOW_PAGE_USERS = 0
 WORKFLOW_PAGE_PACKAGES = 1
-
-
-class _WorkflowStepIndicator(QWidget):
-    def __init__(self, *, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self._labels: list[QLabel] = []
-        row = QHBoxLayout(self)
-        row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(20)
-        for text in ("1 · Users", "2 · Access Packages", "3 · Review"):
-            label = QLabel(text)
-            self._labels.append(label)
-            row.addWidget(label)
-        row.addStretch()
-        self.set_active(WORKFLOW_PAGE_USERS)
-
-    def set_active(self, index: int) -> None:
-        for step_index, label in enumerate(self._labels):
-            name = (
-                "WorkflowStepActive"
-                if step_index == index
-                else "WorkflowStepInactive"
-            )
-            label.setObjectName(name)
-            label.style().unpolish(label)
-            label.style().polish(label)
 
 
 def _format_user_summary(identities: tuple[TargetIdentity, ...]) -> str:
@@ -117,14 +91,19 @@ def _assign_status_text(row: AccessPackageAssignSearchRow) -> str:
     return ""
 
 
-class _AssignPackagesPanel(QGroupBox):
+class _AssignPackagesPanel(WorkPanel):
     selection_changed = pyqtSignal()
     live_search_requested = pyqtSignal(str)
     live_search_cleared = pyqtSignal()
     show_unavailable_toggled = pyqtSignal(bool)
 
     def __init__(self, *, parent: QWidget | None = None) -> None:
-        super().__init__("Assign access packages", parent)
+        super().__init__(
+            "Assign packages",
+            accent=COLORS["teal"],
+            icon_name="plus",
+            parent=parent,
+        )
         self._selected: set[tuple[str, str]] = set()
         self._selected_order: list[tuple[str, str]] = []
         self._blocked_packages: set[str] = set()
@@ -167,7 +146,7 @@ class _AssignPackagesPanel(QGroupBox):
         search_row = QHBoxLayout()
         search_row.addWidget(self._query, 1)
         search_row.addWidget(self._show_all)
-        layout = QVBoxLayout(self)
+        layout = self.body()
         layout.addLayout(search_row)
         layout.addWidget(self._show_unavailable)
         layout.addWidget(self._status)
@@ -366,11 +345,16 @@ class _AssignPackagesPanel(QGroupBox):
         self._populating = False
 
 
-class _RemovePackagesPanel(QGroupBox):
+class _RemovePackagesPanel(WorkPanel):
     selection_changed = pyqtSignal()
 
     def __init__(self, *, parent: QWidget | None = None) -> None:
-        super().__init__("Remove access packages", parent)
+        super().__init__(
+            "Remove packages",
+            accent=COLORS["accent_secondary"],
+            icon_name="minus",
+            parent=parent,
+        )
         self._selected: set[str] = set()
         self._selected_order: list[str] = []
         self._blocked: set[str] = set()
@@ -402,7 +386,7 @@ class _RemovePackagesPanel(QGroupBox):
             QSizePolicy.Policy.Expanding,
         )
 
-        layout = QVBoxLayout(self)
+        layout = self.body()
         layout.addWidget(self._query)
         layout.addWidget(self._status)
         layout.addWidget(self._table, 1)
@@ -564,33 +548,26 @@ class ManageAccessPackagesView(QWidget):
         self._inventory_operation_generation = 0
 
         back = QPushButton("← Access")
+        back.setObjectName("SecondaryAction")
         back.clicked.connect(self.back_requested.emit)
-        title = QLabel("Manage Access Packages")
-        title.setObjectName("PageTitle")
         subtitle = QLabel(
             "Resolve users, choose access packages and assignment policies, then "
             "review the changes in Action Center."
         )
         subtitle.setObjectName("Muted")
         subtitle.setWordWrap(True)
-        self._step_indicator = _WorkflowStepIndicator()
+        self._step_indicator = WorkflowStepper(("Users", "Packages", "Review"))
 
-        self._completed_banner = QFrame()
-        self._completed_banner.setObjectName("WorkflowCompletedBanner")
-        self._completed_banner.hide()
-        completed_layout = QHBoxLayout(self._completed_banner)
-        completed_layout.setContentsMargins(12, 10, 12, 10)
-        completed_text = QLabel(
-            "Last operation finished. Review results in Action Center, "
-            "then start a new operation when you are ready."
-        )
-        completed_text.setWordWrap(True)
-        completed_text.setObjectName("Muted")
         self._new_operation = QPushButton("Start new operation")
         self._new_operation.setObjectName("PrimaryAction")
         self._new_operation.clicked.connect(self.begin_new_operation)
-        completed_layout.addWidget(completed_text, 1)
-        completed_layout.addWidget(self._new_operation)
+        self._completed_banner = ResultBanner(
+            "Last operation finished",
+            "Review results in Action Center, then start a new operation when you are ready.",
+            tone="info",
+            trailing=self._new_operation,
+        )
+        self._completed_banner.hide()
 
         self._user_selector = BulkUserSelectorWidget()
         self._user_selector.set_table_expanded(True)
@@ -628,12 +605,16 @@ class ManageAccessPackagesView(QWidget):
         self._packages_user_count.setObjectName("Muted")
         self._packages_user_names = QLabel("")
         self._packages_user_names.setObjectName("Muted")
-        self._packages_user_names.setWordWrap(True)
+        self._packages_user_names.hide()
+        self._packages_chips = QWidget()
+        self._packages_chip_row = QHBoxLayout(self._packages_chips)
+        self._packages_chip_row.setContentsMargins(0, 0, 0, 0)
+        self._packages_chip_row.setSpacing(8)
         self._change_users = QPushButton("← Change users")
         self._change_users.setFlat(True)
         self._change_users.clicked.connect(self._return_to_users_preserve_assign)
         header_row = QHBoxLayout()
-        header_row.addStretch()
+        header_row.addWidget(self._packages_chips, 1)
         header_row.addWidget(self._change_users)
 
         self._assign_panel = _AssignPackagesPanel()
@@ -662,7 +643,8 @@ class ManageAccessPackagesView(QWidget):
         self._scope_status = QLabel("")
         self._scope_status.setWordWrap(True)
         self._scope_status.setObjectName("Muted")
-        self._review = QPushButton("Review in Action Center →")
+        self._review = QPushButton("Review Changes")
+        self._review.setObjectName("PrimaryAction")
         self._review.setEnabled(False)
         self._review.clicked.connect(self._request_review)
         packages_footer = QHBoxLayout()
@@ -684,8 +666,9 @@ class ManageAccessPackagesView(QWidget):
         self._workflow_stack.addWidget(self._packages_page)
 
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 18, 24, 20)
+        layout.setSpacing(10)
         layout.addWidget(back, alignment=Qt.AlignmentFlag.AlignLeft)
-        layout.addWidget(title)
         layout.addWidget(subtitle)
         layout.addWidget(self._step_indicator)
         layout.addWidget(self._completed_banner)
@@ -893,6 +876,25 @@ class ManageAccessPackagesView(QWidget):
         count = len(identities)
         self._packages_user_count.setText(f"{count} users selected")
         self._packages_user_names.setText(_format_user_summary(identities))
+        self._refresh_user_chips(identities)
+
+    def _refresh_user_chips(self, identities: tuple[TargetIdentity, ...]) -> None:
+        while self._packages_chip_row.count():
+            item = self._packages_chip_row.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+        for identity in identities[:3]:
+            self._packages_chip_row.addWidget(
+                SelectionChip(
+                    identity.display_label,
+                    tooltip=identity.primary_identifier or identity.display_label,
+                )
+            )
+        extra = len(identities) - 3
+        if extra > 0:
+            self._packages_chip_row.addWidget(SelectionChip(f"+{extra} more"))
+        self._packages_chip_row.addStretch(1)
 
     def _update_packages_policy(self) -> None:
         enabled = (

@@ -6,6 +6,7 @@ from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QPlainTextEdit,
     QPushButton,
@@ -39,7 +40,7 @@ from mono365.actions.plan import (
     TargetOutcome,
     VerificationState,
 )
-from mono365.ui.widgets import EmptyStateView
+from mono365.ui.widgets import EmptyStateView, ResultBanner
 
 _SCOPE_MIN_HEIGHT = 120
 _SCOPE_MAX_HEIGHT = 260
@@ -57,12 +58,15 @@ class ActionCenterView(QWidget):
         )
         self._panel = QWidget()
         panel_layout = QVBoxLayout(self._panel)
-        panel_layout.setContentsMargins(32, 30, 32, 30)
+        panel_layout.setContentsMargins(24, 22, 24, 24)
+        panel_layout.setSpacing(10)
         self._summary = QLabel("No action staged")
         self._summary.setObjectName("PageTitle")
         self._meta = QLabel()
         self._meta.setObjectName("Muted")
         self._meta.setWordWrap(True)
+        self._outcome_banner = ResultBanner("Ready to review", tone="info")
+        self._outcome_banner.hide()
         self._scope_box = QGroupBox("Scope preview")
         scope_layout = QVBoxLayout(self._scope_box)
         scope_layout.setContentsMargins(12, 16, 12, 12)
@@ -100,8 +104,8 @@ class ActionCenterView(QWidget):
         self._results.setHorizontalHeaderLabels(
             ("User", "UPN", "Outcome", "Verification", "Detail", "Request ID")
         )
-        self._results.horizontalHeader().setStretchLastSection(True)
-        self._table.horizontalHeader().setStretchLastSection(True)
+        self._configure_plan_table_header()
+        self._configure_results_table_header()
         self._table.verticalHeader().setVisible(False)
         self._results.verticalHeader().setVisible(False)
         results_policy = QSizePolicy(
@@ -120,12 +124,13 @@ class ActionCenterView(QWidget):
         self._execute.clicked.connect(self._execute_clicked)
         self._execute_handler = None
         self._new_action = QPushButton("New action")
-        self._new_action.setObjectName("SecondaryAction")
+        self._new_action.setObjectName("PrimaryAction")
         self._new_action.hide()
         self._new_action.clicked.connect(self.new_action_requested.emit)
         self._busy = False
         panel_layout.addWidget(self._summary)
         panel_layout.addWidget(self._meta)
+        panel_layout.addWidget(self._outcome_banner)
         panel_layout.addWidget(self._scope_box)
         panel_layout.addWidget(self._note)
         panel_layout.addWidget(self._status)
@@ -133,9 +138,9 @@ class ActionCenterView(QWidget):
         panel_layout.addWidget(self._results, 1)
         panel_layout.addWidget(self._resolve_unresolved)
         action_row = QHBoxLayout()
-        action_row.addWidget(self._new_action)
         action_row.addStretch()
         action_row.addWidget(self._execute)
+        action_row.addWidget(self._new_action)
         panel_layout.addLayout(action_row)
         self._layout = QVBoxLayout(self)
         self._layout.setContentsMargins(0, 0, 0, 0)
@@ -210,6 +215,7 @@ class ActionCenterView(QWidget):
             self._empty.show()
             self._results.hide()
             self._new_action.hide()
+            self._outcome_banner.hide()
             return
         self._empty.hide()
         self._panel.show()
@@ -273,6 +279,7 @@ class ActionCenterView(QWidget):
             self._table.setHorizontalHeaderLabels(
                 ("User", "UPN", "Live", "Current", "Planned", "Eligibility", "Warnings")
             )
+        self._configure_plan_table_header()
 
         if plan.action_id == ACTION_MANAGE_ACCESS_PACKAGES:
             self._note.setText(
@@ -386,6 +393,7 @@ class ActionCenterView(QWidget):
                 exchange_permission_plan=exchange_permission_plan,
                 action_id=plan.action_id,
             )
+            self._configure_results_table_header()
             self._results.show()
         else:
             self._results.setRowCount(0)
@@ -436,12 +444,16 @@ class ActionCenterView(QWidget):
         if executing:
             self._execute.setText(_execute_busy_label(plan.action_id))
             self._execute.setEnabled(False)
+            self._outcome_banner.hide()
+            self._new_action.hide()
         elif finished:
             self._execute.setText(f"Finished · {plan.status.value}")
             self._execute.setEnabled(False)
+            self._show_outcome_banner(plan.status)
             self._new_action.show()
         else:
             self._new_action.hide()
+            self._outcome_banner.hide()
             self._execute.setText(
                 _execute_idle_label(
                     plan.action_id,
@@ -550,6 +562,50 @@ class ActionCenterView(QWidget):
                     cell.setToolTip(_device_id_tooltip(action_id, target.object_id))
                 self._results.setItem(row, column, cell)
 
+    def _configure_plan_table_header(self) -> None:
+        _stretch_last_column(self._table)
+
+    def _configure_results_table_header(self) -> None:
+        _stretch_last_column(self._results)
+
+    def _show_outcome_banner(self, status: ActionStatus) -> None:
+        messages = {
+            ActionStatus.SUCCEEDED: (
+                "Succeeded",
+                "Verified results are listed below. Start a new action when you are ready.",
+                "ok",
+            ),
+            ActionStatus.PARTIAL: (
+                "Partial",
+                "Some targets completed. Review failed or skipped rows before continuing.",
+                "warn",
+            ),
+            ActionStatus.UNCERTAIN: (
+                "Uncertain",
+                "Microsoft did not confirm success. Do not treat this operation as completed.",
+                "warn",
+            ),
+            ActionStatus.FAILED: (
+                "Failed",
+                "The operation did not complete. Review details before retrying.",
+                "bad",
+            ),
+        }
+        title, detail, tone = messages.get(
+            status, ("Finished", status.value, "info")
+        )
+        self._outcome_banner.set_message(title, detail, tone=tone)
+        self._outcome_banner.show()
+
+
+def _stretch_last_column(table: QTableWidget) -> None:
+    header = table.horizontalHeader()
+    last = max(0, table.columnCount() - 1)
+    for column in range(last):
+        header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
+    header.setSectionResizeMode(last, QHeaderView.ResizeMode.Stretch)
+    header.setStretchLastSection(True)
+
 
 def _is_exchange_permission_plan(plan: ActionPlan) -> bool:
     if plan.targets:
@@ -608,13 +664,13 @@ def _verification_label(result: ActionTargetResult) -> str:
             return "Already not a member"
         return "Already disabled / no change"
     if result.verification is VerificationState.VERIFIED_SUCCESS:
-        return "Verified success"
+        return "OK · Verified success"
     if result.verification is VerificationState.ACKNOWLEDGED_DELAYED:
-        return "Accepted — delayed effect"
+        return "Pending · Accepted — delayed effect"
     if result.verification is VerificationState.VERIFICATION_FAILED:
-        return "Verification failed"
+        return "Failed · Verification failed"
     if result.verification is VerificationState.UNCERTAIN:
-        return "Uncertain"
+        return "Uncertain · not confirmed"
     if result.outcome is TargetOutcome.FAILED:
         return "Failed"
     if result.outcome is TargetOutcome.BLOCKED:
