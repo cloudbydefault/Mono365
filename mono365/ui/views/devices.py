@@ -2,15 +2,16 @@
 
 from __future__ import annotations
 
-from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtCore import pyqtSignal
 from PyQt6.QtWidgets import (
-    QFrame,
-    QLabel,
-    QPushButton,
+    QGridLayout,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
+
+from mono365.ui.theme import COLORS
+from mono365.ui.widgets import ActionCard, PageHeader
 
 from mono365.graph.store import LiveResolutionStore
 from mono365.targets.selection import TargetSelectionStore
@@ -31,74 +32,61 @@ class DevicesHubPage(QWidget):
 
     def __init__(self) -> None:
         super().__init__()
-        title = QLabel("Devices & Assets")
-        title.setObjectName("PageTitle")
-        description = QLabel(
+        header = PageHeader(
+            "Devices & Assets",
             "Device administration, Intune/Autopilot operations, and lightweight "
-            "asset custody tracking."
+            "asset custody tracking.",
         )
-        description.setObjectName("Muted")
-        description.setWordWrap(True)
-        inventory_card = self._utility_card(
+        self.inventory_card = ActionCard(
             "Device inventory",
             "Browse current device records and live resolution evidence.",
-            self.inventory_requested.emit,
-            enabled=True,
+            icon_name="list-bullets",
+            accent=COLORS["accent"],
         )
-        autopilot_card = self._utility_card(
+        self.inventory_card.clicked.connect(self.inventory_requested.emit)
+        self.autopilot_card = ActionCard(
             "Autopilot assignment",
             "Assign one user to one or more Windows Autopilot devices.",
-            self.autopilot_assignment_requested.emit,
-            enabled=True,
+            icon_name="user-plus",
+            accent=COLORS["teal"],
         )
-        autopilot_cleanup_card = self._utility_card(
+        self.autopilot_card.clicked.connect(self.autopilot_assignment_requested.emit)
+        self.autopilot_cleanup_card = ActionCard(
             "Autopilot device cleanup",
             "Review Windows Autopilot registrations that may be safely deregistered.",
-            self.autopilot_cleanup_requested.emit,
-            enabled=True,
+            icon_name="broom",
+            accent=COLORS["warning"],
         )
-        intune_cleanup_card = self._utility_card(
+        self.autopilot_cleanup_card.clicked.connect(self.autopilot_cleanup_requested.emit)
+        self.intune_cleanup_card = ActionCard(
             "Intune device cleanup",
             "Review Intune managed devices. Delete can trigger Retire or Wipe.",
-            self.intune_cleanup_requested.emit,
-            enabled=True,
+            icon_name="trash",
+            accent=COLORS["danger"],
         )
-        asset_handover_card = self._utility_card(
+        self.intune_cleanup_card.clicked.connect(self.intune_cleanup_requested.emit)
+        self.asset_handover_card = ActionCard(
             "Asset Handover",
             "Track equipment supplied to and returned by users, with signed PDF records.",
-            self.asset_handover_requested.emit,
-            enabled=True,
+            icon_name="handshake",
+            accent=COLORS["accent_secondary"],
         )
+        self.asset_handover_card.clicked.connect(self.asset_handover_requested.emit)
+        grid = QGridLayout()
+        grid.setSpacing(12)
+        grid.setColumnStretch(0, 1)
+        grid.setColumnStretch(1, 1)
+        grid.addWidget(self.inventory_card, 0, 0)
+        grid.addWidget(self.autopilot_card, 0, 1)
+        grid.addWidget(self.autopilot_cleanup_card, 1, 0)
+        grid.addWidget(self.intune_cleanup_card, 1, 1)
+        grid.addWidget(self.asset_handover_card, 2, 0)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(32, 30, 32, 30)
+        layout.setContentsMargins(24, 22, 24, 24)
         layout.setSpacing(12)
-        layout.addWidget(title)
-        layout.addWidget(description)
-        layout.addWidget(autopilot_card)
-        layout.addWidget(autopilot_cleanup_card)
-        layout.addWidget(intune_cleanup_card)
-        layout.addWidget(inventory_card)
-        layout.addWidget(asset_handover_card)
+        layout.addWidget(header)
+        layout.addLayout(grid)
         layout.addStretch()
-
-    def _utility_card(self, title: str, detail: str, handler, *, enabled: bool) -> QFrame:
-        frame = QFrame()
-        frame.setObjectName("Panel")
-        heading = QLabel(title)
-        heading.setObjectName("PanelValue")
-        body = QLabel(detail)
-        body.setObjectName("Muted")
-        body.setWordWrap(True)
-        button = QPushButton("Open")
-        button.setEnabled(enabled)
-        button.clicked.connect(handler)
-        inner = QVBoxLayout(frame)
-        inner.setContentsMargins(16, 14, 16, 14)
-        inner.setSpacing(8)
-        inner.addWidget(heading)
-        inner.addWidget(body)
-        inner.addWidget(button, alignment=Qt.AlignmentFlag.AlignLeft)
-        return frame
 
 
 class DevicesView(QWidget):

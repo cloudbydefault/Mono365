@@ -7,8 +7,8 @@ import sys
 
 logger = logging.getLogger(__name__)
 
-from PyQt6.QtCore import QTimer
-from PyQt6.QtGui import QKeySequence, QShortcut
+from PyQt6.QtCore import QTimer, Qt
+from PyQt6.QtGui import QKeySequence, QPixmap, QShortcut
 from PyQt6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -30,6 +30,7 @@ from mono365.core.deployment import (
 )
 from mono365.graph.auth_mode import GraphAuthMode
 from mono365.core.paths import AppPaths, get_app_paths
+from mono365.core.resources import application_png_icon
 from mono365.core.settings import AppSettings, SettingsStore
 from mono365.current_data.service import CurrentDataService
 from mono365.graph.models import GraphConnection, GraphConnectionState
@@ -79,7 +80,20 @@ from mono365.ui.current_data_state import CurrentDataController
 from mono365.ui.current_search import CurrentDataSearchDialog
 from mono365.ui.deployment_setup import DeploymentSetupDialog
 from mono365.ui.graph_state import GraphStateController
-from mono365.ui.qt_labels import escape_ampersand_for_button
+from mono365.ui.theme import COLORS
+from mono365.ui.widgets import NavItem, StatusChip
+
+_NAV_ICONS = {
+    "home": ("house", COLORS["muted"]),
+    "identities": ("user", COLORS["muted"]),
+    "access": ("key", COLORS["muted"]),
+    "devices": ("laptop", COLORS["muted"]),
+    "exchange": ("envelope-simple", COLORS["muted"]),
+    "tools": ("wrench", COLORS["muted"]),
+    "action_center": ("clipboard-text", COLORS["muted"]),
+    "activity": ("clock", COLORS["muted"]),
+    "settings": ("gear", COLORS["muted"]),
+}
 from mono365.ui.exchange_state import ExchangeStateController
 from mono365.exchange.session import ExchangeSessionService
 from mono365.exchange.models import ExchangeSessionStatus
@@ -703,16 +717,39 @@ class MainWindow(QMainWindow):
     def _build_sidebar(self) -> QWidget:
         sidebar = QWidget()
         sidebar.setObjectName("Sidebar")
-        sidebar.setFixedWidth(214)
+        sidebar.setFixedWidth(232)
 
-        brand = QLabel("Mono365")
-        brand.setObjectName("Brand")
+        brand_icon = QLabel()
+        pixmap = QPixmap(str(application_png_icon()))
+        if not pixmap.isNull():
+            brand_icon.setPixmap(
+                pixmap.scaled(
+                    32,
+                    32,
+                    Qt.AspectRatioMode.KeepAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation,
+                )
+            )
+        brand_title = QLabel("Mono365")
+        brand_title.setObjectName("Brand")
+        brand_subtitle = QLabel("Operator Console")
+        brand_subtitle.setObjectName("BrandSubtitle")
+        brand_text = QVBoxLayout()
+        brand_text.setContentsMargins(0, 0, 0, 0)
+        brand_text.setSpacing(1)
+        brand_text.addWidget(brand_title)
+        brand_text.addWidget(brand_subtitle)
+        brand_row = QHBoxLayout()
+        brand_row.setContentsMargins(8, 4, 8, 0)
+        brand_row.setSpacing(10)
+        brand_row.addWidget(brand_icon)
+        brand_row.addLayout(brand_text, 1)
 
         layout = QVBoxLayout(sidebar)
-        layout.setContentsMargins(14, 20, 14, 16)
+        layout.setContentsMargins(12, 16, 12, 12)
         layout.setSpacing(3)
-        layout.addWidget(brand)
-        layout.addSpacing(20)
+        layout.addLayout(brand_row)
+        layout.addSpacing(16)
 
         primary = (
             ("home", "Home", self._home_view),
@@ -740,6 +777,9 @@ class MainWindow(QMainWindow):
                 )
             )
 
+        workflows = QLabel("WORKFLOWS")
+        workflows.setObjectName("NavSectionLabel")
+        layout.addWidget(workflows)
         for key, label, factory in primary:
             layout.addWidget(self._add_section(key, label, factory))
 
@@ -750,6 +790,9 @@ class MainWindow(QMainWindow):
         layout.addWidget(separator)
         layout.addSpacing(8)
 
+        operations = QLabel("OPERATIONS")
+        operations.setObjectName("NavSectionLabel")
+        layout.addWidget(operations)
         for key, label, factory in secondary:
             layout.addWidget(self._add_section(key, label, factory))
 
@@ -769,9 +812,8 @@ class MainWindow(QMainWindow):
         self._view_indexes[key] = index
         self._section_titles[key] = label
 
-        button = QPushButton(escape_ampersand_for_button(label))
-        button.setObjectName("NavigationButton")
-        button.setCheckable(True)
+        icon_name, icon_color = _NAV_ICONS[key]
+        button = NavItem(label, icon_name=icon_name, icon_color=icon_color)
         button.clicked.connect(lambda _checked=False, section=key: self.navigate_to(section))
         self._navigation_buttons[key] = button
 
@@ -797,33 +839,34 @@ class MainWindow(QMainWindow):
     def _build_header(self) -> QWidget:
         header = QFrame()
         header.setObjectName("Header")
-        header.setFixedHeight(72)
+        header.setFixedHeight(52)
         layout = QHBoxLayout(header)
-        layout.setContentsMargins(26, 0, 24, 0)
-        layout.setSpacing(18)
+        layout.setContentsMargins(20, 0, 16, 0)
+        layout.setSpacing(8)
+        self._title.setObjectName("Muted")
+        self._title.hide()
         layout.addWidget(self._title)
         layout.addStretch()
 
-        self._tenant_status = QLabel("Tenant: Not configured")
-        self._tenant_status.setObjectName("StatusText")
+        self._tenant_status = StatusChip("Tenant: Not configured", tone="idle", max_width=210)
         layout.addWidget(self._tenant_status)
-        self._graph_status = QLabel("Graph: Disconnected")
-        self._graph_status.setObjectName("StatusText")
+        self._graph_status = StatusChip("Graph: Disconnected", tone="idle", max_width=240)
         layout.addWidget(self._graph_status)
-
-        self._report_status = QLabel("Reports: Not configured")
-        self._report_status.setObjectName("StatusText")
+        self._report_status = StatusChip("Reports: Not configured", tone="idle", max_width=180)
         layout.addWidget(self._report_status)
 
         search_button = QPushButton("Search")
+        search_button.setObjectName("HeaderButton")
         search_button.setToolTip("Search current users and devices")
         search_button.clicked.connect(self._open_current_search)
         layout.addWidget(search_button)
         self._targets_button = QPushButton("Targets: 0")
+        self._targets_button.setObjectName("HeaderButton")
         self._targets_button.clicked.connect(self._open_targets)
         layout.addWidget(self._targets_button)
 
         palette_button = QPushButton("⌘K" if sys.platform == "darwin" else "Ctrl+K")
+        palette_button.setObjectName("HeaderButton")
         palette_button.setToolTip("Open command palette")
         palette_button.clicked.connect(self._open_palette)
         layout.addWidget(palette_button)
@@ -858,8 +901,14 @@ class MainWindow(QMainWindow):
             self._devices_view.on_section_hidden()
 
         self._stack.setCurrentIndex(self._view_indexes[section])
+        selected_button = None
         for key, button in self._navigation_buttons.items():
-            button.setChecked(key == section)
+            checked = key == section
+            button.setChecked(checked)
+            if checked:
+                selected_button = button
+        if selected_button is not None:
+            selected_button.setFocus(Qt.FocusReason.OtherFocusReason)
         self._title.setText(self._section_titles[section])
         if section == "identities":
             self._current_data_controller.load_users()
@@ -1253,6 +1302,12 @@ class MainWindow(QMainWindow):
             powershell_test=powershell_test,
         )
         self._tenant_status.setText(f"Tenant: {tenant_label}")
+        if connection.state is GraphConnectionState.WRONG_TENANT:
+            self._tenant_status.set_tone("bad")
+        elif tenant_label in {"Not connected", "Not configured"}:
+            self._tenant_status.set_tone("idle")
+        else:
+            self._tenant_status.set_tone("ok")
         labels = {
             GraphConnectionState.NOT_CONFIGURED: "Disconnected",
             GraphConnectionState.DISCONNECTED: "Disconnected",
@@ -1261,6 +1316,15 @@ class MainWindow(QMainWindow):
             GraphConnectionState.PERMISSION_LIMITED: "Permission limited",
             GraphConnectionState.WRONG_TENANT: "Wrong tenant",
             GraphConnectionState.ERROR: "Error",
+        }
+        graph_tones = {
+            GraphConnectionState.NOT_CONFIGURED: "idle",
+            GraphConnectionState.DISCONNECTED: "idle",
+            GraphConnectionState.CONNECTING: "warn",
+            GraphConnectionState.CONNECTED: "ok",
+            GraphConnectionState.PERMISSION_LIMITED: "warn",
+            GraphConnectionState.WRONG_TENANT: "bad",
+            GraphConnectionState.ERROR: "bad",
         }
         graph_text = labels[connection.state]
         if session and session.operator:
@@ -1271,6 +1335,7 @@ class MainWindow(QMainWindow):
             if username:
                 graph_text = f"{graph_text} · {username}"
         self._graph_status.setText(f"Graph: {graph_text}")
+        self._graph_status.set_tone(graph_tones[connection.state])
         connected = connection.state in {
             GraphConnectionState.CONNECTED,
             GraphConnectionState.PERMISSION_LIMITED,
@@ -1844,22 +1909,27 @@ class MainWindow(QMainWindow):
         if operation == "connect":
             self._settings_view.set_graph_connecting(True)
             self._graph_status.setText("Graph: Connecting")
+            self._graph_status.set_tone("warn")
 
     def _graph_operation_failed(self, operation: str, message: str) -> None:
         if operation == "connect":
             self._settings_view.set_graph_connecting(False)
             self._settings_view.graph_status.setText(message)
             self._graph_status.setText("Graph: Error")
+            self._graph_status.set_tone("bad")
 
     def _update_report_catalog(self, catalog: CurrentSnapshotCatalog) -> None:
         self._home_view.update_catalog(catalog)
         changed_families = self._current_data_controller.update_catalog(catalog)
         if catalog.source_state is ReportSourceState.NOT_CONFIGURED:
             summary = "Reports: Not configured"
+            report_tone = "idle"
         elif catalog.source_state is ReportSourceState.UNAVAILABLE:
             summary = "Reports: Source unavailable"
+            report_tone = "bad"
         elif catalog.family_count == 0:
             summary = "Reports: No data"
+            report_tone = "warn"
         else:
             freshness = catalog.freshness(now=catalog.scanned_at)
             freshness_label = {
@@ -1869,7 +1939,14 @@ class MainWindow(QMainWindow):
                 FreshnessState.STALE: "Stale",
             }[freshness]
             summary = f"Reports: {catalog.family_count} families · {freshness_label}"
+            report_tone = {
+                FreshnessState.NO_DATA: "warn",
+                FreshnessState.FRESH: "ok",
+                FreshnessState.AGING: "warn",
+                FreshnessState.STALE: "bad",
+            }[freshness]
         self._report_status.setText(summary)
+        self._report_status.set_tone(report_tone)
 
         self._settings_view.show_catalog_result(
             f"Active source updated · {format_settings_scan_summary(catalog)}"
@@ -1892,6 +1969,7 @@ class MainWindow(QMainWindow):
     def _report_refresh_failed(self, message: str) -> None:
         self._home_view.set_refreshing(False)
         self._report_status.setText("Reports: Source unavailable")
+        self._report_status.set_tone("bad")
         self._settings_view.show_catalog_result(f"Active refresh failed · {message}")
 
     def _open_current_search(self, _checked: bool = False) -> None:
