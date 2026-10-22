@@ -14,9 +14,13 @@ from PyQt6.QtGui import QScreen
 from PyQt6.QtWidgets import QApplication, QDialogButtonBox, QPushButton, QScrollArea
 
 from mono365.actions.definitions import (
+    ACTION_MANAGE_ACCESS_PACKAGES,
     ACTION_MANAGE_GROUP_MEMBERSHIPS,
     capabilities_for_action,
 )
+from mono365.graph.auth_mode import AuthProvider
+from mono365.graph.capabilities import GraphCapability
+from mono365.graph.models import GraphSession
 from mono365.actions.models import RiskLevel
 from mono365.actions.plan import ActionPlan, ActionPreflight, ActionStatus
 from mono365.actions.targets import ActionTarget, ActionTargetOrigin
@@ -176,7 +180,162 @@ def test_preparation_failure_restores_memberships_review_button(
     assert mgm._review.text() == "Review Changes"
     assert mgm.is_review_preparing() is False
     assert "Membership preview failed." in mgm._scope_status.text()
+    assert window.__dict__.get("_pending_review_action_id") is None
     window.close()
+
+
+def _deployment_session() -> GraphSession:
+    return GraphSession(
+        TENANT,
+        "Operator",
+        "operator@contoso.com",
+        "home",
+        frozenset({GraphCapability.USERS_READ}),
+        NOW,
+        OperatorIdentity(
+            object_id="bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+            display_name="Operator",
+            user_principal_name="operator@contoso.com",
+            mail=None,
+        ),
+        AuthProvider.DEPLOYMENT,
+    )
+
+
+def test_missing_deployment_auth_restores_memberships_review(
+    tmp_path, qapp, monkeypatch
+) -> None:
+    window = _main_window(tmp_path)
+    mgm = window._access_view.manage_group_memberships_view
+    mgm._review_prepare.begin()
+    blocked: list[str] = []
+    monkeypatch.setattr(
+        "mono365.ui.main_window.inform_action_blocked",
+        lambda _window, message: blocked.append(message),
+    )
+    window._graph_controller.service._test_session = None
+    window._handle_manage_group_memberships_prepare((), (), ())
+    assert not mgm.is_review_preparing()
+    assert mgm._review.text() == "Review Changes"
+    assert "Deployment authentication" in mgm._scope_status.text()
+    assert window.__dict__.get("_pending_review_action_id") is None
+    assert blocked
+    window.close()
+
+
+def test_invalid_deployment_session_restores_access_packages_review(
+    tmp_path, qapp, monkeypatch
+) -> None:
+    window = _main_window(tmp_path)
+    packages = window._access_view.manage_access_packages_view
+    packages._review_prepare.begin()
+    monkeypatch.setattr(
+        "mono365.ui.main_window.inform_action_blocked",
+        lambda *_args, **_kwargs: None,
+    )
+    window._graph_controller.service._test_session = GraphSession(
+        TENANT,
+        "Test",
+        "test@contoso.com",
+        "home",
+        frozenset({GraphCapability.USERS_READ}),
+        NOW,
+        OperatorIdentity(
+            object_id="bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+            display_name="Operator",
+            user_principal_name="operator@contoso.com",
+            mail=None,
+        ),
+        AuthProvider.POWERSHELL_TEST,
+    )
+    window._handle_manage_access_packages_prepare((), (), ())
+    assert not packages.is_review_preparing()
+    assert "Deployment authentication" in packages._scope_status.text()
+    assert window.__dict__.get("_pending_review_action_id") is None
+    window.close()
+
+
+def test_synchronous_prepare_rejection_clears_pending(
+    tmp_path, qapp, monkeypatch
+) -> None:
+    window = _main_window(tmp_path)
+    mgm = window._access_view.manage_group_memberships_view
+    mgm._review_prepare.begin()
+    window._graph_controller.service._test_session = _deployment_session()
+    monkeypatch.setattr(
+        "mono365.ui.main_window.inform_action_blocked",
+        lambda *_args, **_kwargs: None,
+    )
+    monkeypatch.setattr(
+        window._action_flow,
+        "prepare_manage_group_memberships",
+        MagicMock(side_effect=ValueError("Group scope is invalid.")),
+    )
+    window._handle_manage_group_memberships_prepare((), ("g1",), ())
+    assert window.__dict__.get("_pending_review_action_id") is None
+    assert not mgm.is_review_preparing()
+    assert "Group scope is invalid." in mgm._scope_status.text()
+    window.close()
+
+
+def test_preflight_not_ready_restores_review_without_navigation(
+    tmp_path, qapp, monkeypatch
+) -> None:
+    window = _main_window(tmp_path)
+    mgm = window._access_view.manage_group_memberships_view
+    mgm._review_prepare.begin()
+    window._pending_review_action_id = ACTION_MANAGE_GROUP_MEMBERSHIPS
+    navigated: list[str] = []
+    monkeypatch.setattr(
+        window,
+        "navigate_to",
+        lambda route: navigated.append(route),
+    )
+    window._action_flow._plan = _memberships_plan()
+    window._action_preflight_changed(
+        ActionPreflight(
+            False,
+            "One or more groups cannot be changed with the current permissions.",
+            frozenset({GraphCapability.GROUPS_READ}),
+        )
+    )
+    assert navigated == []
+    assert not mgm.is_review_preparing()
+    assert "cannot be changed" in mgm._scope_status.text()
+    assert window.__dict__.get("_pending_review_action_id") is None
+    window.close()
+
+
+def test_retry_after_preparation_failure_allows_new_review(qapp) -> None:
+    view = ManageGroupMembershipsView()
+    view.bind_services(MagicMock(), MagicMock(), user_resolver=MagicMock())
+    _policy(view)
+    view._review_prepare.begin()
+    view.finish_review_prepare("Membership preview failed.")
+    assert not view.is_review_preparing()
+    received: list[int] = []
+    view.review_prepare_requested.connect(lambda *_args: received.append(1))
+    view._add_panel._selected.add("g1")
+    view._add_panel._selected_order.append("g1")
+    row = row_from_live_user("r1", "User", _live(), status=UpnResolutionStatus.EXACT)
+    view._user_selector._resolve_done(
+        __import__(
+            "mono365.ui.upn_resolver_state",
+            fromlist=["UpnResolveCompletedPayload"],
+        ).UpnResolveCompletedPayload(
+            batch=__import__(
+                "mono365.tools.upn_resolver",
+                fromlist=["UpnResolutionBatch"],
+            ).UpnResolutionBatch("b", TENANT, 1, (row,)),
+            resolve_token=1,
+        )
+    )
+    view.show_memberships_page()
+    view._request_review()
+    assert received == [1]
+    assert view.is_review_preparing()
+    view.finish_review_prepare()
+    view.close()
 
 
 def test_confirm_dialog_uses_scroll_area_for_long_summary(qapp) -> None:
