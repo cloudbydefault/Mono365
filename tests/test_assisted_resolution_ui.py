@@ -45,6 +45,7 @@ def test_failed_assisted_apply_clears_pending_and_skips_false_resolve(qapp, monk
     window._assisted_dialog = dialog
     window._pending_assisted_token = "adel van"
     window._assisted_apply_pending = True
+    window._pending_review_action_id = None
     window._action_center_view = MagicMock()
     window._action_flow = MagicMock()
     window._action_flow.plan = None

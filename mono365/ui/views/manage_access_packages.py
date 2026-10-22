@@ -36,7 +36,14 @@ from mono365.ui.access_package_management_state import (
 from mono365.ui.bulk_user_selector import BulkUserSelectorWidget
 from mono365.ui.theme import COLORS
 from mono365.ui.upn_resolver_state import UpnResolverController
-from mono365.ui.widgets import ResultBanner, SelectionChip, WorkPanel, WorkflowStepper
+from mono365.ui.review_prepare_ui import ReviewPrepareUI
+from mono365.ui.widgets import (
+    ResultBanner,
+    ReviewPrepareIndicator,
+    SelectionChip,
+    WorkPanel,
+    WorkflowStepper,
+)
 from mono365.ui.workflow_lifecycle import WorkflowOperationScope, WorkflowPhase
 
 _PACKAGE_ID_ROLE = Qt.ItemDataRole.UserRole + 1
@@ -647,10 +654,16 @@ class ManageAccessPackagesView(QWidget):
         self._review.setObjectName("PrimaryAction")
         self._review.setEnabled(False)
         self._review.clicked.connect(self._request_review)
+        self._review_prepare_indicator = ReviewPrepareIndicator()
         packages_footer = QHBoxLayout()
         packages_footer.addWidget(self._packages_back_users)
         packages_footer.addWidget(self._packages_footer_summary, 1)
         packages_footer.addWidget(self._review)
+        self._review_prepare = ReviewPrepareUI(
+            self._review,
+            self._review_prepare_indicator,
+            scope_status=self._scope_status,
+        )
         packages_layout = QVBoxLayout(self._packages_page)
         packages_layout.setContentsMargins(0, 0, 0, 0)
         packages_layout.addWidget(packages_heading)
@@ -659,6 +672,7 @@ class ManageAccessPackagesView(QWidget):
         packages_layout.addLayout(header_row)
         packages_layout.addLayout(panels, 1)
         packages_layout.addWidget(self._scope_status)
+        packages_layout.addWidget(self._review_prepare_indicator)
         packages_layout.addLayout(packages_footer)
 
         self._workflow_stack = QStackedWidget()
@@ -698,6 +712,7 @@ class ManageAccessPackagesView(QWidget):
         self._clear_package_state()
         self._assign_panel.clear_query_without_live_search()
         self._scope_status.clear()
+        self._review_prepare.finish()
         self._completed_banner.hide()
         self._workflow.set_phase(WorkflowPhase.IDLE)
         self.show_users_page()
@@ -1033,19 +1048,34 @@ class ManageAccessPackagesView(QWidget):
         self._packages_footer_summary.setText(
             f"{user_count} users · Assign {assign_count} · Remove {remove_count}"
         )
+        if self._review_prepare.is_preparing():
+            self._review.setEnabled(False)
+            return
         self._review.setEnabled(self.selection_ready)
+
+    def is_review_preparing(self) -> bool:
+        return self._review_prepare.is_preparing()
+
+    def finish_review_prepare(self, error: str | None = None) -> None:
+        self._review_prepare.finish(error)
+        self._update_footer_summary()
 
     def _on_package_selection_changed(self) -> None:
         self._sync_mutual_exclusion()
         self.package_selection_changed.emit()
 
     def _request_review(self) -> None:
+        if self._review_prepare.is_preparing():
+            return
         if not self.selection_ready:
             return
         targets = self._user_selector.build_target_identities()
         if not targets:
             self._scope_status.setText("Select at least one confirmed user.")
             return
+        self._review_prepare.begin(
+            "Checking users, access packages and policies…",
+        )
         self.mark_workflow_preview()
         self.review_prepare_requested.emit(
             targets,

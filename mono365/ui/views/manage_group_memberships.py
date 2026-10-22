@@ -29,7 +29,14 @@ from mono365.ui.group_management_state import (
 )
 from mono365.ui.theme import COLORS
 from mono365.ui.upn_resolver_state import UpnResolverController
-from mono365.ui.widgets import ResultBanner, SelectionChip, WorkPanel, WorkflowStepper
+from mono365.ui.review_prepare_ui import ReviewPrepareUI
+from mono365.ui.widgets import (
+    ResultBanner,
+    ReviewPrepareIndicator,
+    SelectionChip,
+    WorkPanel,
+    WorkflowStepper,
+)
 from mono365.ui.workflow_lifecycle import WorkflowOperationScope, WorkflowPhase
 
 _GROUP_ID_ROLE = Qt.ItemDataRole.UserRole + 1
@@ -427,10 +434,16 @@ class ManageGroupMembershipsView(QWidget):
         self._review.setObjectName("PrimaryAction")
         self._review.setEnabled(False)
         self._review.clicked.connect(self._request_review)
+        self._review_prepare_indicator = ReviewPrepareIndicator()
         members_footer = QHBoxLayout()
         members_footer.addWidget(self._members_back_users)
         members_footer.addWidget(self._members_review_summary, 1)
         members_footer.addWidget(self._review)
+        self._review_prepare = ReviewPrepareUI(
+            self._review,
+            self._review_prepare_indicator,
+            scope_status=self._scope_status,
+        )
         members_layout = QVBoxLayout(self._memberships_page)
         members_layout.setContentsMargins(0, 0, 0, 0)
         members_layout.addWidget(members_heading)
@@ -439,6 +452,7 @@ class ManageGroupMembershipsView(QWidget):
         members_layout.addLayout(members_header)
         members_layout.addLayout(panels, 1)
         members_layout.addWidget(self._scope_status)
+        members_layout.addWidget(self._review_prepare_indicator)
         members_layout.addLayout(members_footer)
 
         self._workflow_stack = QStackedWidget()
@@ -479,6 +493,7 @@ class ManageGroupMembershipsView(QWidget):
         self._add_panel.clear_query_without_live_search()
         self._remove_panel.clear_query_without_live_search()
         self._scope_status.clear()
+        self._review_prepare.finish()
         self._completed_banner.hide()
         self._workflow.set_phase(WorkflowPhase.IDLE)
         self.show_users_page()
@@ -773,6 +788,9 @@ class ManageGroupMembershipsView(QWidget):
         if unresolved and self.workflow_page == WORKFLOW_PAGE_MEMBERSHIPS:
             if not self._scope_status.text():
                 self._scope_status.setText(f"{unresolved} unresolved inputs excluded")
+        if self._review_prepare.is_preparing():
+            self._review.setEnabled(False)
+            return
         has_groups = bool(add_count or remove_count)
         self._review.setEnabled(
             user_count > 0
@@ -781,11 +799,21 @@ class ManageGroupMembershipsView(QWidget):
             and self._users_read
         )
 
+    def is_review_preparing(self) -> bool:
+        return self._review_prepare.is_preparing()
+
+    def finish_review_prepare(self, error: str | None = None) -> None:
+        self._review_prepare.finish(error)
+        self._update_review_state()
+
     def _request_review(self) -> None:
+        if self._review_prepare.is_preparing():
+            return
         targets = self._user_selector.build_target_identities()
         if not targets:
             self._scope_status.setText("Select at least one confirmed user.")
             return
+        self._review_prepare.begin()
         self.mark_workflow_preview()
         self.review_prepare_requested.emit(
             targets,
