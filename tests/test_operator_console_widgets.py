@@ -115,6 +115,8 @@ def test_page_header_and_deferred_widgets(qapp) -> None:
     assert panel.body() is not None
     assert chip.findChildren(QLabel)
     stepper.set_active(1)
+    stepper.set_step_text(0, "Shared mailbox")
+    assert stepper._labels[0].text() == "Shared mailbox"
     assert banner.findChildren(QLabel)
 
 
@@ -211,6 +213,51 @@ def test_nested_breadcrumb_for_group_memberships(tmp_path: Path, qapp) -> None:
     assert window._title.isHidden()
     assert window._header_spacer.isHidden() is False
     window.close()
+
+
+def test_nested_breadcrumb_for_tools(tmp_path: Path, qapp) -> None:
+    window = _main_window(tmp_path)
+    window.navigate_to("tools")
+    assert window._title.isHidden()
+    window._tools_view.open_resolve_upns()
+    assert window._title.text() == "Tools / Resolve UPNs"
+    assert window._title.isHidden() is False
+    window._tools_view.resolve_upns_view.back_requested.emit()
+    qapp.processEvents()
+    assert window._title.isHidden()
+    window.close()
+
+
+def test_nested_breadcrumb_does_not_leak_onto_other_sections(
+    tmp_path: Path, qapp
+) -> None:
+    window = _main_window(tmp_path)
+    window.navigate_to("settings")
+    window._tools_view.open_resolve_upns()
+    qapp.processEvents()
+    assert window._title.isHidden()
+    assert window._stack.currentWidget() is window._settings_view
+    window.close()
+
+
+def test_exchange_and_tools_hubs_use_action_cards(qapp) -> None:
+    from mono365.ui.views.exchange import ExchangeHubPage
+    from mono365.ui.views.tools import ToolsHubPage
+
+    exchange = ExchangeHubPage()
+    tools = ToolsHubPage()
+    assert [card.title() for card in exchange.findChildren(ActionCard)] == [
+        "Shared mailbox permissions",
+        "Distribution List members",
+    ]
+    assert [card.title() for card in tools.findChildren(ActionCard)] == [
+        "Resolve UPNs",
+        "Resolve Devices / Serials",
+        "Compare User Groups",
+        "Compare Entra Roles",
+    ]
+    exchange.close()
+    tools.close()
 
 
 def test_review_changes_is_primary_on_memberships(qapp) -> None:

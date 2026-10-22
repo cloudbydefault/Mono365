@@ -49,6 +49,10 @@ def test_stylesheet_includes_operator_console_selectors(qapp) -> None:
     assert COLORS["sidebar"] in sheet
     assert "QPushButton#PrimaryAction" in sheet
     assert COLORS["accent_fill"] in sheet
+    assert "QGroupBox {" in sheet
+    assert "QDialog {" in sheet
+    assert "QScrollBar:vertical" in sheet
+    assert "QScrollBar:horizontal" in sheet
 
 
 def test_stylesheet_includes_dark_combobox_selectors(qapp) -> None:

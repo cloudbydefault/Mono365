@@ -363,12 +363,7 @@ def test_hub_open_requests_studio(qapp) -> None:
     view = ExchangeView()
     seen: list[int] = []
     view.studio_requested.connect(lambda: seen.append(1))
-    open_btn = next(
-        widget
-        for widget in view._hub.findChildren(QPushButton)
-        if widget.text() == "Open"
-    )
-    open_btn.click()
+    view._hub.shared_card.click()
     assert seen == [1]
 
 
