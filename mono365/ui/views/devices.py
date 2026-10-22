@@ -94,6 +94,7 @@ class DevicesView(QWidget):
 
     asset_handover_requested = pyqtSignal()
     workflow_open_requested = pyqtSignal(str)
+    nested_context_changed = pyqtSignal()
 
     def __init__(
         self,
@@ -141,36 +142,56 @@ class DevicesView(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self._stack)
 
+    def nested_leaf(self) -> str:
+        current = self._stack.currentWidget()
+        if current is self.device_inventory_view:
+            return "Device inventory"
+        if current is self.autopilot_assignment_view:
+            return "Autopilot assignment"
+        if current is self.autopilot_cleanup_view:
+            return "Autopilot device cleanup"
+        if current is self.intune_cleanup_view:
+            return "Intune device cleanup"
+        return ""
+
     def open_device_inventory(self) -> None:
         self._stack.setCurrentWidget(self.device_inventory_view)
+        self.nested_context_changed.emit()
 
     def open_autopilot_assignment(self) -> None:
         self._stack.setCurrentWidget(self.autopilot_assignment_view)
         self.autopilot_assignment_view.show_devices_page()
         self.autopilot_assignment_view.begin_inventory_load()
+        self.nested_context_changed.emit()
 
     def open_autopilot_cleanup(self) -> None:
         self._stack.setCurrentWidget(self.autopilot_cleanup_view)
         self.autopilot_cleanup_view.begin_inventory_load()
+        self.nested_context_changed.emit()
 
     def open_intune_cleanup(self) -> None:
         self._stack.setCurrentWidget(self.intune_cleanup_view)
         self.intune_cleanup_view.begin_inventory_load()
+        self.nested_context_changed.emit()
 
     def _leave_inventory(self) -> None:
         self._stack.setCurrentWidget(self._hub)
+        self.nested_context_changed.emit()
 
     def _leave_autopilot_assignment(self) -> None:
         self.autopilot_assignment_view.on_page_hidden()
         self._stack.setCurrentWidget(self._hub)
+        self.nested_context_changed.emit()
 
     def _leave_autopilot_cleanup(self) -> None:
         self.autopilot_cleanup_view.on_page_hidden()
         self._stack.setCurrentWidget(self._hub)
+        self.nested_context_changed.emit()
 
     def _leave_intune_cleanup(self) -> None:
         self.intune_cleanup_view.on_page_hidden()
         self._stack.setCurrentWidget(self._hub)
+        self.nested_context_changed.emit()
 
     def on_section_hidden(self) -> None:
         current = self._stack.currentWidget()

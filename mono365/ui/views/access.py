@@ -2,18 +2,18 @@
 
 from __future__ import annotations
 
-from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtCore import pyqtSignal
 from PyQt6.QtWidgets import (
-    QFrame,
-    QLabel,
-    QPushButton,
+    QGridLayout,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
 
+from mono365.ui.theme import COLORS
 from mono365.ui.views.manage_access_packages import ManageAccessPackagesView
 from mono365.ui.views.manage_group_memberships import ManageGroupMembershipsView
+from mono365.ui.widgets import ActionCard, PageHeader
 
 
 class AccessHubPage(QWidget):
@@ -22,57 +22,44 @@ class AccessHubPage(QWidget):
 
     def __init__(self) -> None:
         super().__init__()
-        title = QLabel("Access")
-        title.setObjectName("PageTitle")
-        description = QLabel(
+        header = PageHeader(
+            "Access",
             "Group membership and access administration with live validation, "
-            "preview, and explicit confirmation."
+            "preview, and explicit confirmation.",
         )
-        description.setObjectName("Muted")
-        description.setWordWrap(True)
-        manage_groups_card = self._utility_card(
+        groups_card = ActionCard(
             "Manage Group Memberships",
-            "Resolve users in the action, then add or remove direct group memberships.",
-            self.manage_group_memberships_requested.emit,
+            "Resolve users, then add or remove direct group memberships.",
+            icon_name="user-plus",
+            accent=COLORS["teal"],
         )
-        manage_packages_card = self._utility_card(
+        groups_card.clicked.connect(self.manage_group_memberships_requested.emit)
+        packages_card = ActionCard(
             "Manage Access Packages",
-            "Resolve users, then assign or remove Microsoft Entra "
-            "Entitlement Management access packages.",
-            self.manage_access_packages_requested.emit,
+            "Assign or remove Microsoft Entra Entitlement Management packages.",
+            icon_name="key",
+            accent=COLORS["accent_secondary"],
         )
+        packages_card.clicked.connect(self.manage_access_packages_requested.emit)
+        grid = QGridLayout()
+        grid.setSpacing(12)
+        grid.setColumnStretch(0, 1)
+        grid.setColumnStretch(1, 1)
+        grid.addWidget(groups_card, 0, 0)
+        grid.addWidget(packages_card, 0, 1)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(32, 30, 32, 30)
+        layout.setContentsMargins(24, 22, 24, 24)
         layout.setSpacing(12)
-        layout.addWidget(title)
-        layout.addWidget(description)
-        layout.addWidget(manage_groups_card)
-        layout.addWidget(manage_packages_card)
+        layout.addWidget(header)
+        layout.addLayout(grid)
         layout.addStretch()
-
-    def _utility_card(self, title: str, detail: str, handler) -> QFrame:
-        frame = QFrame()
-        frame.setObjectName("Panel")
-        heading = QLabel(title)
-        heading.setObjectName("PanelValue")
-        body = QLabel(detail)
-        body.setObjectName("Muted")
-        body.setWordWrap(True)
-        button = QPushButton("Open")
-        button.clicked.connect(handler)
-        inner = QVBoxLayout(frame)
-        inner.setContentsMargins(16, 14, 16, 14)
-        inner.setSpacing(8)
-        inner.addWidget(heading)
-        inner.addWidget(body)
-        inner.addWidget(button, alignment=Qt.AlignmentFlag.AlignLeft)
-        return frame
 
 
 class AccessView(QWidget):
     """Stacked Access hub and workflow pages."""
 
     workflow_open_requested = pyqtSignal(str)
+    nested_context_changed = pyqtSignal()
 
     def __init__(self) -> None:
         super().__init__()
@@ -99,18 +86,30 @@ class AccessView(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self._stack)
 
+    def nested_leaf(self) -> str:
+        current = self._stack.currentWidget()
+        if current is self.manage_group_memberships_view:
+            return "Manage Group Memberships"
+        if current is self.manage_access_packages_view:
+            return "Manage Access Packages"
+        return ""
+
     def open_manage_group_memberships(self) -> None:
         self._stack.setCurrentWidget(self.manage_group_memberships_view)
         self.manage_group_memberships_view.show_users_page()
+        self.nested_context_changed.emit()
 
     def open_manage_access_packages(self) -> None:
         self._stack.setCurrentWidget(self.manage_access_packages_view)
         self.manage_access_packages_view.show_users_page()
+        self.nested_context_changed.emit()
 
     def _leave_manage_group_memberships(self) -> None:
         self.manage_group_memberships_view.on_page_hidden()
         self._stack.setCurrentWidget(self._hub)
+        self.nested_context_changed.emit()
 
     def _leave_manage_access_packages(self) -> None:
         self.manage_access_packages_view.on_page_hidden()
         self._stack.setCurrentWidget(self._hub)
+        self.nested_context_changed.emit()

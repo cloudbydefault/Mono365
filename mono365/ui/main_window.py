@@ -8,13 +8,14 @@ import sys
 logger = logging.getLogger(__name__)
 
 from PyQt6.QtCore import QTimer, Qt
-from PyQt6.QtGui import QKeySequence, QPixmap, QShortcut
+from PyQt6.QtGui import QKeySequence, QShortcut
 from PyQt6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
     QMainWindow,
     QPushButton,
+    QSizePolicy,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
@@ -30,7 +31,6 @@ from mono365.core.deployment import (
 )
 from mono365.graph.auth_mode import GraphAuthMode
 from mono365.core.paths import AppPaths, get_app_paths
-from mono365.core.resources import application_png_icon
 from mono365.core.settings import AppSettings, SettingsStore
 from mono365.current_data.service import CurrentDataService
 from mono365.graph.models import GraphConnection, GraphConnectionState
@@ -81,7 +81,7 @@ from mono365.ui.current_search import CurrentDataSearchDialog
 from mono365.ui.deployment_setup import DeploymentSetupDialog
 from mono365.ui.graph_state import GraphStateController
 from mono365.ui.theme import COLORS
-from mono365.ui.widgets import NavItem, StatusChip
+from mono365.ui.widgets import BrandMark, ElidingLabel, NavItem, StatusChip
 
 _NAV_ICONS = {
     "home": ("house", COLORS["muted"]),
@@ -370,8 +370,8 @@ class MainWindow(QMainWindow):
         self.resize(1220, 780)
 
         self._stack = QStackedWidget()
-        self._title = QLabel()
-        self._title.setObjectName("PageTitle")
+        self._title = ElidingLabel()
+        self._title.setObjectName("Muted")
         self._navigation_buttons: dict[str, QPushButton] = {}
         self._view_indexes: dict[str, int] = {}
         self._section_titles: dict[str, str] = {}
@@ -418,7 +418,13 @@ class MainWindow(QMainWindow):
             lambda: self.navigate_to("access")
         )
         self._access_view.workflow_open_requested.connect(self._on_access_workflow_open)
+        self._access_view.nested_context_changed.connect(
+            lambda: self._sync_breadcrumb("access")
+        )
         self._devices_view.workflow_open_requested.connect(self._on_devices_workflow_open)
+        self._devices_view.nested_context_changed.connect(
+            lambda: self._sync_breadcrumb("devices")
+        )
         self._home_view.open_devices_requested.connect(
             lambda: self.navigate_to("devices")
         )
@@ -719,17 +725,7 @@ class MainWindow(QMainWindow):
         sidebar.setObjectName("Sidebar")
         sidebar.setFixedWidth(232)
 
-        brand_icon = QLabel()
-        pixmap = QPixmap(str(application_png_icon()))
-        if not pixmap.isNull():
-            brand_icon.setPixmap(
-                pixmap.scaled(
-                    32,
-                    32,
-                    Qt.AspectRatioMode.KeepAspectRatio,
-                    Qt.TransformationMode.SmoothTransformation,
-                )
-            )
+        brand_icon = BrandMark()
         brand_title = QLabel("Mono365")
         brand_title.setObjectName("Brand")
         brand_subtitle = QLabel("Operator Console")
@@ -843,10 +839,14 @@ class MainWindow(QMainWindow):
         layout = QHBoxLayout(header)
         layout.setContentsMargins(20, 0, 16, 0)
         layout.setSpacing(8)
-        self._title.setObjectName("Muted")
         self._title.hide()
-        layout.addWidget(self._title)
-        layout.addStretch()
+        self._header_spacer = QWidget()
+        self._header_spacer.setSizePolicy(
+            QSizePolicy.Policy.Expanding,
+            QSizePolicy.Policy.Preferred,
+        )
+        layout.addWidget(self._title, 1)
+        layout.addWidget(self._header_spacer, 1)
 
         self._tenant_status = StatusChip("Tenant: Not configured", tone="idle", max_width=210)
         layout.addWidget(self._tenant_status)
@@ -910,10 +910,30 @@ class MainWindow(QMainWindow):
         if selected_button is not None:
             selected_button.setFocus(Qt.FocusReason.OtherFocusReason)
         self._title.setText(self._section_titles[section])
+        self._sync_breadcrumb(section)
         if section == "identities":
             self._current_data_controller.load_users()
         elif section == "devices":
             self._current_data_controller.load_devices()
+
+    def _sync_breadcrumb(self, section: str) -> None:
+        if section == "access":
+            self._apply_breadcrumb("Access", self._access_view.nested_leaf())
+            return
+        if section == "devices":
+            self._apply_breadcrumb("Devices & Assets", self._devices_view.nested_leaf())
+            return
+        self._title.hide()
+        self._header_spacer.show()
+
+    def _apply_breadcrumb(self, parent: str, leaf: str) -> None:
+        if not leaf:
+            self._title.hide()
+            self._header_spacer.show()
+            return
+        self._title.setText(f"{parent} / {leaf}")
+        self._title.show()
+        self._header_spacer.hide()
 
     def _load_settings(self) -> AppSettings:
         try:

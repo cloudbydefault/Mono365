@@ -68,6 +68,9 @@ class StatusChip(QFrame):
         width = metrics.horizontalAdvance(self._full_text) + 32
         return QSize(min(self.maximumWidth(), max(80, width)), 28)
 
+    def minimumSizeHint(self) -> QSize:  # noqa: N802
+        return QSize(72, 28)
+
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
         self._elide()

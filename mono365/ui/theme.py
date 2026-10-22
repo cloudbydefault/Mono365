@@ -148,19 +148,19 @@ def apply_theme(application: QApplication) -> None:
             border: 1px solid {COLORS["border_subtle"]};
         }}
         QPushButton#PrimaryAction {{
-            background: {COLORS["accent_muted"]};
+            background: {COLORS["accent_fill"]};
             border-color: {COLORS["accent"]};
             color: {COLORS["text"]};
             font-weight: 600;
         }}
         QPushButton#PrimaryAction:hover {{
-            background: #22466b;
+            background: {mix_hex(COLORS["accent"], COLORS["accent_fill"], 0.28)};
             border-color: {COLORS["accent"]};
         }}
         QPushButton#PrimaryAction:disabled {{
             color: {COLORS["muted"]};
-            background: {COLORS["surface"]};
-            border: 1px solid {COLORS["border"]};
+            background: {mix_hex(COLORS["accent_fill"], COLORS["surface"], 0.42)};
+            border: 1px solid {mix_hex(COLORS["accent"], COLORS["border"], 0.45)};
         }}
         QPushButton#SecondaryAction {{
             background: transparent;
