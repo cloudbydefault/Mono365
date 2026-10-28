@@ -1,0 +1,283 @@
+"""Delegated Microsoft Graph Teams chat messaging (Checkpoint A)."""
+
+from __future__ import annotations
+
+import logging
+import time
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from typing import Any, Protocol
+from urllib.parse import quote
+
+import requests
+
+from mono365.graph.auth_provider import GraphTokenProvider
+from mono365.graph.capabilities import (
+    GraphCapability,
+    TEAMS_CHECKPOINT_CAPABILITIES,
+    scopes_for,
+)
+from mono365.graph.client import GRAPH_BASE_URL, _error_details, _safe_log_path
+from mono365.graph.errors import (
+    GraphAuthenticationExpiredError,
+    GraphErrorDetails,
+    GraphNetworkError,
+    GraphNotFoundError,
+    GraphPermissionError,
+    GraphRequestError,
+)
+from mono365.teams.destination import TeamsDestination
+
+
+CHECKPOINT_A_TEST_MESSAGE = (
+    "Mono365 Teams integration test. No credentials included. "
+    "Test message from the signed-in operator."
+)
+
+
+class HttpTeamsSession(Protocol):
+    def get(self, url: str, **kwargs: Any) -> Any: ...
+    def post(self, url: str, **kwargs: Any) -> Any: ...
+
+
+@dataclass(frozen=True, slots=True)
+class TeamsGraphMessageResult:
+    http_status: int
+    message_id: str | None
+    request_id: str | None
+
+
+class TeamsGraphClient:
+    """Minimal Graph client for Teams chat discovery and test messaging."""
+
+    def __init__(
+        self,
+        auth: GraphTokenProvider,
+        *,
+        http: HttpTeamsSession | None = None,
+        timeout: tuple[float, float] = (5.0, 30.0),
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
+        self._auth = auth
+        self._http = http or requests.Session()
+        self._timeout = timeout
+        self._sleep = sleep
+        self._logger = logging.getLogger(__name__)
+
+    def get_me_profile(self) -> dict[str, Any]:
+        return self._get(
+            "/me",
+            capability=GraphCapability.TEAMS_CHAT_READ_BASIC,
+            params={"$select": "id,displayName,userPrincipalName"},
+        )
+
+    def list_operator_chats_page(
+        self,
+        *,
+        next_url: str | None = None,
+    ) -> dict[str, Any]:
+        if next_url:
+            return self._get_absolute(
+                next_url,
+                capability=GraphCapability.TEAMS_CHAT_READ_BASIC,
+            )
+        return self._get(
+            "/me/chats",
+            capability=GraphCapability.TEAMS_CHAT_READ_BASIC,
+            params={
+                "$top": "50",
+                "$expand": "members($select=id,userId,displayName,email)",
+            },
+        )
+
+    def send_chat_message(
+        self,
+        destination: TeamsDestination,
+        *,
+        content: str,
+        capability: GraphCapability = GraphCapability.TEAMS_CHAT_MESSAGE_SEND,
+    ) -> TeamsGraphMessageResult:
+        if capability not in TEAMS_CHECKPOINT_CAPABILITIES:
+            raise ValueError("Unsupported Teams messaging capability.")
+        if not destination.chat_id.strip():
+            raise ValueError("Verified chat identifier is required.")
+        chat_id = quote(destination.chat_id.strip(), safe="")
+        body = {"body": {"contentType": "text", "content": content}}
+        return self._post(
+            f"/chats/{chat_id}/messages",
+            capability=capability,
+            json_body=body,
+        )
+
+    def _get(
+        self,
+        path: str,
+        *,
+        capability: GraphCapability,
+        params: Mapping[str, str] | None = None,
+    ) -> dict[str, Any]:
+        safe_path = "/" + path.lstrip("/")
+        payload, _response = self._request_json(
+            "GET",
+            f"{GRAPH_BASE_URL}{safe_path}",
+            capability=capability,
+            params=params,
+            log_path=safe_path,
+        )
+        return payload
+
+    def _get_absolute(
+        self,
+        url: str,
+        *,
+        capability: GraphCapability,
+    ) -> dict[str, Any]:
+        payload, _response = self._request_json(
+            "GET",
+            url,
+            capability=capability,
+            params=None,
+            log_path=_safe_log_path(url),
+        )
+        return payload
+
+    def _post(
+        self,
+        path: str,
+        *,
+        capability: GraphCapability,
+        json_body: Mapping[str, object],
+    ) -> TeamsGraphMessageResult:
+        safe_path = "/" + path.lstrip("/")
+        payload, response = self._request_json(
+            "POST",
+            f"{GRAPH_BASE_URL}{safe_path}",
+            capability=capability,
+            params=None,
+            log_path=safe_path,
+            json_body=json_body,
+        )
+        message_id = payload.get("id") if isinstance(payload.get("id"), str) else None
+        return TeamsGraphMessageResult(
+            http_status=response.status_code,
+            message_id=message_id,
+            request_id=response.headers.get("request-id"),
+        )
+
+    def _request_json(
+        self,
+        method: str,
+        url: str,
+        *,
+        capability: GraphCapability,
+        params: Mapping[str, str] | None,
+        log_path: str,
+        json_body: Mapping[str, object] | None = None,
+    ) -> tuple[dict[str, Any], Any]:
+        token = self._auth.acquire_access_token(frozenset({capability}))
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/json",
+        }
+        if json_body is not None:
+            headers["Content-Type"] = "application/json"
+        started = time.monotonic()
+        try:
+            if method == "GET":
+                response = self._http.get(
+                    url,
+                    headers=headers,
+                    params=dict(params or {}),
+                    timeout=self._timeout,
+                )
+            else:
+                response = self._http.post(
+                    url,
+                    headers=headers,
+                    json=dict(json_body or {}),
+                    timeout=self._timeout,
+                )
+        except requests.RequestException as error:
+            raise GraphNetworkError(
+                GraphErrorDetails(
+                    status=None,
+                    code="network_error",
+                    message=(
+                        "Microsoft Graph could not be reached: "
+                        f"{type(error).__name__}"
+                    ),
+                    retries=0,
+                )
+            ) from error
+        duration_ms = int((time.monotonic() - started) * 1000)
+        self._logger.info(
+            "Graph %s %s status=%s duration_ms=%s request_id=%s",
+            method,
+            log_path,
+            response.status_code,
+            duration_ms,
+            response.headers.get("request-id"),
+        )
+        if response.status_code == 401:
+            raise GraphAuthenticationExpiredError(
+                _error_details(response, 0, None, token)
+            )
+        if response.status_code == 403:
+            raise GraphPermissionError(_error_details(response, 0, None, token))
+        if response.status_code == 404:
+            raise GraphNotFoundError(_error_details(response, 0, None, token))
+        if response.status_code == 429:
+            raise GraphRequestError(_error_details(response, 0, None, token))
+        if method == "POST" and response.status_code == 201:
+            try:
+                payload = response.json()
+            except ValueError as error:
+                raise GraphRequestError(
+                    GraphErrorDetails(
+                        status=201,
+                        code="invalid_json",
+                        message="Microsoft Graph returned invalid JSON.",
+                        request_id=response.headers.get("request-id"),
+                        retries=0,
+                    )
+                ) from error
+            if not isinstance(payload, dict):
+                raise GraphRequestError(
+                    GraphErrorDetails(
+                        status=201,
+                        code="invalid_response",
+                        message="Microsoft Graph returned an unexpected response.",
+                        request_id=response.headers.get("request-id"),
+                        retries=0,
+                    )
+                )
+            return payload, response
+        if 200 <= response.status_code < 300:
+            try:
+                payload = response.json()
+            except ValueError as error:
+                raise GraphRequestError(
+                    GraphErrorDetails(
+                        status=response.status_code,
+                        code="invalid_json",
+                        message="Microsoft Graph returned invalid JSON.",
+                        request_id=response.headers.get("request-id"),
+                        retries=0,
+                    )
+                ) from error
+            if not isinstance(payload, dict):
+                raise GraphRequestError(
+                    GraphErrorDetails(
+                        status=response.status_code,
+                        code="invalid_response",
+                        message="Microsoft Graph returned an unexpected response.",
+                        request_id=response.headers.get("request-id"),
+                        retries=0,
+                    )
+                )
+            return payload, response
+        raise GraphRequestError(_error_details(response, 0, None, token))
+
+
+def teams_checkpoint_scope_labels() -> tuple[str, ...]:
+    return scopes_for(TEAMS_CHECKPOINT_CAPABILITIES)

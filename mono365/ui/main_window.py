@@ -78,7 +78,8 @@ from mono365.ui.command_palette import CommandPalette
 from mono365.ui.commands import Command, CommandRegistry
 from mono365.ui.current_data_state import CurrentDataController
 from mono365.ui.current_search import CurrentDataSearchDialog
-from mono365.ui.deployment_setup import DeploymentSetupDialog
+from mono365.ui.teams_integration_state import TeamsIntegrationController
+from mono365.ui.teams_integration_test_dialog import TeamsIntegrationTestDialog
 from mono365.ui.graph_state import GraphStateController
 from mono365.ui.theme import COLORS
 from mono365.ui.widgets import BrandMark, ElidingLabel, NavItem, StatusChip
@@ -518,6 +519,9 @@ class MainWindow(QMainWindow):
         self._settings_view.save_requested.connect(self._save_report_settings)
         self._settings_view.deployment_setup_requested.connect(
             self._open_deployment_setup
+        )
+        self._settings_view.teams_integration_test_requested.connect(
+            self._open_teams_integration_test
         )
         self._settings_view.graph_connect_requested.connect(
             self._graph_controller.connect_graph
@@ -1004,6 +1008,28 @@ class MainWindow(QMainWindow):
             return
         self._apply_deployment(deployment)
         self._exchange_controller.disconnect_exchange()
+
+    def _open_teams_integration_test(self, _checked: bool = False) -> None:
+        service = self._graph_controller.service
+        session = service.session
+        if session is None:
+            inform_action_blocked(
+                self,
+                "Sign in to Microsoft Graph before running the Teams integration test.",
+            )
+            return
+        if service.auth_mode is not GraphAuthMode.DEPLOYMENT:
+            inform_action_blocked(
+                self,
+                "Teams integration test requires deployment Graph sign-in.",
+            )
+            return
+        dialog = TeamsIntegrationTestDialog(
+            TeamsIntegrationController(service),
+            session,
+            parent=self,
+        )
+        dialog.exec()
 
     def _handle_deployment_reconnect(self) -> None:
         self._handle_graph_sign_out()

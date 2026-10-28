@@ -32,6 +32,7 @@ class SettingsView(QWidget):
     graph_connect_requested = pyqtSignal()
     graph_sign_out_requested = pyqtSignal()
     deployment_setup_requested = pyqtSignal()
+    teams_integration_test_requested = pyqtSignal()
     exchange_connect_requested = pyqtSignal()
     exchange_disconnect_requested = pyqtSignal()
 
@@ -127,7 +128,9 @@ class SettingsView(QWidget):
         self.graph_connect_button = QPushButton("Sign in with Microsoft")
         self.graph_sign_out_button = QPushButton("Sign out")
         self.deployment_setup_button = QPushButton("Advanced deployment setup…")
+        self.teams_integration_test_button = QPushButton("Teams integration test…")
         graph_actions.addWidget(self.deployment_setup_button)
+        graph_actions.addWidget(self.teams_integration_test_button)
         graph_actions.addWidget(self.graph_connect_button)
         graph_actions.addWidget(self.graph_sign_out_button)
         graph_layout.addLayout(graph_actions)
@@ -177,6 +180,9 @@ class SettingsView(QWidget):
         self.graph_connect_button.clicked.connect(self.graph_connect_requested.emit)
         self.graph_sign_out_button.clicked.connect(self.graph_sign_out_requested.emit)
         self.deployment_setup_button.clicked.connect(self.deployment_setup_requested.emit)
+        self.teams_integration_test_button.clicked.connect(
+            self.teams_integration_test_requested.emit
+        )
         self.exchange_connect_button.clicked.connect(self.exchange_connect_requested.emit)
         self.exchange_disconnect_button.clicked.connect(
             self.exchange_disconnect_requested.emit
@@ -332,6 +338,13 @@ class SettingsView(QWidget):
                 f"PIM eligibility read {'✓' if 'role_eligibility_read' in granted else '✕'} · "
                 f"remove {'✓' if 'role_eligibility_readwrite' in granted else '✕'}"
             )
+            rows.append(
+                "Optional Teams (not in default deployment registration): "
+                f"ChatMessage.Send {'✓' if 'teams_chat_message_send' in granted else '✕'} · "
+                f"Chat.ReadBasic {'✓' if 'teams_chat_read_basic' in granted else '✕'} · "
+                f"Chat.ReadWrite (cleanup) "
+                f"{'✓' if 'teams_chat_readwrite' in granted else '✕'}"
+            )
         self.graph_status.setText("\n".join(rows))
         if powershell_test:
             self.graph_auth_note.setText(_POWERSHELL_TEST_AUTH_NOTE)
@@ -358,6 +371,12 @@ class SettingsView(QWidget):
                 GraphConnectionState.CONNECTING,
             }
         )
+        teams_enabled = (
+            not powershell_test
+            and state is GraphConnectionState.CONNECTED
+            and session is not None
+        )
+        self.teams_integration_test_button.setEnabled(teams_enabled)
 
     def _update_enabled_state(self) -> None:
         external = self.external_radio.isChecked()
