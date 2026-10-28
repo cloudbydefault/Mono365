@@ -50,13 +50,18 @@ def _live(user_id: str) -> LiveUser:
     )
 
 
-def _discovery(live: LiveUser) -> UserEntraRoleDiscovery:
+def _discovery(
+    live: LiveUser,
+    *,
+    active_complete: bool = True,
+    eligible_complete: bool = True,
+) -> UserEntraRoleDiscovery:
     return discovery_from_live(
         live,
         active_roles=(),
         eligible_roles=(),
-        active_complete=True,
-        eligible_complete=True,
+        active_complete=active_complete,
+        eligible_complete=eligible_complete,
         active_error=None,
         eligible_error=None,
     )
@@ -389,6 +394,53 @@ def test_incomplete_compare_keeps_all_filter(qapp) -> None:
         )
     )
     assert view._difference_filter.currentText() == "All"
+    view.close()
+
+
+def test_incomplete_compare_after_success_resets_difference_filter_to_all(
+    qapp,
+) -> None:
+    view = _view_with_result(_sample_result())
+    assert view._difference_filter.currentText() == "Differences"
+    assert view._state_filter.currentText() == "Active + Eligible"
+    role_id = "55555555-5555-4555-8555-555555555555"
+    eligible_row = EntraRoleComparisonRow(
+        key=EntraRoleKey(role_id, EntraRoleState.ELIGIBLE, "/", ""),
+        display_name="Security Reader",
+        state=EntraRoleState.ELIGIBLE,
+        scope_label="Tenant",
+        scope_tooltip="directoryScopeId: /",
+        user1_present=RolePresence.MISSING,
+        user2_present=RolePresence.MEMBER,
+    )
+    u1 = _live("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
+    u2 = _live("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb")
+    incomplete = EntraRoleComparisonResult(
+        user1=_discovery(u1, active_complete=False),
+        user2=_discovery(u2),
+        rows=(eligible_row,),
+        common_count=0,
+        only_user1_count=0,
+        only_user2_count=1,
+        active_row_count=0,
+        eligible_row_count=1,
+        active_lane_complete=False,
+        eligible_lane_complete=True,
+        status_messages=("Active-role comparison incomplete: denied",),
+    )
+    view._compare_done(
+        RoleCompareCompletedPayload(
+            result=incomplete,
+            graph_generation=1,
+            tenant_id="tenant",
+            user1_object_id=u1.id,
+            user2_object_id=u2.id,
+            compare_token=2,
+        )
+    )
+    assert view._difference_filter.currentText() == "All"
+    assert view._state_filter.currentText() == "Active + Eligible"
+    assert view._table.rowCount() == 1
     view.close()
 
 
