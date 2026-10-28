@@ -292,13 +292,19 @@ class CompareEntraRolesView(QWidget):
             self._status.clear()
         self._summary.setText(summary_text(payload.result))
         if _comparison_lanes_fully_complete(payload.result):
-            differences_index = self._difference_filter.findText("Differences")
-            if differences_index >= 0:
-                self._difference_filter.blockSignals(True)
-                self._difference_filter.setCurrentIndex(differences_index)
-                self._difference_filter.blockSignals(False)
+            self._set_difference_filter("Differences")
+        else:
+            self._set_difference_filter("All")
         self._apply_filters()
         self._update_compare_enabled()
+
+    def _set_difference_filter(self, label: str) -> None:
+        index = self._difference_filter.findText(label)
+        if index < 0 or self._difference_filter.currentText() == label:
+            return
+        self._difference_filter.blockSignals(True)
+        self._difference_filter.setCurrentIndex(index)
+        self._difference_filter.blockSignals(False)
 
     def _compare_failed(self, message: str) -> None:
         self._user1.set_busy(False)
