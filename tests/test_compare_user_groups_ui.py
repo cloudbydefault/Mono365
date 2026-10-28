@@ -28,8 +28,10 @@ from mono365.ui.group_compare_state import CompareCompletedPayload, GroupCompare
 from mono365.ui.views.compare_user_groups import (
     COMPARE_TABLE_MIN_HEIGHT_PX,
     CompareUserGroupsView,
+    membership_presence_table_item,
 )
 from mono365.ui.views.tools import ToolsHubPage, ToolsView
+from mono365.ui.theme import COLORS, mix_hex
 
 
 @pytest.fixture(scope="module")
@@ -550,3 +552,253 @@ def test_user_change_clears_copy_selection(qapp) -> None:
     view._user1._on_text_edited("changed")
     view._on_user_selection_changed()
     assert not view._selected_group_ids
+
+
+def test_member_cell_uses_teal_semantic_styling(qapp) -> None:
+    from PyQt6.QtGui import QColor
+
+    item = membership_presence_table_item(GroupPresence.MEMBER, confirmed=True)
+    assert item.text().startswith("✓")
+    assert "Member" in item.text()
+    assert item.foreground().color().name() == QColor(COLORS["teal"]).name()
+
+
+def test_missing_cell_uses_danger_semantic_styling_when_confirmed(qapp) -> None:
+    from PyQt6.QtGui import QColor
+
+    item = membership_presence_table_item(GroupPresence.MISSING, confirmed=True)
+    assert item.text().startswith("−")
+    assert "Missing" in item.text()
+    assert item.foreground().color().name() == QColor(COLORS["danger"]).name()
+    expected_bg = mix_hex(COLORS["danger"], COLORS["background"], 0.14)
+    assert item.background().color().name() == QColor(expected_bg).name()
+
+
+def test_missing_cell_stays_muted_when_comparison_not_confirmed(qapp) -> None:
+    from PyQt6.QtGui import QColor
+
+    item = membership_presence_table_item(GroupPresence.MISSING, confirmed=False)
+    assert item.text() == "Missing"
+    assert "−" not in item.text()
+    assert item.foreground().color().name() == QColor(COLORS["muted"]).name()
+
+
+def test_common_group_shows_member_for_both_users(qapp) -> None:
+    from PyQt6.QtGui import QColor
+
+    view = _compare_view_with_rows(qapp, _synthetic_result_common_and_differences())
+    view._filter.setCurrentText("Common")
+    view._apply_filter("Common")
+    assert view._table.rowCount() >= 1
+    u1 = view._table.item(0, 3)
+    u2 = view._table.item(0, 4)
+    assert u1 is not None and u2 is not None
+    assert u1.text().startswith("✓")
+    assert u2.text().startswith("✓")
+    assert u1.foreground().color().name() == QColor(COLORS["teal"]).name()
+    view.close()
+
+
+def test_protected_missing_group_not_selectable(qapp) -> None:
+    from PyQt6.QtGui import QColor
+
+    view = _compare_view_with_rows(qapp, _synthetic_result_with_protected_difference())
+    row_index = _row_index_for_group(view, "Dynamic Sales")
+    select_item = view._table.item(row_index, 0)
+    assert select_item is not None
+    assert select_item.text() == "—"
+    assert not select_item.flags() & Qt.ItemFlag.ItemIsUserCheckable
+    copy_item = view._table.item(row_index, 5)
+    assert copy_item is not None
+    assert copy_item.foreground().color().name() == QColor(COLORS["warning"]).name()
+    view.close()
+
+
+def test_membership_colors_do_not_hide_select_checkbox(qapp) -> None:
+    from mono365.ui.compare_group_select_delegate import CompareGroupSelectDelegate
+
+    view = _copyable_compare_view(qapp)
+    select_item = view._table.item(0, 0)
+    assert select_item.flags() & Qt.ItemFlag.ItemIsUserCheckable
+    delegate = view._table.itemDelegateForColumn(0)
+    assert isinstance(delegate, CompareGroupSelectDelegate)
+    member_item = view._table.item(0, 3)
+    assert member_item.text().startswith("✓")
+    view.close()
+
+
+def test_complete_compare_defaults_to_differences_filter(qapp) -> None:
+    view = _copyable_compare_view(qapp)
+    assert view._filter.currentText() == "Differences"
+    assert view._table.rowCount() == 1
+    view.close()
+
+
+def test_differences_filter_hides_common_groups(qapp) -> None:
+    view = _compare_view_with_rows(qapp, _synthetic_result_common_and_differences())
+    view._apply_filter("Differences")
+    names = {
+        view._table.item(row, 1).text()
+        for row in range(view._table.rowCount())
+        if view._table.item(row, 1) is not None
+    }
+    assert "Shared Team" not in names
+    assert "Sales West" in names
+    view.close()
+
+
+def test_compare_table_readable_at_operator_sizes(qapp) -> None:
+    view = _compare_view_with_rows(qapp, _synthetic_result_common_and_differences())
+    for width, height in ((1050, 700), (1440, 900)):
+        view.resize(width, height)
+        view.show()
+        qapp.processEvents()
+        assert view._table.isVisible()
+        assert view._legend.isVisible()
+        assert view._table.columnWidth(1) > 120
+    view.close()
+
+
+def _row_index_for_group(view: CompareUserGroupsView, display_name: str) -> int:
+    for row in range(view._table.rowCount()):
+        item = view._table.item(row, 1)
+        if item is not None and item.text() == display_name:
+            return row
+    raise AssertionError(f"Group {display_name!r} not found")
+
+
+def _compare_view_with_rows(
+    qapp, result: GroupComparisonResult
+) -> CompareUserGroupsView:
+    view = CompareUserGroupsView()
+    session = MagicMock()
+    session.tenant_id = "tenant"
+    graph = MagicMock(session=session)
+    view.bind_services(graph, GroupCompareController(MagicMock(session=session)))
+    view.set_session_copy_policy(
+        allows_production=True,
+        graph_copy_available=True,
+        exchange_copy_available=False,
+        graph_generation=1,
+    )
+    view._user1.set_resolved(
+        LiveUser(
+            id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            display_name="User One",
+            user_principal_name="one@c.com",
+            mail=None,
+            account_enabled=True,
+            user_type="Member",
+        ),
+        input_token="one",
+    )
+    view._user2.set_resolved(
+        LiveUser(
+            id="bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+            display_name="User Two",
+            user_principal_name="two@c.com",
+            mail=None,
+            account_enabled=True,
+            user_type="Member",
+        ),
+        input_token="two",
+    )
+    view._compare_done(
+        CompareCompletedPayload(
+            result=result,
+            graph_generation=1,
+            tenant_id="tenant",
+            user1_object_id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            user2_object_id="bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+            compare_token=1,
+        )
+    )
+    return view
+
+
+def _synthetic_result_common_and_differences() -> GroupComparisonResult:
+    copyable = classify_group(
+        {
+            "id": "11111111-1111-4111-8111-111111111101",
+            "displayName": "Sales West",
+            "securityEnabled": True,
+            "mailEnabled": False,
+            "groupTypes": [],
+        }
+    )
+    common = classify_group(
+        {
+            "id": "22222222-2222-4222-8222-222222222222",
+            "displayName": "Shared Team",
+            "securityEnabled": True,
+            "mailEnabled": False,
+            "groupTypes": [],
+        }
+    )
+    u1 = membership_set_from_live(
+        LiveUser(
+            id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            display_name="User One",
+            user_principal_name="one@c.com",
+            mail=None,
+            account_enabled=True,
+            user_type="Member",
+        ),
+        (copyable, common),
+        membership_complete=True,
+        metadata_complete=True,
+    )
+    u2 = membership_set_from_live(
+        LiveUser(
+            id="bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+            display_name="User Two",
+            user_principal_name="two@c.com",
+            mail=None,
+            account_enabled=True,
+            user_type="Member",
+        ),
+        (common,),
+        membership_complete=True,
+        metadata_complete=True,
+    )
+    return compare_group_memberships(u1, u2)
+
+
+def _synthetic_result_with_protected_difference() -> GroupComparisonResult:
+    dynamic = classify_group(
+        {
+            "id": "33333333-3333-4333-8333-333333333333",
+            "displayName": "Dynamic Sales",
+            "membershipRule": "user.department -eq 'Sales'",
+            "securityEnabled": True,
+            "mailEnabled": False,
+            "groupTypes": [],
+        }
+    )
+    u1 = membership_set_from_live(
+        LiveUser(
+            id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            display_name="User One",
+            user_principal_name="one@c.com",
+            mail=None,
+            account_enabled=True,
+            user_type="Member",
+        ),
+        (dynamic,),
+        membership_complete=True,
+        metadata_complete=True,
+    )
+    u2 = membership_set_from_live(
+        LiveUser(
+            id="bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+            display_name="User Two",
+            user_principal_name="two@c.com",
+            mail=None,
+            account_enabled=True,
+            user_type="Member",
+        ),
+        (),
+        membership_complete=True,
+        metadata_complete=True,
+    )
+    return compare_group_memberships(u1, u2)

@@ -40,8 +40,11 @@ from mono365.ui.compare_group_select_delegate import (
     CompareGroupSelectDelegate,
 )
 from mono365.ui.live_user_picker import LiveUserPicker
-from mono365.ui.theme import COLORS
+from mono365.ui.theme import COLORS, mix_hex
 from mono365.ui.widgets import PageHeader
+
+_MEMBERSHIP_DANGER_MUTED = mix_hex(COLORS["danger"], COLORS["background"], 0.14)
+_COPY_RESTRICTED_MUTED = mix_hex(COLORS["warning"], COLORS["background"], 0.16)
 
 _GROUP_ID_ROLE = Qt.ItemDataRole.UserRole + 1
 COMPARE_TABLE_MIN_HEIGHT_PX = 300
@@ -150,6 +153,11 @@ class CompareUserGroupsView(QWidget):
         summary_filter_row.addWidget(QLabel("Show"))
         summary_filter_row.addWidget(self._filter)
 
+        self._legend = QLabel()
+        self._legend.setObjectName("Muted")
+        self._legend.setTextFormat(Qt.TextFormat.RichText)
+        self._legend.setText(_membership_legend_html())
+
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 22, 24, 24)
         layout.setSpacing(8)
@@ -159,6 +167,7 @@ class CompareUserGroupsView(QWidget):
         layout.addWidget(self._status)
         layout.addWidget(self._copy_permission_note)
         layout.addLayout(summary_filter_row)
+        layout.addWidget(self._legend)
         layout.addWidget(self._table, 1)
         layout.addLayout(copy_row)
 
@@ -353,7 +362,18 @@ class CompareUserGroupsView(QWidget):
             f"Only User 2: {payload.result.only_user2_count} · "
             f"Protected / non-copyable: {payload.result.protected_count}"
         )
-        self._apply_filter(self._filter.currentText())
+        if payload.result.complete and not payload.result.incomplete_message:
+            differences_index = self._filter.findText("Differences")
+            if differences_index >= 0:
+                self._filter.blockSignals(True)
+                self._filter.setCurrentIndex(differences_index)
+                self._filter.blockSignals(False)
+                filter_label = "Differences"
+            else:
+                filter_label = self._filter.currentText()
+        else:
+            filter_label = self._filter.currentText()
+        self._apply_filter(filter_label)
         self._update_compare_enabled()
 
     def _compare_failed(self, message: str) -> None:
@@ -488,6 +508,7 @@ class CompareUserGroupsView(QWidget):
             gid for gid in self._selected_group_ids if gid.casefold() in visible_ids
         }
         policy = self._copy_policy_kwargs()
+        confirmed = self._result is not None and self._result.complete
         for index, row in enumerate(rows):
             selectable = _row_selectable(row, **policy)
             select_item = QTableWidgetItem()
@@ -517,24 +538,73 @@ class CompareUserGroupsView(QWidget):
             self._table.setItem(index, 1, QTableWidgetItem(row.display_name))
             self._table.setItem(index, 2, QTableWidgetItem(row.status_label))
             self._table.setItem(
-                index, 3, QTableWidgetItem(membership_presence_label(row.in_user1))
-            )
-            self._table.setItem(
-                index, 4, QTableWidgetItem(membership_presence_label(row.in_user2))
+                index,
+                3,
+                membership_presence_table_item(row.in_user1, confirmed=confirmed),
             )
             self._table.setItem(
                 index,
-                5,
-                QTableWidgetItem(
-                    _copy_column_text(
-                        row,
-                        exchange_connected=self._exchange_copy_available,
-                    )
-                ),
+                4,
+                membership_presence_table_item(row.in_user2, confirmed=confirmed),
             )
+            copy_item = QTableWidgetItem(
+                _copy_column_text(
+                    row,
+                    exchange_connected=self._exchange_copy_available,
+                )
+            )
+            _style_copy_status_item(copy_item, row)
+            self._table.setItem(index, 5, copy_item)
         self._table.blockSignals(False)
         self._populating_table = False
         self._update_copy_buttons()
+
+
+def _membership_legend_html() -> str:
+    return (
+        f'<span style="color:{COLORS["teal"]};">✓ Member</span>'
+        f' · <span style="color:{COLORS["danger"]};">− Missing</span>'
+        f' · <span style="color:{COLORS["warning"]};">Restricted</span>'
+        " copy status (protected / privileged / non-copyable)"
+    )
+
+
+def membership_presence_table_item(
+    presence: GroupPresence,
+    *,
+    confirmed: bool,
+) -> QTableWidgetItem:
+    label = membership_presence_label(presence)
+    if presence is GroupPresence.MEMBER:
+        item = QTableWidgetItem(f"✓ {label}")
+        item.setForeground(QColor(COLORS["teal"]))
+        item.setBackground(QColor(COLORS["teal_muted"]))
+        item.setToolTip("Direct member for this user.")
+    elif confirmed:
+        item = QTableWidgetItem(f"− {label}")
+        item.setForeground(QColor(COLORS["danger"]))
+        item.setBackground(QColor(_MEMBERSHIP_DANGER_MUTED))
+        item.setToolTip("Not a direct member for this user.")
+    else:
+        item = QTableWidgetItem(label)
+        item.setForeground(QColor(COLORS["muted"]))
+        item.setToolTip(
+            "Comparison incomplete; a Missing label may not reflect a verified absence."
+        )
+    item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+    return item
+
+
+def _style_copy_status_item(item: QTableWidgetItem, row: GroupComparisonRow) -> None:
+    if not _row_is_protected(row):
+        return
+    item.setForeground(QColor(COLORS["warning"]))
+    item.setBackground(QColor(_COPY_RESTRICTED_MUTED))
+    tip = row.protection_reason or "Restricted or non-copyable for membership copy."
+    if item.toolTip():
+        item.setToolTip(f"{item.toolTip()} · {tip}")
+    else:
+        item.setToolTip(tip)
 
 
 def _has_exchange_difference_rows(result: GroupComparisonResult) -> bool:

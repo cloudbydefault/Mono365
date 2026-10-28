@@ -35,13 +35,13 @@ BUILT_INFO_PLIST = REPO_ROOT / "dist" / "Mono365.app" / "Contents" / "Info.plist
 
 
 def test_version_is_release_candidate() -> None:
-    assert __version__ == "0.27.0-rc.1"
+    assert __version__ == "0.27.0-rc.2"
 
 
 def test_macos_spec_bundle_metadata() -> None:
     spec = SPEC_PATH.read_text(encoding="utf-8")
     assert '"CFBundleShortVersionString": "0.27.0"' in spec
-    assert '"CFBundleVersion": "1"' in spec
+    assert '"CFBundleVersion": "2"' in spec
     assert '"CFBundleVersion": "0.27.0-rc.1"' not in spec
     assert "PyQt6.QtSvg" in spec
     assert "mono365/resources/icons/ui" in spec
@@ -78,8 +78,8 @@ def test_built_macos_app_info_plist_bundle_metadata() -> None:
         pytest.skip("Built Mono365.app is not present (run scripts/build_macos.sh locally)")
     info = plistlib.loads(BUILT_INFO_PLIST.read_bytes())
     assert info["CFBundleShortVersionString"] == "0.27.0"
-    assert info["CFBundleVersion"] == "1"
-    assert __version__ == "0.27.0-rc.1"
+    assert info["CFBundleVersion"] == "2"
+    assert __version__ == "0.27.0-rc.2"
 
 
 def test_source_tree_package_data_root() -> None:
@@ -173,7 +173,7 @@ def test_packaging_smoke_helper_resolves_resources(
     code = _run_packaging_smoke(qapp, window)
     assert code == 0
     payload = json.loads(result.read_text(encoding="utf-8"))
-    assert payload["version"] == "0.27.0-rc.1"
+    assert payload["version"] == "0.27.0-rc.2"
     assert payload["settings_visible"] is True
     assert payload["resources"]["bootstrap_exists"] is True
     assert payload["resources"]["worker_exists"] is True
