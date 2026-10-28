@@ -17,7 +17,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from mono365.graph.capabilities import GraphCapability
+
 from mono365.graph.models import LiveUser
 from mono365.graph.session import GraphSessionService
 from mono365.tools.role_compare import (
@@ -27,7 +27,6 @@ from mono365.tools.role_compare import (
     RolePresence,
     entra_role_state_label,
     filter_comparison_rows,
-    role_presence_label,
     summary_text,
 )
 from mono365.ui.live_user_picker import LiveUserPicker
@@ -37,7 +36,11 @@ from mono365.ui.role_compare_state import (
     RoleCompareCompletedPayload,
     UserResolvePayload,
 )
-from mono365.ui.theme import COLORS
+from mono365.ui.theme import COLORS, mix_hex
+
+_ROLE_PRESENCE_DANGER_MUTED = mix_hex(COLORS["danger"], COLORS["background"], 0.14)
+_STATE_ACTIVE_MUTED = mix_hex(COLORS["accent"], COLORS["background"], 0.12)
+_STATE_ELIGIBLE_MUTED = mix_hex(COLORS["warning"], COLORS["background"], 0.14)
 
 ROLE_COMPARE_TABLE_MIN_HEIGHT_PX = 300
 
@@ -126,6 +129,11 @@ class CompareEntraRolesView(QWidget):
         filter_row.addWidget(QLabel("State"))
         filter_row.addWidget(self._state_filter)
 
+        self._legend = QLabel()
+        self._legend.setObjectName("Muted")
+        self._legend.setTextFormat(Qt.TextFormat.RichText)
+        self._legend.setText(_role_compare_legend_html())
+
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 22, 24, 24)
         layout.setSpacing(8)
@@ -135,6 +143,7 @@ class CompareEntraRolesView(QWidget):
         layout.addWidget(self._status)
         layout.addWidget(self._capability_note)
         layout.addLayout(filter_row)
+        layout.addWidget(self._legend)
         layout.addWidget(self._table, 1)
 
         self._user1.resolve_requested.connect(lambda t: self._resolve(1, t))
@@ -282,6 +291,12 @@ class CompareEntraRolesView(QWidget):
         else:
             self._status.clear()
         self._summary.setText(summary_text(payload.result))
+        if _comparison_lanes_fully_complete(payload.result):
+            differences_index = self._difference_filter.findText("Differences")
+            if differences_index >= 0:
+                self._difference_filter.blockSignals(True)
+                self._difference_filter.setCurrentIndex(differences_index)
+                self._difference_filter.blockSignals(False)
         self._apply_filters()
         self._update_compare_enabled()
 
@@ -343,23 +358,107 @@ class CompareEntraRolesView(QWidget):
         self._populate_table(rows)
 
     def _populate_table(self, rows: tuple[EntraRoleComparisonRow, ...]) -> None:
+        active_confirmed = (
+            self._result is not None and self._result.active_lane_complete
+        )
+        eligible_confirmed = (
+            self._result is not None and self._result.eligible_lane_complete
+        )
         self._table.setRowCount(len(rows))
         for index, row in enumerate(rows):
+            lane_confirmed = (
+                active_confirmed
+                if row.state is EntraRoleState.ACTIVE
+                else eligible_confirmed
+            )
             role_item = QTableWidgetItem(row.display_name)
-            state_item = QTableWidgetItem(entra_role_state_label(row.state))
-            if row.state is EntraRoleState.ELIGIBLE:
-                state_item.setForeground(QColor(COLORS["muted"]))
+            self._table.setItem(index, 0, role_item)
+            self._table.setItem(index, 1, _state_table_item(row.state))
             scope_item = QTableWidgetItem(row.scope_label)
             scope_item.setToolTip(row.scope_tooltip)
-            user1_item = QTableWidgetItem(role_presence_label(row.user1_present))
-            user2_item = QTableWidgetItem(role_presence_label(row.user2_present))
-            if row.is_difference:
-                if row.user1_present is RolePresence.MEMBER:
-                    user1_item.setForeground(QColor(COLORS["accent"]))
-                if row.user2_present is RolePresence.MEMBER:
-                    user2_item.setForeground(QColor(COLORS["accent"]))
-            self._table.setItem(index, 0, role_item)
-            self._table.setItem(index, 1, state_item)
             self._table.setItem(index, 2, scope_item)
-            self._table.setItem(index, 3, user1_item)
-            self._table.setItem(index, 4, user2_item)
+            self._table.setItem(
+                index,
+                3,
+                role_presence_table_item(
+                    row.user1_present,
+                    row.state,
+                    lane_confirmed=lane_confirmed,
+                ),
+            )
+            self._table.setItem(
+                index,
+                4,
+                role_presence_table_item(
+                    row.user2_present,
+                    row.state,
+                    lane_confirmed=lane_confirmed,
+                ),
+            )
+
+
+def _comparison_lanes_fully_complete(result: EntraRoleComparisonResult) -> bool:
+    return (
+        result.active_lane_complete
+        and result.eligible_lane_complete
+        and not result.status_messages
+    )
+
+
+def _role_compare_legend_html() -> str:
+    return (
+        f'<span style="color:{COLORS["teal"]};">✓ Active</span>'
+        f' · <span style="color:{COLORS["teal"]};">✓ Eligible</span>'
+        f' · <span style="color:{COLORS["danger"]};">− Missing</span>'
+        f' · State: <span style="color:{COLORS["accent"]};">Active</span>'
+        f' · <span style="color:{COLORS["warning"]};">Eligible</span>'
+    )
+
+
+def _state_table_item(state: EntraRoleState) -> QTableWidgetItem:
+    item = QTableWidgetItem(entra_role_state_label(state))
+    if state is EntraRoleState.ACTIVE:
+        item.setForeground(QColor(COLORS["accent"]))
+        item.setBackground(QColor(_STATE_ACTIVE_MUTED))
+        item.setToolTip("Direct Active directory role assignment.")
+    else:
+        item.setForeground(QColor(COLORS["warning"]))
+        item.setBackground(QColor(_STATE_ELIGIBLE_MUTED))
+        item.setToolTip("PIM eligibility — not necessarily activated.")
+    return item
+
+
+def role_presence_table_item(
+    presence: RolePresence,
+    state: EntraRoleState,
+    *,
+    lane_confirmed: bool,
+) -> QTableWidgetItem:
+    if presence is RolePresence.MEMBER:
+        label = "Active" if state is EntraRoleState.ACTIVE else "Eligible"
+        item = QTableWidgetItem(f"✓ {label}")
+        item.setForeground(QColor(COLORS["teal"]))
+        item.setBackground(QColor(COLORS["teal_muted"]))
+        if state is EntraRoleState.ACTIVE:
+            item.setToolTip("Current direct Active assignment for this user.")
+        else:
+            item.setToolTip(
+                "Current PIM eligibility for this user (not necessarily activated)."
+            )
+    elif lane_confirmed:
+        item = QTableWidgetItem("− Missing")
+        item.setForeground(QColor(COLORS["danger"]))
+        item.setBackground(QColor(_ROLE_PRESENCE_DANGER_MUTED))
+        item.setToolTip(
+            "This user does not have this role in the "
+            f"{entra_role_state_label(state)} lane."
+        )
+    else:
+        item = QTableWidgetItem("Missing")
+        item.setForeground(QColor(COLORS["muted"]))
+        item.setToolTip(
+            f"{entra_role_state_label(state)} discovery incomplete; "
+            "absence may not be verified."
+        )
+    item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+    return item
