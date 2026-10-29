@@ -11,15 +11,16 @@ from mono365.graph.errors import GraphRequestError
 from mono365.graph.models import GraphSession
 from mono365.graph.session import GraphSessionService
 from mono365.teams.destination import TeamsDestination
+from mono365.teams.discovery import TeamsDestinationDiscoveryResult
 from mono365.teams.integration import (
     TeamsDestinationSessionError,
     discover_operator_self_chat,
+    discover_test_user_one_to_one_chat,
     destination_matches_session,
     graph_error_message,
     send_checkpoint_test_message,
 )
 from mono365.teams.messaging import TeamsGraphClient
-from mono365.teams.self_chat import SelfChatDiscoveryResult
 
 
 class _TeamsSignals(QObject):
@@ -84,20 +85,45 @@ class TeamsIntegrationController(QObject):
         self._pool = thread_pool or QThreadPool.globalInstance()
         self._workers: set[_TeamsWorker] = set()
         self._destination: TeamsDestination | None = None
+        self._send_in_flight = False
 
     @property
     def verified_destination(self) -> TeamsDestination | None:
         return self._destination
 
+    @property
+    def send_in_flight(self) -> bool:
+        return self._send_in_flight
+
     def clear_destination(self) -> None:
         self._destination = None
 
     def discover_self_chat(self) -> None:
+        self._start_discovery(
+            lambda client, session: discover_operator_self_chat(client, session)
+        )
+
+    def discover_test_user_chat(self, test_user_upn: str) -> None:
+        upn = test_user_upn.strip()
+
+        def operation(client: TeamsGraphClient, session: GraphSession):
+            return discover_test_user_one_to_one_chat(
+                client,
+                session,
+                test_user_upn=upn,
+            )
+
+        self._start_discovery(operation)
+
+    def _start_discovery(
+        self,
+        operation: Callable[[TeamsGraphClient, GraphSession], TeamsDestinationDiscoveryResult],
+    ) -> None:
         session = self._require_session()
         auth = self._require_auth()
         generation = self._service.generation
         worker = _TeamsWorker(
-            lambda: discover_operator_self_chat(TeamsGraphClient(auth), session),
+            lambda: operation(TeamsGraphClient(auth), session),
             session_generation=generation,
         )
         worker.signals.completed.connect(self._discovery_done)
@@ -106,6 +132,8 @@ class TeamsIntegrationController(QObject):
         self._pool.start(worker)
 
     def send_test_message(self) -> None:
+        if self._send_in_flight:
+            raise ValueError("A test message send is already in progress.")
         destination = self._destination
         if destination is None:
             raise ValueError("Discover a verified destination before sending.")
@@ -117,6 +145,7 @@ class TeamsIntegrationController(QObject):
             raise ValueError(str(error)) from error
         auth = self._require_auth()
         generation = self._service.generation
+        self._send_in_flight = True
         worker = _TeamsWorker(
             lambda: send_checkpoint_test_message(
                 TeamsGraphClient(auth),
@@ -126,7 +155,7 @@ class TeamsIntegrationController(QObject):
             session_generation=generation,
         )
         worker.signals.completed.connect(self._send_done)
-        worker.signals.failed.connect(self._failed)
+        worker.signals.failed.connect(self._send_failed)
         self._workers.add(worker)
         self._pool.start(worker)
 
@@ -141,7 +170,7 @@ class TeamsIntegrationController(QObject):
         if generation != self._service.generation:
             self._destination = None
             return
-        assert isinstance(value, SelfChatDiscoveryResult)
+        assert isinstance(value, TeamsDestinationDiscoveryResult)
         if value.destination is not None:
             self._destination = value.destination
         else:
@@ -151,10 +180,20 @@ class TeamsIntegrationController(QObject):
     @pyqtSlot(object, object, int)
     def _send_done(self, worker: _TeamsWorker, value: object, generation: int) -> None:
         self._workers.discard(worker)
+        self._send_in_flight = False
         if generation != self._service.generation:
             self._destination = None
             return
         self.send_completed.emit(value)
+
+    @pyqtSlot(object, str, int)
+    def _send_failed(self, worker: _TeamsWorker, message: str, generation: int) -> None:
+        self._workers.discard(worker)
+        self._send_in_flight = False
+        if generation != self._service.generation:
+            self._destination = None
+            return
+        self.operation_failed.emit(message)
 
     @pyqtSlot(object, str, int)
     def _failed(self, worker: _TeamsWorker, message: str, generation: int) -> None:

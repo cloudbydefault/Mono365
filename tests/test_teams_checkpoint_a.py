@@ -23,7 +23,7 @@ from mono365.graph.auth_mode import AuthProvider
 from mono365.teams.destination import TeamsDestination, TeamsDestinationKind
 from mono365.teams.integration import discover_operator_self_chat, send_checkpoint_test_message
 from mono365.teams.messaging import CHECKPOINT_A_TEST_MESSAGE, TeamsGraphClient
-from mono365.teams.self_chat import SelfChatDiscoveryStatus
+from mono365.teams.discovery import TeamsDestinationDiscoveryStatus
 
 
 @pytest.fixture(scope="module")
@@ -128,7 +128,7 @@ def test_discover_operator_self_chat_with_fake_graph() -> None:
     )
     client = TeamsGraphClient(auth, http=http)
     result = discover_operator_self_chat(client, _session())
-    assert result.status is SelfChatDiscoveryStatus.FOUND
+    assert result.status is TeamsDestinationDiscoveryStatus.FOUND
     assert result.destination is not None
     assert "self@thread" in result.destination.chat_id
     assert any("/members" in url for _, url in http.calls)
@@ -143,6 +143,7 @@ def test_send_checkpoint_test_message_returns_message_id() -> None:
                 200,
                 {"id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"},
             ),
+            _FakeResponse(200, {"id": "19:self@thread.v2", "chatType": "oneOnOne"}),
             _FakeResponse(
                 200,
                 {"value": [{"userId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"}]},

@@ -45,16 +45,15 @@ Mono365 does **not** assume the Teams client “chat with yourself” UI maps to
 Discovery algorithm:
 
 1. `GET /me` with **`User.Read`** (`SIGN_IN` capability) — confirm operator object ID matches the signed-in session.
-2. `GET /me/chats` (paginated; `@odata.nextLink` validated and rebuilt on `graph.microsoft.com` only).
-3. For each `oneOnOne` candidate, **`GET /chats/{chat-id}/members`** (paginated) — authoritative membership.
-4. Accept only when every member exposes **`userId`** (never opaque `conversationMember.id`) and all resolve to the operator.
-5. Reject group chats, peer 1:1 chats, missing `userId`, ambiguous multiple matches, or incomplete membership pages.
+2. `GET /me/chats` (paginated; `@odata.nextLink` validated and rebuilt on `graph.microsoft.com` only). Incomplete chat lists never produce a verified destination.
+3. For each `oneOnOne` candidate, **`GET /chats/{chat-id}/members`** (paginated). Incomplete member pages never produce a verified destination.
+4. Accept self-chat only when every member exposes **`userId`** and all resolve to the operator.
 
-Expanded `$expand=members` from chat list is **not** used for verification (Graph may return incomplete membership).
+**Alternative (Checkpoint A):** resolve an exact test user UPN with **`User.Read.All`**, then locate an existing **one-on-one** chat whose authoritative membership is exactly the operator and that user. If none exists, Mono365 instructs the operator to create the chat manually in Teams (no `Chat.Create`).
 
-If no verified self-chat is found, the UI reports **unsupported/unavailable** and does **not** fall back to another chat, channel, or coworker.
+Diagnostic results distinguish no chats, no qualifying match, incomplete membership, pagination limits, and Graph authorization failures (without exposing chat or object identifiers).
 
-Before every test send, Mono365 re-checks tenant, operator identity, and chat membership. Verified destinations are cleared when the Graph session generation changes.
+Before every test send, Mono365 re-checks tenant, operator identity, chat type, and full membership. The UI shows both participants and requires explicit confirmation.
 
 Live validation against Microsoft 365 is required in your tenant (Checkpoint A manual step after merge).
 

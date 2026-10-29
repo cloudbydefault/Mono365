@@ -27,7 +27,7 @@ from mono365.teams.messaging import (
     TeamsGraphClient,
     safe_graph_url_from_next_link,
 )
-from mono365.teams.self_chat import MemberVerificationStatus, verify_self_chat_members
+from mono365.teams.membership import MemberVerificationStatus, verify_self_chat_members
 from mono365.ui.main_window import MainWindow
 
 
@@ -213,16 +213,26 @@ def test_send_checkpoint_rejects_non_dummy_payload_via_client() -> None:
         )
 
 
+def _send_preflight_responses(
+    *,
+    chat_type: str = "oneOnOne",
+) -> list[_FakeResponse]:
+    return [
+        _FakeResponse(200, {"id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"}),
+        _FakeResponse(200, {"id": "19:self@thread.v2", "chatType": chat_type}),
+        _FakeResponse(
+            200,
+            {"value": [{"userId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"}]},
+        ),
+    ]
+
+
 def test_post_body_contains_only_checkpoint_dummy_message() -> None:
     auth = MagicMock()
     auth.acquire_access_token.return_value = "token"
     http = _FakeHttp(
-        [
-            _FakeResponse(
-                200,
-                {"id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"},
-            ),
-            _FakeResponse(200, {"value": [{"userId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"}]}),
+        _send_preflight_responses()
+        + [
             _FakeResponse(201, {"id": "message-id-123"}, headers={"request-id": "req"}),
         ]
     )
@@ -247,12 +257,8 @@ def test_http_201_missing_message_id_raises() -> None:
     auth = MagicMock()
     auth.acquire_access_token.return_value = "token"
     http = _FakeHttp(
-        [
-            _FakeResponse(
-                200,
-                {"id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"},
-            ),
-            _FakeResponse(200, {"value": [{"userId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"}]}),
+        _send_preflight_responses()
+        + [
             _FakeResponse(201, {}, headers={"request-id": "req"}),
         ]
     )
@@ -331,10 +337,8 @@ def test_membership_change_before_send_rejected() -> None:
     auth.acquire_access_token.return_value = "token"
     http = _FakeHttp(
         [
-            _FakeResponse(
-                200,
-                {"id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"},
-            ),
+            _FakeResponse(200, {"id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"}),
+            _FakeResponse(200, {"id": "19:self@thread.v2", "chatType": "oneOnOne"}),
             _FakeResponse(
                 200,
                 {

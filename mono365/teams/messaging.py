@@ -29,10 +29,54 @@ from mono365.graph.errors import (
     GraphRequestError,
 )
 from mono365.teams.destination import TeamsDestination
-from mono365.teams.self_chat import parse_member_page
 
 
 MAX_TEAMS_CHAT_LIST_PAGES = 5
+
+
+@dataclass(frozen=True, slots=True)
+class TeamsGraphUser:
+    id: str
+    display_name: str | None
+    user_principal_name: str | None
+    user_type: str | None
+    external_user_state: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class PaginatedCollectionResult:
+    items: tuple[Any, ...]
+    complete: bool
+
+
+def parse_member_page(
+    payload: Mapping[str, object],
+) -> tuple[tuple[dict[str, Any], ...], str | None]:
+    values = payload.get("value")
+    if not isinstance(values, list):
+        return (), None
+    members: list[dict[str, Any]] = []
+    for item in values:
+        if isinstance(item, dict):
+            members.append(item)
+    next_link = payload.get("@odata.nextLink")
+    if isinstance(next_link, str) and next_link.strip():
+        return tuple(members), next_link.strip()
+    return tuple(members), None
+
+
+def parse_chat_page(payload: Mapping[str, object]) -> tuple[tuple[dict[str, Any], ...], str | None]:
+    values = payload.get("value")
+    if not isinstance(values, list):
+        return (), None
+    chats: list[dict[str, Any]] = []
+    for item in values:
+        if isinstance(item, dict):
+            chats.append(item)
+    next_link = payload.get("@odata.nextLink")
+    if isinstance(next_link, str) and next_link.strip():
+        return tuple(chats), next_link.strip()
+    return tuple(chats), None
 
 
 CHECKPOINT_A_TEST_MESSAGE = (
@@ -106,6 +150,28 @@ class TeamsGraphClient:
             params={"$select": "id,displayName,userPrincipalName"},
         )
 
+    def list_operator_chats(self) -> PaginatedCollectionResult:
+        collected: list[dict[str, Any]] = []
+        next_link: str | None = None
+        pages = 0
+        complete = True
+        while pages < self._max_chat_list_pages:
+            pages += 1
+            if next_link:
+                payload = self._get_absolute(
+                    safe_graph_url_from_next_link(next_link),
+                    capability=GraphCapability.TEAMS_CHAT_READ_BASIC,
+                )
+            else:
+                payload = self.list_operator_chats_page()
+            chats, next_link = parse_chat_page(payload)
+            collected.extend(chats)
+            if not next_link:
+                break
+        if next_link:
+            complete = False
+        return PaginatedCollectionResult(items=tuple(collected), complete=complete)
+
     def list_operator_chats_page(
         self,
         *,
@@ -122,10 +188,69 @@ class TeamsGraphClient:
             params={"$top": "50"},
         )
 
+    def get_chat(self, chat_id: str) -> dict[str, Any]:
+        encoded = quote(chat_id.strip(), safe="")
+        return self._get(
+            f"/chats/{encoded}",
+            capability=GraphCapability.TEAMS_CHAT_READ_BASIC,
+            params={"$select": "id,chatType"},
+        )
+
+    def resolve_user_by_exact_upn(
+        self,
+        upn: str,
+    ) -> tuple[TeamsGraphUser, ...] | None:
+        escaped = upn.replace("'", "''")
+        payload = self._get(
+            "/users",
+            capability=GraphCapability.USERS_READ,
+            params={
+                "$filter": f"userPrincipalName eq '{escaped}'",
+                "$select": "id,displayName,userPrincipalName,userType,externalUserState",
+                "$top": "2",
+            },
+        )
+        values = payload.get("value")
+        if not isinstance(values, list):
+            return None
+        users: list[TeamsGraphUser] = []
+        for item in values:
+            if not isinstance(item, dict):
+                continue
+            user_id = item.get("id")
+            if not isinstance(user_id, str) or not user_id.strip():
+                continue
+            users.append(
+                TeamsGraphUser(
+                    id=user_id.strip(),
+                    display_name=(
+                        str(item.get("displayName")).strip()
+                        if item.get("displayName")
+                        else None
+                    ),
+                    user_principal_name=(
+                        str(item.get("userPrincipalName")).strip()
+                        if item.get("userPrincipalName")
+                        else None
+                    ),
+                    user_type=(
+                        str(item.get("userType")).strip()
+                        if item.get("userType")
+                        else None
+                    ),
+                    external_user_state=(
+                        str(item.get("externalUserState")).strip()
+                        if item.get("externalUserState")
+                        else None
+                    ),
+                )
+            )
+        return tuple(users)
+
     def list_chat_members(
         self,
         chat_id: str,
-    ) -> tuple[Mapping[str, object], ...]:
+    ) -> PaginatedCollectionResult:
         if not chat_id.strip():
             raise ValueError("Chat identifier is required.")
         encoded = quote(chat_id.strip(), safe="")
@@ -133,6 +258,7 @@ class TeamsGraphClient:
         collected: list[Mapping[str, object]] = []
         next_link: str | None = None
         pages = 0
+        complete = True
         while pages < self._max_member_pages:
             pages += 1
             if next_link:
@@ -150,7 +276,9 @@ class TeamsGraphClient:
             collected.extend(members)
             if not next_link:
                 break
-        return tuple(collected)
+        if next_link:
+            complete = False
+        return PaginatedCollectionResult(items=tuple(collected), complete=complete)
 
     def send_checkpoint_test_message(
         self,
