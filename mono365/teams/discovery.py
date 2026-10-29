@@ -17,6 +17,10 @@ from mono365.teams.membership import (
     verify_self_chat_members,
 )
 from mono365.teams.messaging import PaginatedCollectionResult, TeamsGraphClient, TeamsGraphUser
+from mono365.teams.operator_identity import (
+    TeamsOperatorIdentityError,
+    operator_object_id_from_me_profile,
+)
 
 
 class TeamsDiscoveryDiagnostic(str, Enum):
@@ -68,18 +72,19 @@ def _operator_identity(
             chats_examined=0,
         )
     profile = client.get_me_profile()
-    operator_id = str(profile.get("id") or operator.object_id or "").strip()
-    operator_upn = str(
-        profile.get("userPrincipalName") or operator.user_principal_name or ""
-    ).strip()
-    if operator_id.casefold() != operator.object_id.casefold():
+    try:
+        operator_id = operator_object_id_from_me_profile(profile, session)
+    except TeamsOperatorIdentityError as error:
         return TeamsDestinationDiscoveryResult(
             status=TeamsDestinationDiscoveryStatus.UNSUPPORTED,
             diagnostic=TeamsDiscoveryDiagnostic.SESSION_MISMATCH,
             destination=None,
-            detail="Operator identity from Graph does not match the signed-in session.",
+            detail=str(error),
             chats_examined=0,
         )
+    operator_upn = str(
+        profile.get("userPrincipalName") or operator.user_principal_name or ""
+    ).strip()
     return operator_id, operator_upn, operator.display_name
 
 

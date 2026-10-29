@@ -30,7 +30,10 @@ from mono365.teams.discovery import (
 )
 from mono365.teams.integration import TeamsCheckpointSendResult
 from mono365.teams.messaging import CHECKPOINT_A_TEST_MESSAGE
-from mono365.ui.teams_integration_state import TeamsIntegrationController
+from mono365.ui.teams_integration_state import (
+    TeamsDiscoveryMode,
+    TeamsIntegrationController,
+)
 
 
 class TeamsIntegrationTestDialog(QDialog):
@@ -89,7 +92,10 @@ class TeamsIntegrationTestDialog(QDialog):
         self._test_user_upn.setEnabled(False)
         test_user_row.addWidget(self._test_user_upn, stretch=1)
         layout.addLayout(test_user_row)
-        self._test_user_mode.toggled.connect(self._test_user_upn.setEnabled)
+        self._test_user_mode.toggled.connect(self._on_test_user_mode_toggled)
+        self._self_mode.toggled.connect(self._on_verification_inputs_changed)
+        self._test_user_mode.toggled.connect(self._on_verification_inputs_changed)
+        self._test_user_upn.textChanged.connect(self._on_verification_inputs_changed)
 
         self._destination = QLabel("Destination: not verified yet.")
         self._destination.setWordWrap(True)
@@ -161,25 +167,44 @@ class TeamsIntegrationTestDialog(QDialog):
         else:
             self._operator.setText(f"Tenant: {self._session.tenant_id}")
 
+    def _on_test_user_mode_toggled(self, enabled: bool) -> None:
+        self._test_user_upn.setEnabled(enabled and not self._busy)
+
+    def _on_verification_inputs_changed(self, *_args) -> None:
+        if self._busy:
+            return
+        self._controller.invalidate_verification()
+        self._destination.setText("Destination: not verified yet.")
+        self._send_button.setEnabled(False)
+
     def _start_discovery(self) -> None:
         if self._busy:
             return
-        self._controller.clear_destination()
+        if self._test_user_mode.isChecked():
+            mode = TeamsDiscoveryMode.TEST_USER_ONE_TO_ONE
+            upn = self._test_user_upn.text()
+        else:
+            mode = TeamsDiscoveryMode.OPERATOR_SELF_CHAT
+            upn = ""
+        context = self._controller.begin_discovery(mode=mode, test_user_upn=upn)
         self._destination.setText("Destination: verifying…")
         self._send_button.setEnabled(False)
-        if self._test_user_mode.isChecked():
+        if mode is TeamsDiscoveryMode.TEST_USER_ONE_TO_ONE:
             self._set_busy(
                 True,
                 "Resolving test user and searching for a verified one-to-one chat…",
             )
             try:
-                self._controller.discover_test_user_chat(self._test_user_upn.text())
+                self._controller.discover_test_user_chat(
+                    context=context,
+                    test_user_upn=upn,
+                )
             except ValueError as error:
                 self._set_busy(False)
                 self._status.setText(str(error))
             return
         self._set_busy(True, "Discovering a verified self-chat via Microsoft Graph…")
-        self._controller.discover_self_chat()
+        self._controller.discover_self_chat(context=context)
 
     def _start_send(self) -> None:
         if self._busy or self._controller.verified_destination is None:
@@ -228,6 +253,13 @@ class TeamsIntegrationTestDialog(QDialog):
         if result.one_on_one_candidates:
             stats += f" · One-on-one candidates: {result.one_on_one_candidates}"
         if result.status is TeamsDestinationDiscoveryStatus.FOUND and result.destination:
+            if self._controller.verified_destination is None:
+                self._destination.setText("Destination: unavailable.")
+                self._status.setText(
+                    "Verification result was ignored because the destination inputs changed."
+                )
+                self._send_button.setEnabled(False)
+                return
             self._destination.setText(
                 f"Destination: {result.destination.display_label()}\n"
                 f"{result.detail}\n{stats}"

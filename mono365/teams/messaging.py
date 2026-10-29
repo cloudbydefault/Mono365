@@ -51,14 +51,13 @@ class PaginatedCollectionResult:
 
 def parse_member_page(
     payload: Mapping[str, object],
-) -> tuple[tuple[dict[str, Any], ...], str | None]:
+) -> tuple[tuple[Any, ...], str | None]:
     values = payload.get("value")
     if not isinstance(values, list):
         return (), None
-    members: list[dict[str, Any]] = []
+    members: list[Any] = []
     for item in values:
-        if isinstance(item, dict):
-            members.append(item)
+        members.append(item)
     next_link = payload.get("@odata.nextLink")
     if isinstance(next_link, str) and next_link.strip():
         return tuple(members), next_link.strip()
@@ -255,7 +254,7 @@ class TeamsGraphClient:
             raise ValueError("Chat identifier is required.")
         encoded = quote(chat_id.strip(), safe="")
         path = f"/chats/{encoded}/members"
-        collected: list[Mapping[str, object]] = []
+        collected: list[Any] = []
         next_link: str | None = None
         pages = 0
         complete = True

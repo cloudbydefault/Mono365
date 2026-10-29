@@ -19,6 +19,10 @@ from mono365.teams.membership import (
     verify_self_chat_members,
 )
 from mono365.teams.messaging import TeamsGraphClient, TeamsGraphMessageResult
+from mono365.teams.operator_identity import (
+    TeamsOperatorIdentityError,
+    operator_object_id_from_me_profile,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,13 +107,10 @@ def send_checkpoint_test_message(
 ) -> TeamsCheckpointSendResult:
     destination_matches_session(destination, session)
     profile = client.get_me_profile()
-    operator = session.operator
-    assert operator is not None
-    operator_id = str(profile.get("id") or operator.object_id or "").strip()
-    if operator_id.casefold() != operator.object_id.casefold():
-        raise TeamsDestinationSessionError(
-            "Operator identity from Graph does not match the signed-in session."
-        )
+    try:
+        operator_id = operator_object_id_from_me_profile(profile, session)
+    except TeamsOperatorIdentityError as error:
+        raise TeamsDestinationSessionError(str(error)) from error
     _revalidate_destination_membership(
         client,
         destination,

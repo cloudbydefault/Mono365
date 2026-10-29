@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import dataclass
+from enum import Enum
 
 from PyQt6.QtCore import QObject, QRunnable, QThreadPool, pyqtSignal, pyqtSlot
 
@@ -21,6 +23,21 @@ from mono365.teams.integration import (
     send_checkpoint_test_message,
 )
 from mono365.teams.messaging import TeamsGraphClient
+
+
+class TeamsDiscoveryMode(str, Enum):
+    OPERATOR_SELF_CHAT = "operator_self_chat"
+    TEST_USER_ONE_TO_ONE = "test_user_one_to_one"
+
+
+@dataclass(frozen=True, slots=True)
+class TeamsDiscoveryRequestContext:
+    token: int
+    mode: TeamsDiscoveryMode
+    test_user_upn: str = ""
+
+    def normalized_test_user_upn(self) -> str:
+        return self.test_user_upn.strip().casefold()
 
 
 class _TeamsSignals(QObject):
@@ -69,6 +86,12 @@ class _TeamsWorker(QRunnable):
             )
 
 
+@dataclass(frozen=True, slots=True)
+class _DiscoveryWorkerResult:
+    context: TeamsDiscoveryRequestContext
+    discovery: TeamsDestinationDiscoveryResult
+
+
 class TeamsIntegrationController(QObject):
     discovery_completed = pyqtSignal(object)
     send_completed = pyqtSignal(object)
@@ -86,6 +109,8 @@ class TeamsIntegrationController(QObject):
         self._workers: set[_TeamsWorker] = set()
         self._destination: TeamsDestination | None = None
         self._send_in_flight = False
+        self._discovery_token = 0
+        self._active_discovery_context: TeamsDiscoveryRequestContext | None = None
 
     @property
     def verified_destination(self) -> TeamsDestination | None:
@@ -95,15 +120,40 @@ class TeamsIntegrationController(QObject):
     def send_in_flight(self) -> bool:
         return self._send_in_flight
 
+    @property
+    def active_discovery_context(self) -> TeamsDiscoveryRequestContext | None:
+        return self._active_discovery_context
+
     def clear_destination(self) -> None:
         self._destination = None
 
-    def discover_self_chat(self) -> None:
+    def invalidate_verification(self) -> None:
+        self._active_discovery_context = None
+        self._destination = None
+
+    def begin_discovery(self, *, mode: TeamsDiscoveryMode, test_user_upn: str = "") -> TeamsDiscoveryRequestContext:
+        self._discovery_token += 1
+        context = TeamsDiscoveryRequestContext(
+            token=self._discovery_token,
+            mode=mode,
+            test_user_upn=test_user_upn.strip(),
+        )
+        self._active_discovery_context = context
+        self._destination = None
+        return context
+
+    def discover_self_chat(self, *, context: TeamsDiscoveryRequestContext) -> None:
         self._start_discovery(
-            lambda client, session: discover_operator_self_chat(client, session)
+            context,
+            lambda client, session: discover_operator_self_chat(client, session),
         )
 
-    def discover_test_user_chat(self, test_user_upn: str) -> None:
+    def discover_test_user_chat(
+        self,
+        *,
+        context: TeamsDiscoveryRequestContext,
+        test_user_upn: str,
+    ) -> None:
         upn = test_user_upn.strip()
 
         def operation(client: TeamsGraphClient, session: GraphSession):
@@ -113,19 +163,22 @@ class TeamsIntegrationController(QObject):
                 test_user_upn=upn,
             )
 
-        self._start_discovery(operation)
+        self._start_discovery(context, operation)
 
     def _start_discovery(
         self,
+        context: TeamsDiscoveryRequestContext,
         operation: Callable[[TeamsGraphClient, GraphSession], TeamsDestinationDiscoveryResult],
     ) -> None:
         session = self._require_session()
         auth = self._require_auth()
         generation = self._service.generation
-        worker = _TeamsWorker(
-            lambda: operation(TeamsGraphClient(auth), session),
-            session_generation=generation,
-        )
+
+        def run() -> _DiscoveryWorkerResult:
+            discovery = operation(TeamsGraphClient(auth), session)
+            return _DiscoveryWorkerResult(context=context, discovery=discovery)
+
+        worker = _TeamsWorker(run, session_generation=generation)
         worker.signals.completed.connect(self._discovery_done)
         worker.signals.failed.connect(self._failed)
         self._workers.add(worker)
@@ -170,12 +223,21 @@ class TeamsIntegrationController(QObject):
         if generation != self._service.generation:
             self._destination = None
             return
-        assert isinstance(value, TeamsDestinationDiscoveryResult)
-        if value.destination is not None:
-            self._destination = value.destination
+        assert isinstance(value, _DiscoveryWorkerResult)
+        result = value.discovery
+        context = value.context
+        if (
+            self._active_discovery_context is None
+            or self._active_discovery_context != context
+        ):
+            self._destination = None
+            self.discovery_completed.emit(result)
+            return
+        if result.destination is not None:
+            self._destination = result.destination
         else:
             self._destination = None
-        self.discovery_completed.emit(value)
+        self.discovery_completed.emit(result)
 
     @pyqtSlot(object, object, int)
     def _send_done(self, worker: _TeamsWorker, value: object, generation: int) -> None:

@@ -47,7 +47,7 @@ def member_is_internal_participant(member: Mapping[str, object]) -> bool:
 
 
 def _verify_members_base(
-    members: Sequence[Mapping[str, object]],
+    members: Sequence[object],
     *,
     allowed_user_ids: frozenset[str],
     operator_object_id: str,
@@ -116,7 +116,7 @@ def _verify_members_base(
 
 
 def verify_self_chat_members(
-    members: Sequence[Mapping[str, object]],
+    members: Sequence[object],
     *,
     operator_object_id: str,
 ) -> MemberVerificationResult:
@@ -129,7 +129,7 @@ def verify_self_chat_members(
 
 
 def verify_one_to_one_test_members(
-    members: Sequence[Mapping[str, object]],
+    members: Sequence[object],
     *,
     operator_object_id: str,
     peer_object_id: str,
