@@ -53,6 +53,7 @@ def _session() -> GraphSession:
         "home",
         frozenset(
             {
+                GraphCapability.SIGN_IN,
                 GraphCapability.TEAMS_CHAT_MESSAGE_SEND,
                 GraphCapability.TEAMS_CHAT_READ_BASIC,
             }
@@ -111,10 +112,15 @@ def test_discover_operator_self_chat_with_fake_graph() -> None:
                         {
                             "id": "19:self@thread.v2",
                             "chatType": "oneOnOne",
-                            "members": [
-                                {"userId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"}
-                            ],
                         }
+                    ]
+                },
+            ),
+            _FakeResponse(
+                200,
+                {
+                    "value": [
+                        {"userId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"},
                     ]
                 },
             ),
@@ -125,6 +131,7 @@ def test_discover_operator_self_chat_with_fake_graph() -> None:
     assert result.status is SelfChatDiscoveryStatus.FOUND
     assert result.destination is not None
     assert "self@thread" in result.destination.chat_id
+    assert any("/members" in url for _, url in http.calls)
 
 
 def test_send_checkpoint_test_message_returns_message_id() -> None:
@@ -133,10 +140,18 @@ def test_send_checkpoint_test_message_returns_message_id() -> None:
     http = _FakeHttp(
         [
             _FakeResponse(
+                200,
+                {"id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"},
+            ),
+            _FakeResponse(
+                200,
+                {"value": [{"userId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"}]},
+            ),
+            _FakeResponse(
                 201,
                 {"id": "message-id-123"},
                 headers={"request-id": "req-abc"},
-            )
+            ),
         ]
     )
     client = TeamsGraphClient(auth, http=http)
@@ -148,12 +163,11 @@ def test_send_checkpoint_test_message_returns_message_id() -> None:
         label="My Teams chat",
         verification_summary="verified",
     )
-    result = send_checkpoint_test_message(client, destination)
+    result = send_checkpoint_test_message(client, destination, _session())
     assert result.graph_result.http_status == 201
     assert result.graph_result.message_id == "message-id-123"
-    assert http.calls[0][0] == "POST"
-    body = http.calls[0][1]
-    assert "/chats/" in body and "/messages" in body
+    assert http.calls[-1][0] == "POST"
+    assert "/chats/" in http.calls[-1][1] and "/messages" in http.calls[-1][1]
 
 
 def test_teams_graph_client_maps_permission_errors() -> None:

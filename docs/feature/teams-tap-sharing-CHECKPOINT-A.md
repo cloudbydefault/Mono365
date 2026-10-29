@@ -44,12 +44,17 @@ Mono365 does **not** assume the Teams client “chat with yourself” UI maps to
 
 Discovery algorithm:
 
-1. `GET /me` — confirm operator object ID matches the signed-in session.
-2. `GET /me/chats?$expand=members` — examine returned chats (paginated, max 5 pages).
-3. Accept only `chatType == oneOnOne` where **all** members resolve to the operator object ID.
-4. Reject group chats, peer 1:1 chats, ambiguous multiple matches, or missing chat IDs.
+1. `GET /me` with **`User.Read`** (`SIGN_IN` capability) — confirm operator object ID matches the signed-in session.
+2. `GET /me/chats` (paginated; `@odata.nextLink` validated and rebuilt on `graph.microsoft.com` only).
+3. For each `oneOnOne` candidate, **`GET /chats/{chat-id}/members`** (paginated) — authoritative membership.
+4. Accept only when every member exposes **`userId`** (never opaque `conversationMember.id`) and all resolve to the operator.
+5. Reject group chats, peer 1:1 chats, missing `userId`, ambiguous multiple matches, or incomplete membership pages.
+
+Expanded `$expand=members` from chat list is **not** used for verification (Graph may return incomplete membership).
 
 If no verified self-chat is found, the UI reports **unsupported/unavailable** and does **not** fall back to another chat, channel, or coworker.
+
+Before every test send, Mono365 re-checks tenant, operator identity, and chat membership. Verified destinations are cleared when the Graph session generation changes.
 
 Live validation against Microsoft 365 is required in your tenant (Checkpoint A manual step after merge).
 

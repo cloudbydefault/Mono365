@@ -12,7 +12,9 @@ from mono365.graph.models import GraphSession
 from mono365.graph.session import GraphSessionService
 from mono365.teams.destination import TeamsDestination
 from mono365.teams.integration import (
+    TeamsDestinationSessionError,
     discover_operator_self_chat,
+    destination_matches_session,
     graph_error_message,
     send_checkpoint_test_message,
 )
@@ -44,6 +46,12 @@ class _TeamsWorker(QRunnable):
             self.signals.failed.emit(
                 self,
                 graph_error_message(error),
+                self._session_generation,
+            )
+        except TeamsDestinationSessionError as error:
+            self.signals.failed.emit(
+                self,
+                str(error),
                 self._session_generation,
             )
         except Exception as error:  # pragma: no cover - defensive boundary
@@ -101,10 +109,20 @@ class TeamsIntegrationController(QObject):
         destination = self._destination
         if destination is None:
             raise ValueError("Discover a verified destination before sending.")
+        session = self._require_session()
+        try:
+            destination_matches_session(destination, session)
+        except TeamsDestinationSessionError as error:
+            self._destination = None
+            raise ValueError(str(error)) from error
         auth = self._require_auth()
         generation = self._service.generation
         worker = _TeamsWorker(
-            lambda: send_checkpoint_test_message(TeamsGraphClient(auth), destination),
+            lambda: send_checkpoint_test_message(
+                TeamsGraphClient(auth),
+                destination,
+                session,
+            ),
             session_generation=generation,
         )
         worker.signals.completed.connect(self._send_done)
@@ -121,6 +139,7 @@ class TeamsIntegrationController(QObject):
     ) -> None:
         self._workers.discard(worker)
         if generation != self._service.generation:
+            self._destination = None
             return
         assert isinstance(value, SelfChatDiscoveryResult)
         if value.destination is not None:
@@ -133,6 +152,7 @@ class TeamsIntegrationController(QObject):
     def _send_done(self, worker: _TeamsWorker, value: object, generation: int) -> None:
         self._workers.discard(worker)
         if generation != self._service.generation:
+            self._destination = None
             return
         self.send_completed.emit(value)
 
@@ -140,6 +160,7 @@ class TeamsIntegrationController(QObject):
     def _failed(self, worker: _TeamsWorker, message: str, generation: int) -> None:
         self._workers.discard(worker)
         if generation != self._service.generation:
+            self._destination = None
             return
         self.operation_failed.emit(message)
 

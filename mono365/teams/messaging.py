@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import logging
+import re
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 
 import requests
 
@@ -18,6 +19,7 @@ from mono365.graph.capabilities import (
     scopes_for,
 )
 from mono365.graph.client import GRAPH_BASE_URL, _error_details, _safe_log_path
+from mono365.graph.collection_pages import GRAPH_HOST, graph_path_from_next_link
 from mono365.graph.errors import (
     GraphAuthenticationExpiredError,
     GraphErrorDetails,
@@ -27,12 +29,22 @@ from mono365.graph.errors import (
     GraphRequestError,
 )
 from mono365.teams.destination import TeamsDestination
+from mono365.teams.self_chat import parse_member_page
+
+
+MAX_TEAMS_CHAT_LIST_PAGES = 5
 
 
 CHECKPOINT_A_TEST_MESSAGE = (
     "Mono365 Teams integration test. No credentials included. "
     "Test message from the signed-in operator."
 )
+
+_CHAT_ID_PATTERN = re.compile(
+    r"^/chats/[^/?#]+/members$",
+    re.IGNORECASE,
+)
+_ALLOWED_NEXT_LINK_PATHS = frozenset({"/me/chats"})
 
 
 class HttpTeamsSession(Protocol):
@@ -47,6 +59,25 @@ class TeamsGraphMessageResult:
     request_id: str | None
 
 
+def safe_graph_url_from_next_link(next_link: str) -> str:
+    """Validate @odata.nextLink and rebuild a trusted Graph URL (never follow redirects as-is)."""
+
+    suffix = graph_path_from_next_link(next_link)
+    base_path = suffix.split("?", 1)[0]
+    if base_path.casefold() in {item.casefold() for item in _ALLOWED_NEXT_LINK_PATHS}:
+        pass
+    elif _CHAT_ID_PATTERN.match(base_path):
+        pass
+    else:
+        raise ValueError("nextLink targets an unexpected Microsoft Graph path.")
+    parsed = urlparse(next_link)
+    if parsed.scheme != "https":
+        raise ValueError("nextLink must use HTTPS.")
+    if parsed.hostname != GRAPH_HOST:
+        raise ValueError("nextLink host is not trusted.")
+    return f"{GRAPH_BASE_URL}{suffix}"
+
+
 class TeamsGraphClient:
     """Minimal Graph client for Teams chat discovery and test messaging."""
 
@@ -57,17 +88,21 @@ class TeamsGraphClient:
         http: HttpTeamsSession | None = None,
         timeout: tuple[float, float] = (5.0, 30.0),
         sleep: Callable[[float], None] = time.sleep,
+        max_member_pages: int = 5,
+        max_chat_list_pages: int = MAX_TEAMS_CHAT_LIST_PAGES,
     ) -> None:
         self._auth = auth
         self._http = http or requests.Session()
         self._timeout = timeout
         self._sleep = sleep
+        self._max_member_pages = max_member_pages
+        self._max_chat_list_pages = max_chat_list_pages
         self._logger = logging.getLogger(__name__)
 
     def get_me_profile(self) -> dict[str, Any]:
         return self._get(
             "/me",
-            capability=GraphCapability.TEAMS_CHAT_READ_BASIC,
+            capability=GraphCapability.SIGN_IN,
             params={"$select": "id,displayName,userPrincipalName"},
         )
 
@@ -78,27 +113,68 @@ class TeamsGraphClient:
     ) -> dict[str, Any]:
         if next_url:
             return self._get_absolute(
-                next_url,
+                safe_graph_url_from_next_link(next_url),
                 capability=GraphCapability.TEAMS_CHAT_READ_BASIC,
             )
         return self._get(
             "/me/chats",
             capability=GraphCapability.TEAMS_CHAT_READ_BASIC,
-            params={
-                "$top": "50",
-                "$expand": "members($select=id,userId,displayName,email)",
-            },
+            params={"$top": "50"},
         )
 
-    def send_chat_message(
+    def list_chat_members(
+        self,
+        chat_id: str,
+    ) -> tuple[Mapping[str, object], ...]:
+        if not chat_id.strip():
+            raise ValueError("Chat identifier is required.")
+        encoded = quote(chat_id.strip(), safe="")
+        path = f"/chats/{encoded}/members"
+        collected: list[Mapping[str, object]] = []
+        next_link: str | None = None
+        pages = 0
+        while pages < self._max_member_pages:
+            pages += 1
+            if next_link:
+                payload = self._get_absolute(
+                    safe_graph_url_from_next_link(next_link),
+                    capability=GraphCapability.TEAMS_CHAT_READ_BASIC,
+                )
+            else:
+                payload = self._get(
+                    path,
+                    capability=GraphCapability.TEAMS_CHAT_READ_BASIC,
+                    params={"$top": "50"},
+                )
+            members, next_link = parse_member_page(payload)
+            collected.extend(members)
+            if not next_link:
+                break
+        return tuple(collected)
+
+    def send_checkpoint_test_message(
+        self,
+        destination: TeamsDestination,
+    ) -> TeamsGraphMessageResult:
+        """Send the fixed Checkpoint A dummy message only."""
+
+        return self._send_chat_message_body(
+            destination,
+            content=CHECKPOINT_A_TEST_MESSAGE,
+            capability=GraphCapability.TEAMS_CHAT_MESSAGE_SEND,
+        )
+
+    def _send_chat_message_body(
         self,
         destination: TeamsDestination,
         *,
         content: str,
-        capability: GraphCapability = GraphCapability.TEAMS_CHAT_MESSAGE_SEND,
+        capability: GraphCapability,
     ) -> TeamsGraphMessageResult:
         if capability not in TEAMS_CHECKPOINT_CAPABILITIES:
             raise ValueError("Unsupported Teams messaging capability.")
+        if content != CHECKPOINT_A_TEST_MESSAGE:
+            raise ValueError("Checkpoint A supports only the fixed test message payload.")
         if not destination.chat_id.strip():
             raise ValueError("Verified chat identifier is required.")
         chat_id = quote(destination.chat_id.strip(), safe="")
@@ -132,6 +208,11 @@ class TeamsGraphClient:
         *,
         capability: GraphCapability,
     ) -> dict[str, Any]:
+        parsed = urlparse(url)
+        if parsed.scheme != "https" or parsed.hostname != GRAPH_HOST:
+            raise ValueError("Untrusted Graph URL.")
+        if not parsed.path.startswith("/v1.0/"):
+            raise ValueError("Graph URL must target v1.0.")
         payload, _response = self._request_json(
             "GET",
             url,
@@ -158,9 +239,22 @@ class TeamsGraphClient:
             json_body=json_body,
         )
         message_id = payload.get("id") if isinstance(payload.get("id"), str) else None
+        if not message_id or not message_id.strip():
+            raise GraphRequestError(
+                GraphErrorDetails(
+                    status=201,
+                    code="missing_message_id",
+                    message=(
+                        "Microsoft Graph accepted the message but did not return "
+                        "a message identifier."
+                    ),
+                    request_id=response.headers.get("request-id"),
+                    retries=0,
+                )
+            )
         return TeamsGraphMessageResult(
             http_status=response.status_code,
-            message_id=message_id,
+            message_id=message_id.strip(),
             request_id=response.headers.get("request-id"),
         )
 

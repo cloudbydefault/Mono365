@@ -16,6 +16,12 @@ class SelfChatDiscoveryStatus(str, Enum):
     UNSUPPORTED = "unsupported"
 
 
+class MemberVerificationStatus(str, Enum):
+    VERIFIED = "verified"
+    INCOMPLETE = "incomplete"
+    REJECTED = "rejected"
+
+
 @dataclass(frozen=True, slots=True)
 class SelfChatDiscoveryResult:
     status: SelfChatDiscoveryStatus
@@ -24,74 +30,110 @@ class SelfChatDiscoveryResult:
     chats_examined: int
 
 
+@dataclass(frozen=True, slots=True)
+class MemberVerificationResult:
+    status: MemberVerificationStatus
+    detail: str
+    member_user_ids: frozenset[str]
+
+
 def _normalize_id(value: object) -> str:
     return str(value or "").strip().casefold()
 
 
-def _member_object_id(member: Mapping[str, object]) -> str:
-    for key in ("userId", "id"):
-        raw = member.get(key)
-        if raw:
-            return _normalize_id(raw)
+def member_entra_user_id(member: Mapping[str, object]) -> str | None:
+    """Return the Entra user object ID from a conversationMember (never the opaque membership id)."""
+
+    raw = member.get("userId")
+    if isinstance(raw, str) and raw.strip():
+        return _normalize_id(raw)
     additional = member.get("additionalData")
     if isinstance(additional, Mapping):
-        for key in ("userId", "id"):
-            raw = additional.get(key)
-            if raw:
-                return _normalize_id(raw)
-    return ""
+        nested = additional.get("userId")
+        if isinstance(nested, str) and nested.strip():
+            return _normalize_id(nested)
+    return None
 
 
-def chat_member_object_ids(chat: Mapping[str, object]) -> frozenset[str]:
-    members = chat.get("members")
-    if not isinstance(members, list):
-        return frozenset()
-    ids: set[str] = set()
-    for entry in members:
-        if isinstance(entry, Mapping):
-            member_id = _member_object_id(entry)
-            if member_id:
-                ids.add(member_id)
-    return frozenset(ids)
-
-
-def is_verified_operator_self_chat(
-    chat: Mapping[str, object],
+def verify_self_chat_members(
+    members: Sequence[Mapping[str, object]],
     *,
     operator_object_id: str,
-) -> bool:
-    """Return True when the chat is a one-on-one self conversation for the operator."""
+) -> MemberVerificationResult:
+    """Authoritative membership check using GET /chats/{id}/members payloads."""
 
-    chat_type = str(chat.get("chatType") or "").casefold()
-    if chat_type != "oneonone":
-        return False
     operator = _normalize_id(operator_object_id)
     if not operator:
-        return False
-    member_ids = chat_member_object_ids(chat)
-    if not member_ids:
-        return False
-    if member_ids - {operator}:
-        return False
-    return operator in member_ids
+        return MemberVerificationResult(
+            status=MemberVerificationStatus.REJECTED,
+            detail="Operator identity is unavailable.",
+            member_user_ids=frozenset(),
+        )
+    if not members:
+        return MemberVerificationResult(
+            status=MemberVerificationStatus.INCOMPLETE,
+            detail="Chat membership data is empty or incomplete.",
+            member_user_ids=frozenset(),
+        )
+    user_ids: set[str] = set()
+    for entry in members:
+        if not isinstance(entry, Mapping):
+            return MemberVerificationResult(
+                status=MemberVerificationStatus.REJECTED,
+                detail="Chat membership payload is malformed.",
+                member_user_ids=frozenset(),
+            )
+        user_id = member_entra_user_id(entry)
+        if user_id is None:
+            return MemberVerificationResult(
+                status=MemberVerificationStatus.REJECTED,
+                detail=(
+                    "A chat member is missing a userId; Mono365 cannot verify "
+                    "membership using opaque membership identifiers."
+                ),
+                member_user_ids=frozenset(),
+            )
+        user_ids.add(user_id)
+    if not user_ids:
+        return MemberVerificationResult(
+            status=MemberVerificationStatus.INCOMPLETE,
+            detail="No resolvable member user IDs were returned.",
+            member_user_ids=frozenset(),
+        )
+    if user_ids - {operator}:
+        return MemberVerificationResult(
+            status=MemberVerificationStatus.REJECTED,
+            detail="Chat includes another participant or external member.",
+            member_user_ids=frozenset(user_ids),
+        )
+    if operator not in user_ids:
+        return MemberVerificationResult(
+            status=MemberVerificationStatus.REJECTED,
+            detail="Signed-in operator is not a verified chat member.",
+            member_user_ids=frozenset(user_ids),
+        )
+    return MemberVerificationResult(
+        status=MemberVerificationStatus.VERIFIED,
+        detail="All members resolve to the signed-in operator.",
+        member_user_ids=frozenset(user_ids),
+    )
+
+
+def is_one_on_one_chat(chat: Mapping[str, object]) -> bool:
+    chat_type = str(chat.get("chatType") or "").casefold()
+    return chat_type == "oneonone"
 
 
 def select_verified_self_chat(
-    chats: Sequence[Mapping[str, object]],
+    verified_chat_ids: Sequence[str],
     *,
     tenant_id: str,
     operator_object_id: str,
     operator_upn: str,
+    chats_examined: int,
 ) -> SelfChatDiscoveryResult:
-    examined = 0
-    matches: list[Mapping[str, object]] = []
-    for chat in chats:
-        if not isinstance(chat, Mapping):
-            continue
-        examined += 1
-        if is_verified_operator_self_chat(chat, operator_object_id=operator_object_id):
-            matches.append(chat)
-    if not matches:
+    unique = [chat_id.strip() for chat_id in verified_chat_ids if chat_id.strip()]
+    if not unique:
         return SelfChatDiscoveryResult(
             status=SelfChatDiscoveryStatus.NOT_FOUND,
             destination=None,
@@ -99,9 +141,9 @@ def select_verified_self_chat(
                 "No verified one-on-one self chat was returned by Microsoft Graph. "
                 "Teams self-chat is not supported in this tenant or environment."
             ),
-            chats_examined=examined,
+            chats_examined=chats_examined,
         )
-    if len(matches) > 1:
+    if len(unique) > 1:
         return SelfChatDiscoveryResult(
             status=SelfChatDiscoveryStatus.UNSUPPORTED,
             destination=None,
@@ -109,17 +151,9 @@ def select_verified_self_chat(
                 "Multiple candidate self chats were returned; Mono365 requires a "
                 "single unambiguous destination."
             ),
-            chats_examined=examined,
+            chats_examined=chats_examined,
         )
-    chat = matches[0]
-    chat_id = str(chat.get("id") or "").strip()
-    if not chat_id:
-        return SelfChatDiscoveryResult(
-            status=SelfChatDiscoveryStatus.UNSUPPORTED,
-            destination=None,
-            detail="Graph returned a self chat without a chat identifier.",
-            chats_examined=examined,
-        )
+    chat_id = unique[0]
     destination = TeamsDestination(
         kind=TeamsDestinationKind.OPERATOR_SELF_CHAT,
         chat_id=chat_id,
@@ -134,7 +168,7 @@ def select_verified_self_chat(
         status=SelfChatDiscoveryStatus.FOUND,
         destination=destination,
         detail=destination.verification_summary,
-        chats_examined=examined,
+        chats_examined=chats_examined,
     )
 
 
@@ -150,3 +184,19 @@ def parse_chat_page(payload: Mapping[str, object]) -> tuple[tuple[dict[str, Any]
     if isinstance(next_link, str) and next_link.strip():
         return tuple(chats), next_link.strip()
     return tuple(chats), None
+
+
+def parse_member_page(
+    payload: Mapping[str, object],
+) -> tuple[tuple[dict[str, Any], ...], str | None]:
+    values = payload.get("value")
+    if not isinstance(values, list):
+        return (), None
+    members: list[dict[str, Any]] = []
+    for item in values:
+        if isinstance(item, dict):
+            members.append(item)
+    next_link = payload.get("@odata.nextLink")
+    if isinstance(next_link, str) and next_link.strip():
+        return tuple(members), next_link.strip()
+    return tuple(members), None

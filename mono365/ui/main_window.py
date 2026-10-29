@@ -78,6 +78,7 @@ from mono365.ui.command_palette import CommandPalette
 from mono365.ui.commands import Command, CommandRegistry
 from mono365.ui.current_data_state import CurrentDataController
 from mono365.ui.current_search import CurrentDataSearchDialog
+from mono365.ui.deployment_setup import DeploymentSetupDialog
 from mono365.ui.teams_integration_state import TeamsIntegrationController
 from mono365.ui.teams_integration_test_dialog import TeamsIntegrationTestDialog
 from mono365.ui.graph_state import GraphStateController
