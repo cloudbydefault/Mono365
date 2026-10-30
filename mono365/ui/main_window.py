@@ -86,6 +86,7 @@ from mono365.ui.teams_tap_cleanup_panel import (
     TapCleanupManagementController,
     TeamsTapCleanupPanel,
 )
+from mono365.ui.tap_cleanup_registration import TapCleanupRegistrationNotifier
 from mono365.ui.tap_cleanup_scheduler import TapCleanupScheduler
 from mono365.ui.graph_state import GraphStateController
 from mono365.ui.theme import COLORS
@@ -181,10 +182,14 @@ class MainWindow(QMainWindow):
         self._tap_cleanup_store = TapMessageCleanupStore(
             self._paths.teams_tap_cleanup_file
         )
+        self._tap_cleanup_registration = TapCleanupRegistrationNotifier(self)
         self._tap_cleanup_scheduler = TapCleanupScheduler(
             graph_service,
             store=self._tap_cleanup_store,
             parent=self,
+        )
+        self._tap_cleanup_registration.schedule_registered.connect(
+            self._tap_cleanup_scheduler.on_schedule_registered
         )
         self._tap_cleanup_management = TapCleanupManagementController(
             graph_service,
@@ -3015,6 +3020,8 @@ class MainWindow(QMainWindow):
                     and self._graph_controller.service.session is not None
                     else None
                 ),
+                cleanup_store=self._tap_cleanup_store,
+                cleanup_notifier=self._tap_cleanup_registration,
             )
             dialog.exec()
             dialog.deleteLater()

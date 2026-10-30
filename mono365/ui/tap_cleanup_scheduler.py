@@ -18,6 +18,8 @@ from mono365.ui.teams_integration_state import _TeamsWorker
 
 logger = logging.getLogger(__name__)
 
+_MIN_TIMER_DELAY_MS = 50
+
 
 class TapCleanupScheduler(QObject):
     """Schedule and run TAP cleanups without blocking the GUI thread."""
@@ -56,10 +58,9 @@ class TapCleanupScheduler(QObject):
             self.stop()
             return
         self._armed = True
-        store = self._store
         now = datetime.now(timezone.utc)
         try:
-            reconcile_cleanup_records(store, now=now)
+            reconcile_cleanup_records(self._store, now=now)
         except RuntimeError:
             logger.warning("TAP cleanup reconciliation failed", exc_info=True)
         self._start_background_run()
@@ -71,59 +72,52 @@ class TapCleanupScheduler(QObject):
         for worker in list(self._workers):
             self._workers.discard(worker)
 
-    def refresh(self) -> None:
-        if self._armed:
-            self._plan_next_pass(immediate=False)
+    def on_schedule_registered(self) -> None:
+        """Recalculate the next wake time after a new cleanup record is saved."""
 
-    def _plan_next_pass(self, *, immediate: bool) -> None:
-        if not self._armed or self._run_active:
-            if not immediate:
-                self._arm_timer()
+        if not self._armed:
             return
-        session = self._service.session
-        if session is None:
-            self._arm_timer()
-            return
-        store = self._store
-        now = datetime.now(timezone.utc)
-        try:
-            reconcile_cleanup_records(store, now=now)
-        except RuntimeError:
-            logger.warning("TAP cleanup reconciliation failed", exc_info=True)
-        if immediate:
-            self._start_background_run()
-            return
+        self.records_changed.emit()
         self._arm_timer()
 
     def _arm_timer(self) -> None:
         if not self._armed:
+            self._timer.stop()
+            return
+        if self._run_active:
+            self._timer.stop()
             return
         session = self._service.session
         if session is None:
+            self._timer.stop()
             return
-        store = self._store
         now = datetime.now(timezone.utc)
         try:
-            records = store.load_records()
+            records = self._store.load_records()
         except RuntimeError:
+            self._timer.stop()
             return
         wake_at = next_cleanup_wake_at(records, session=session, now=now)
         if wake_at is None:
             self._timer.stop()
             return
         delay = timer_delay_ms(wake_at=wake_at, now=now)
-        self._timer.start(max(delay, 0))
+        if delay <= 0:
+            self._timer.stop()
+            if self._armed and not self._run_active:
+                self._start_background_run()
+            return
+        self._timer.start(max(delay, _MIN_TIMER_DELAY_MS))
 
     def _start_background_run(self) -> None:
         if self._run_active or not self._armed:
-            self._arm_timer()
             return
         session = self._service.session
         auth = getattr(self._service, "_auth", None)
         if session is None or auth is None:
-            self._arm_timer()
             return
         self._run_active = True
+        self._timer.stop()
         generation = self._service.generation
 
         def run() -> int:
@@ -144,6 +138,7 @@ class TapCleanupScheduler(QObject):
         self._workers.discard(worker)
         self._run_active = False
         if not self._armed or generation != self._service.generation:
+            self._timer.stop()
             return
         self.records_changed.emit()
         self._arm_timer()
@@ -153,12 +148,14 @@ class TapCleanupScheduler(QObject):
         self._workers.discard(worker)
         self._run_active = False
         if not self._armed or generation != self._service.generation:
+            self._timer.stop()
             return
         logger.warning("Background TAP cleanup pass failed: %s", message)
         self._arm_timer()
 
     def _on_timer(self) -> None:
-        if not self._armed or self._run_active:
-            self._arm_timer()
+        if not self._armed:
+            return
+        if self._run_active:
             return
         self._start_background_run()

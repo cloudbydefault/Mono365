@@ -49,6 +49,14 @@ def record_integrity_digest(
             record.chat_id,
             record.message_id,
             record.cleanup_due_at.astimezone(timezone.utc).isoformat(),
+            record.status.value,
+            str(record.attempt_count),
+            record.last_error_category.value,
+            (
+                record.retry_not_before.astimezone(timezone.utc).isoformat()
+                if record.retry_not_before is not None
+                else ""
+            ),
         )
     )
     digest = hmac.new(key, canonical.encode("utf-8"), hashlib.sha256).hexdigest()

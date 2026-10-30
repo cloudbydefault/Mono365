@@ -22,6 +22,7 @@ from PyQt6.QtWidgets import (
 
 from mono365.actions.ephemeral import EphemeralCredential, EphemeralCredentialKind
 from mono365.graph.session import GraphSessionService
+from mono365.teams.tap_cleanup_store import TapMessageCleanupStore
 from mono365.teams.tap_message import shareable_tap_credentials
 
 _CLIPBOARD_CLEAR_MS = 60_000
@@ -34,11 +35,15 @@ class CredentialCreatedDialog(QDialog):
         parent=None,
         *,
         graph_session_service: GraphSessionService | None = None,
+        cleanup_store: TapMessageCleanupStore | None = None,
+        cleanup_notifier: object | None = None,
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Credential created")
         self.resize(960, 460)
         self._graph_session_service = graph_session_service
+        self._cleanup_store = cleanup_store
+        self._cleanup_notifier = cleanup_notifier
         self._shareable_taps = shareable_tap_credentials(credentials)
         self._secret_items: list[QTableWidgetItem] = []
         self._copy_connections: list[tuple[QPushButton, Callable[..., None]]] = []
@@ -103,6 +108,8 @@ class CredentialCreatedDialog(QDialog):
             service,
             session,
             parent=self,
+            cleanup_store=self._cleanup_store,
+            cleanup_notifier=self._cleanup_notifier,
         )
         dialog.exec()
 

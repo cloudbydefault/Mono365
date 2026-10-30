@@ -20,6 +20,7 @@ from mono365.teams.tap_sharing import TeamsTapShareSendResult, send_tap_share_me
 from mono365.teams.tap_sharing_policy import TeamsTapSharingPolicyError
 from mono365.teams.tap_cleanup import attempt_tap_message_cleanup
 from mono365.teams.tap_cleanup_models import TapMessageCleanupRecord
+from mono365.teams.tap_cleanup_store import TapMessageCleanupStore, default_tap_cleanup_store
 from mono365.ui.teams_integration_state import (
     TeamsDiscoveryMode,
     TeamsDiscoveryRequestContext,
@@ -60,11 +61,13 @@ class TeamsTapShareController(QObject):
         service: GraphSessionService,
         credentials: tuple[EphemeralCredential, ...],
         *,
+        cleanup_store: TapMessageCleanupStore | None = None,
         thread_pool: QThreadPool | None = None,
     ) -> None:
         super().__init__()
         self._service = service
         self._credentials = credentials
+        self._cleanup_store = cleanup_store
         self._pool = thread_pool or QThreadPool.globalInstance()
         self._workers: set[_TeamsWorker] = set()
         self._destination: TeamsDestination | None = None
@@ -197,9 +200,7 @@ class TeamsTapShareController(QObject):
         record_id = record.record_id
 
         def run() -> TapMessageCleanupRecord:
-            from mono365.teams.tap_cleanup_store import default_tap_cleanup_store
-
-            store = default_tap_cleanup_store()
+            store = self._cleanup_store or default_tap_cleanup_store()
             stored = store.get(record_id)
             if stored is None:
                 raise ValueError("This cleanup record is no longer available.")

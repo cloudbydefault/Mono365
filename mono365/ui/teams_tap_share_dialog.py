@@ -38,6 +38,7 @@ from mono365.teams.tap_sharing_policy import evaluate_tap_sharing_authorization
 from mono365.teams.tap_validation import TapShareValidationError, validate_taps_for_teams_send
 from mono365.ui.teams_tap_share_confirm_dialog import TeamsTapShareConfirmDialog
 from mono365.ui.teams_tap_share_state import TapShareSendState, TeamsTapShareController
+from mono365.ui.tap_cleanup_registration import TapCleanupRegistrationNotifier
 
 
 class TeamsTapShareDialog(QDialog):
@@ -49,18 +50,24 @@ class TeamsTapShareDialog(QDialog):
         *,
         parent=None,
         cleanup_store: TapMessageCleanupStore | None = None,
+        cleanup_notifier: object | None = None,
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Share via Teams")
         self.resize(820, 640)
         self._session = session
         self._tap_credentials = shareable_tap_credentials(credentials)
-        self._controller = TeamsTapShareController(service, self._tap_credentials)
         self._busy = False
         self._show_exact = False
         self._scrubbed = False
         self._cleanup_store = cleanup_store or default_tap_cleanup_store()
+        self._cleanup_notifier = cleanup_notifier
         self._cleanup_record: TapMessageCleanupRecord | None = None
+        self._controller = TeamsTapShareController(
+            service,
+            self._tap_credentials,
+            cleanup_store=self._cleanup_store,
+        )
 
         layout = QVBoxLayout(self)
         intro = QLabel(
@@ -178,6 +185,11 @@ class TeamsTapShareDialog(QDialog):
         self._refresh_policy_text()
         self._sync_action_buttons()
         self._refresh_cleanup_ui()
+
+    def _notify_cleanup_registered(self) -> None:
+        notifier = self._cleanup_notifier
+        if isinstance(notifier, TapCleanupRegistrationNotifier):
+            notifier.notify_schedule_registered()
 
     def _refresh_policy_text(self) -> None:
         status = evaluate_tap_sharing_authorization(self._session)
@@ -366,6 +378,7 @@ class TeamsTapShareDialog(QDialog):
             if outcome.promised and outcome.record is not None:
                 self._cleanup_record = outcome.record
                 schedule_note = outcome.summary
+                self._notify_cleanup_registered()
             else:
                 schedule_note = outcome.summary
         self._set_busy(False)
