@@ -18,11 +18,9 @@ from mono365.teams.operator_identity import (
     TeamsOperatorIdentityError,
     operator_object_id_from_me_profile,
 )
-from mono365.teams.tap_message import format_tap_teams_message, shareable_tap_credentials
-from mono365.teams.tap_sharing_policy import (
-    TeamsTapSharingPolicyError,
-    require_real_tap_teams_transmission_allowed,
-)
+from mono365.teams.tap_message import format_tap_teams_message
+from mono365.teams.tap_sharing_policy import require_real_tap_teams_transmission_allowed
+from mono365.teams.tap_validation import validate_taps_for_teams_send
 
 
 @dataclass(frozen=True, slots=True)
@@ -38,18 +36,13 @@ def send_tap_share_message(
     destination: TeamsDestination,
     session: GraphSession,
     credentials: tuple[EphemeralCredential, ...],
-    *,
-    transmission_allowed: bool | None = None,
 ) -> TeamsTapShareSendResult:
     if destination.kind is not TeamsDestinationKind.VERIFIED_COWORKER_ONE_TO_ONE:
         raise TeamsDestinationSessionError(
             "Checkpoint B supports verified one-to-one coworker destinations only."
         )
-    taps = shareable_tap_credentials(credentials)
-    if not taps:
-        raise ValueError("No Temporary Access Pass credentials are available to share.")
-    if transmission_allowed is not True:
-        require_real_tap_teams_transmission_allowed()
+    require_real_tap_teams_transmission_allowed(session)
+    taps = validate_taps_for_teams_send(credentials)
     destination_matches_session(destination, session)
     profile = client.get_me_profile()
     try:
@@ -69,7 +62,10 @@ def send_tap_share_message(
             GraphErrorDetails(
                 status=error.details.status,
                 code="delivery_uncertain",
-                message="Delivery uncertain. The Teams message may not have been sent.",
+                message=(
+                    "Delivery uncertain. The Teams message may not have been sent. "
+                    "Inspect the Teams conversation before attempting anything else."
+                ),
                 request_id=error.details.request_id,
                 retries=0,
             )
@@ -79,7 +75,10 @@ def send_tap_share_message(
             GraphErrorDetails(
                 status=graph_result.http_status,
                 code="delivery_uncertain",
-                message="Delivery uncertain. Microsoft Graph did not confirm the message.",
+                message=(
+                    "Delivery uncertain. Microsoft Graph did not confirm the message. "
+                    "Inspect the Teams conversation before attempting anything else."
+                ),
                 request_id=graph_result.request_id,
                 retries=0,
             )

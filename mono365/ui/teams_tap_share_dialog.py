@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
     QCheckBox,
     QDialog,
     QDialogButtonBox,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QLineEdit,
     QMessageBox,
@@ -21,10 +23,12 @@ from mono365.actions.ephemeral import EphemeralCredential
 from mono365.graph.models import GraphSession
 from mono365.graph.session import GraphSessionService
 from mono365.teams.discovery import TeamsDestinationDiscoveryResult, TeamsDestinationDiscoveryStatus
-from mono365.teams.tap_message import format_tap_teams_message, preview_rows, shareable_tap_credentials
+from mono365.teams.tap_message import preview_rows, shareable_tap_credentials
 from mono365.teams.tap_sharing import TeamsTapShareSendResult
-from mono365.teams.tap_sharing_policy import real_tap_teams_transmission_allowed
-from mono365.ui.teams_tap_share_state import TeamsTapShareController
+from mono365.teams.tap_sharing_policy import evaluate_tap_sharing_authorization
+from mono365.teams.tap_validation import TapShareValidationError, validate_taps_for_teams_send
+from mono365.ui.teams_tap_share_confirm_dialog import TeamsTapShareConfirmDialog
+from mono365.ui.teams_tap_share_state import TapShareSendState, TeamsTapShareController
 
 
 class TeamsTapShareDialog(QDialog):
@@ -44,12 +48,14 @@ class TeamsTapShareDialog(QDialog):
         self._controller = TeamsTapShareController(service, self._tap_credentials)
         self._busy = False
         self._show_exact = False
+        self._scrubbed = False
 
         layout = QVBoxLayout(self)
         intro = QLabel(
             "Share Temporary Access Pass values with a verified coworker in an existing "
-            "one-to-one Microsoft Teams chat. Mono365 does not store TAP values after "
-            "this dialog closes."
+            "one-to-one Microsoft Teams chat. Mono365 minimizes retained TAP references in "
+            "this dialog, but Python cannot guarantee immediate erasure of every secret "
+            "from process memory."
         )
         intro.setWordWrap(True)
         layout.addWidget(intro)
@@ -70,6 +76,10 @@ class TeamsTapShareDialog(QDialog):
         self._destination.setWordWrap(True)
         layout.addWidget(self._destination)
 
+        self._send_state_label = QLabel("Send state: Not verified")
+        self._send_state_label.setWordWrap(True)
+        layout.addWidget(self._send_state_label)
+
         self._preview_label = QLabel(
             f"TAP preview ({len(self._tap_credentials)} credential(s)):"
         )
@@ -79,10 +89,20 @@ class TeamsTapShareDialog(QDialog):
             ("Name", "UPN", "TAP", "Expiration / one-time")
         )
         self._preview.verticalHeader().setVisible(False)
+        self._preview.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self._preview.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        header = self._preview.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Interactive)
+        header.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        self._preview.setColumnWidth(2, 160)
         self._refresh_preview_table()
         layout.addWidget(self._preview, 1)
 
-        self._show_exact_check = QCheckBox("Show exact TAP values in preview before sending")
+        self._show_exact_check = QCheckBox(
+            "Show exact TAP values in preview (required to review secrets before sending)"
+        )
         self._show_exact_check.toggled.connect(self._toggle_exact_preview)
         layout.addWidget(self._show_exact_check)
 
@@ -107,34 +127,45 @@ class TeamsTapShareDialog(QDialog):
         buttons.addStretch(1)
         layout.addLayout(buttons)
 
-        close_box = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
-        close_box.rejected.connect(self.reject)
-        layout.addWidget(close_box)
+        self._close_box = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        self._close_box.rejected.connect(self.reject)
+        layout.addWidget(self._close_box)
 
         self._coworker_upn.textChanged.connect(self._on_inputs_changed)
         self._controller.discovery_completed.connect(self._on_discovery_completed)
         self._controller.send_completed.connect(self._on_send_completed)
         self._controller.operation_failed.connect(self._on_operation_failed)
+        self._controller.send_state_changed.connect(self._on_send_state_changed)
         self._refresh_policy_text()
+        self._sync_action_buttons()
 
     def _refresh_policy_text(self) -> None:
-        if real_tap_teams_transmission_allowed():
-            self._policy.setText(
-                "Real TAP transmission: authorized for this environment "
-                "(MONO365_TEAMS_TAP_SHARING_APPROVED=1)."
-            )
-        else:
-            self._policy.setText(
-                "Real TAP transmission: disabled by default. Full preview and verification "
-                "are available, but sending real TAP values requires organizational "
-                "security approval (environment authorization only — not a Settings toggle)."
-            )
+        status = evaluate_tap_sharing_authorization(self._session)
+        self._policy.setText(status.summary)
+
+    def _send_state_display(self, state: TapShareSendState) -> str:
+        labels = {
+            TapShareSendState.NOT_VERIFIED: "Not verified",
+            TapShareSendState.READY: "Ready",
+            TapShareSendState.SENDING: "Sending",
+            TapShareSendState.SENT: "Sent",
+            TapShareSendState.FAILED: "Failed",
+            TapShareSendState.DELIVERY_UNCERTAIN: "Delivery uncertain",
+        }
+        return labels[state]
+
+    def _on_send_state_changed(self, state: object) -> None:
+        assert isinstance(state, TapShareSendState)
+        self._send_state_label.setText(f"Send state: {self._send_state_display(state)}")
+        self._sync_action_buttons()
 
     def _refresh_preview_table(self) -> None:
         rows = preview_rows(self._tap_credentials)
         for row_index, row in enumerate(rows):
             self._preview.setItem(row_index, 0, QTableWidgetItem(row.target_display_name))
-            self._preview.setItem(row_index, 1, QTableWidgetItem(row.target_upn))
+            upn_item = QTableWidgetItem(row.target_upn)
+            upn_item.setToolTip(row.target_upn)
+            self._preview.setItem(row_index, 1, upn_item)
             tap_text = (
                 self._tap_credentials[row_index].secret_value
                 if self._show_exact
@@ -144,21 +175,26 @@ class TeamsTapShareDialog(QDialog):
             detail = row.expiration_text
             if row.one_time_text != "—":
                 detail = f"{detail} · One-time: {row.one_time_text}"
-            self._preview.setItem(row_index, 3, QTableWidgetItem(detail))
+            detail_item = QTableWidgetItem(detail)
+            detail_item.setToolTip(detail)
+            self._preview.setItem(row_index, 3, detail_item)
 
     def _toggle_exact_preview(self, checked: bool) -> None:
+        if checked and self._controller.send_state is TapShareSendState.SENT:
+            self._show_exact_check.setChecked(False)
+            return
         self._show_exact = checked
         self._refresh_preview_table()
 
     def _on_inputs_changed(self, *_args) -> None:
-        if self._busy:
+        if self._busy or self._controller.send_state is TapShareSendState.SENT:
             return
         self._controller.invalidate_verification()
         self._destination.setText("Destination: not verified yet.")
-        self._send_button.setEnabled(False)
+        self._sync_action_buttons()
 
     def _start_verify(self) -> None:
-        if self._busy:
+        if self._busy or self._controller.send_state is TapShareSendState.SENT:
             return
         upn = self._coworker_upn.text().strip()
         if not upn:
@@ -166,14 +202,30 @@ class TeamsTapShareDialog(QDialog):
             return
         context = self._controller.begin_discovery(coworker_upn=upn)
         self._destination.setText("Destination: verifying…")
-        self._send_button.setEnabled(False)
+        self._sync_action_buttons()
         self._set_busy(True, "Verifying coworker identity and one-to-one Teams chat…")
         self._controller.discover_coworker_chat(context=context)
 
     def _start_send(self) -> None:
-        if self._busy or self._controller.verified_destination is None:
+        if (
+            self._busy
+            or self._controller.verified_destination is None
+            or self._controller.send_state is TapShareSendState.SENT
+            or self._controller.send_state is TapShareSendState.SENDING
+        ):
             return
-        if self._controller.send_in_flight:
+        status = evaluate_tap_sharing_authorization(self._session)
+        if not status.authorized_for_real_send:
+            QMessageBox.warning(
+                self,
+                "Real TAP sharing disabled",
+                status.summary,
+            )
+            return
+        try:
+            validate_taps_for_teams_send(self._tap_credentials)
+        except TapShareValidationError as error:
+            self._status.setText(str(error))
             return
         destination = self._controller.verified_destination
         operator = self._session.operator
@@ -181,35 +233,13 @@ class TeamsTapShareDialog(QDialog):
             operator_display_name=operator.display_name if operator else None,
             operator_upn=operator.user_principal_name if operator else None,
         )
-        if not real_tap_teams_transmission_allowed():
-            QMessageBox.warning(
-                self,
-                "Real TAP sharing disabled",
-                "Real Temporary Access Pass transmission via Teams is not enabled for "
-                "this environment. Request organizational security approval before "
-                "setting MONO365_TEAMS_TAP_SHARING_APPROVED=1 for authorized testing.",
-            )
-            return
-        preview = format_tap_teams_message(self._tap_credentials)
-        confirm = QMessageBox(self)
-        confirm.setIcon(QMessageBox.Icon.Warning)
-        confirm.setWindowTitle("Confirm Teams TAP sharing")
-        confirm.setText(
-            f"Send {len(self._tap_credentials)} Temporary Access Pass(es) to Teams?"
-        )
-        confirm.setInformativeText(
-            f"Destination: {destination.display_label()}\n"
-            f"{participants}\n\n"
-            "The message will include exact TAP values. Recipients must treat it as "
-            "confidential.\n\n"
-            f"Message preview:\n{preview[:1200]}"
-            + ("…" if len(preview) > 1200 else "")
-        )
-        confirm.setStandardButtons(
-            QMessageBox.StandardButton.Cancel | QMessageBox.StandardButton.Ok
-        )
-        confirm.button(QMessageBox.StandardButton.Ok).setText("Send TAPs to Teams")
-        if confirm.exec() != QMessageBox.StandardButton.Ok:
+        if not TeamsTapShareConfirmDialog.confirm(
+            parent=self,
+            destination_label=destination.display_label(),
+            participant_summary=participants,
+            credentials=self._tap_credentials,
+            reveal_exact_taps=self._show_exact,
+        ):
             return
         self._set_busy(True, "Sending TAPs to the verified Teams conversation…")
         try:
@@ -230,46 +260,68 @@ class TeamsTapShareDialog(QDialog):
                 f"Destination: {result.destination.display_label()}\n{result.detail}"
             )
             self._status.setText(
-                "Coworker chat verified. Review the preview, then send with explicit confirmation."
+                "Coworker chat verified. Review every recipient, then send with explicit confirmation."
             )
-            self._send_button.setEnabled(
-                not self._controller.send_in_flight
-                and real_tap_teams_transmission_allowed()
-            )
+            self._sync_action_buttons()
             return
         self._destination.setText("Destination: unavailable.")
         self._status.setText(result.detail)
-        self._send_button.setEnabled(False)
+        self._sync_action_buttons()
 
     def _on_send_completed(self, result: object) -> None:
         assert isinstance(result, TeamsTapShareSendResult)
         self._set_busy(False)
+        self._scrub_preview_secrets()
         self._status.setText(
             f"{result.delivery_note}\n"
             f"HTTP {result.graph_result.http_status} · "
-            f"TAPs sent: {result.tap_count}"
+            f"TAPs delivered: {result.tap_count}\n"
+            "Send is disabled for this bundle. Credential values are not shown again here."
         )
+        self._sync_action_buttons()
 
     def _on_operation_failed(self, message: str) -> None:
         self._set_busy(False)
-        self._destination.setText("Destination: unavailable.")
-        if "Delivery uncertain" in message or "delivery uncertain" in message.casefold():
-            self._status.setText(message)
+        state = self._controller.send_state
+        if state is TapShareSendState.DELIVERY_UNCERTAIN:
+            self._status.setText(
+                f"{message}\n"
+                "Do not automatically resend. Inspect the Teams conversation before "
+                "attempting anything else."
+            )
+            self._send_button.setEnabled(False)
         else:
+            if state is not TapShareSendState.SENT:
+                self._destination.setText("Destination: unavailable.")
             self._status.setText(message)
-        self._send_button.setEnabled(False)
+        self._sync_action_buttons()
+
+    def _sync_action_buttons(self) -> None:
+        state = self._controller.send_state
+        auth = evaluate_tap_sharing_authorization(self._session).authorized_for_real_send
+        terminal = state in {
+            TapShareSendState.SENT,
+            TapShareSendState.DELIVERY_UNCERTAIN,
+        }
+        self._verify_button.setEnabled(
+            not self._busy and not terminal and state is not TapShareSendState.SENDING
+        )
+        can_send = (
+            not self._busy
+            and state is TapShareSendState.READY
+            and self._controller.verified_destination is not None
+            and auth
+        )
+        self._send_button.setEnabled(can_send)
+        sending = state is TapShareSendState.SENDING
+        self._coworker_upn.setEnabled(not self._busy and not terminal and not sending)
+        self._show_exact_check.setEnabled(not terminal and not sending and not self._scrubbed)
+        close_enabled = not sending
+        self._close_box.button(QDialogButtonBox.StandardButton.Close).setEnabled(close_enabled)
 
     def _set_busy(self, busy: bool, message: str | None = None) -> None:
         self._busy = busy
-        self._verify_button.setEnabled(not busy)
-        can_send = (
-            not busy
-            and not self._controller.send_in_flight
-            and self._controller.verified_destination is not None
-            and real_tap_teams_transmission_allowed()
-        )
-        self._send_button.setEnabled(can_send)
-        self._coworker_upn.setEnabled(not busy)
+        self._sync_action_buttons()
         if busy:
             self._progress.show()
             if message:
@@ -277,6 +329,41 @@ class TeamsTapShareDialog(QDialog):
         else:
             self._progress.hide()
 
+    def _scrub_preview_secrets(self) -> None:
+        if self._scrubbed:
+            return
+        self._show_exact = False
+        self._show_exact_check.setChecked(False)
+        rows = preview_rows(self._tap_credentials)
+        for row_index, row in enumerate(rows):
+            tap_item = self._preview.item(row_index, 2)
+            if tap_item is not None:
+                tap_item.setText(row.masked_tap)
+        self._scrubbed = True
+
     def reject(self) -> None:
-        self._controller.invalidate_verification()
+        if self._controller.send_state is TapShareSendState.SENDING:
+            QMessageBox.warning(
+                self,
+                "Send in progress",
+                "A Teams send is still in progress. Wait for completion before closing "
+                "this dialog.",
+            )
+            return
+        self._controller.mark_ui_closed()
+        self._scrub_preview_secrets()
+        if self._controller.send_state is not TapShareSendState.SENT:
+            self._controller.invalidate_verification()
         super().reject()
+
+    def closeEvent(self, event) -> None:
+        if self._controller.send_state is TapShareSendState.SENDING:
+            event.ignore()
+            QMessageBox.warning(
+                self,
+                "Send in progress",
+                "A Teams send is still in progress. Wait for completion before closing "
+                "this dialog.",
+            )
+            return
+        super().closeEvent(event)
