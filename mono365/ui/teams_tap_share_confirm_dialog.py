@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from PyQt6.QtGui import QCloseEvent
 from PyQt6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
@@ -53,6 +54,22 @@ class TeamsTapShareConfirmDialog(QDialog):
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
 
+    def _scrub_recipient_preview(self) -> None:
+        self._recipients.clear()
+        self._recipients.setPlainText("")
+
+    def done(self, result: int) -> None:
+        self._scrub_recipient_preview()
+        super().done(result)
+
+    def reject(self) -> None:
+        self._scrub_recipient_preview()
+        super().reject()
+
+    def closeEvent(self, event: QCloseEvent) -> None:
+        self._scrub_recipient_preview()
+        super().closeEvent(event)
+
     @staticmethod
     def confirm(
         *,
@@ -71,4 +88,7 @@ class TeamsTapShareConfirmDialog(QDialog):
             ),
             parent=parent,
         )
-        return dialog.exec() == QDialog.DialogCode.Accepted
+        try:
+            return dialog.exec() == QDialog.DialogCode.Accepted
+        finally:
+            dialog._scrub_recipient_preview()
