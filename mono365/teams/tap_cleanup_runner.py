@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
 from datetime import datetime, timezone
 
 from mono365.graph.auth_provider import GraphTokenProvider
 from mono365.graph.models import GraphSession
 from mono365.teams.tap_cleanup import (
     attempt_tap_message_cleanup,
+    cleanup_automation_eligible,
     reconcile_cleanup_records,
     record_matches_session,
 )
@@ -25,7 +25,6 @@ def run_due_tap_message_cleanups(
     auth: GraphTokenProvider,
     store: TapMessageCleanupStore | None = None,
     now: datetime | None = None,
-    sleep: Callable[[float], None] | None = None,
 ) -> int:
     target_store = store or default_tap_cleanup_store()
     reference = now or datetime.now(timezone.utc)
@@ -43,9 +42,11 @@ def run_due_tap_message_cleanups(
 
     processed = 0
     for record in records:
-        if record.status is not TapCleanupStatus.DUE:
-            continue
         if not record_matches_session(record, session):
+            continue
+        if not cleanup_automation_eligible(record, now=reference):
+            continue
+        if record.status is not TapCleanupStatus.DUE:
             continue
         try:
             attempt_tap_message_cleanup(
@@ -54,7 +55,6 @@ def run_due_tap_message_cleanups(
                 auth=auth,
                 record=record,
                 now=reference,
-                sleep=sleep,
             )
             processed += 1
         except Exception:

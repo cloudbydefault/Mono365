@@ -22,5 +22,19 @@ python scripts/capture_teams_tap_cleanup_status.py
 ## Tests
 
 ```bash
-pytest tests/test_teams_tap_cleanup.py tests/test_teams_tap_share_ui.py -q
+pytest tests/test_teams_tap_cleanup.py tests/test_teams_tap_cleanup_c1.py -q
 ```
+
+## Checkpoint C.1 (reliability)
+
+- PyQt6 `TapCleanupScheduler` fires at TAP expiration while deployment Graph is connected.
+- HMAC-signed store records (`tap_cleanup_signing.key` beside the JSON file) reject tampered entries.
+- HTTP 429 deferral via `retry_not_before` (no Qt thread sleep).
+- Settings **Teams TAP message cleanup** panel for post-dialog management.
+
+Screenshot (Settings panel):
+
+```bash
+python scripts/capture_teams_tap_cleanup_settings.py
+```
+

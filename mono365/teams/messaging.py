@@ -480,12 +480,19 @@ class TeamsGraphClient:
                     timeout=self._timeout,
                 )
             else:
-                response = self._http.post(
-                    url,
-                    headers=headers,
-                    json=dict(json_body or {}),
-                    timeout=self._timeout,
-                )
+                if json_body is not None:
+                    response = self._http.post(
+                        url,
+                        headers=headers,
+                        json=dict(json_body),
+                        timeout=self._timeout,
+                    )
+                else:
+                    response = self._http.post(
+                        url,
+                        headers=headers,
+                        timeout=self._timeout,
+                    )
         except requests.RequestException as error:
             raise GraphNetworkError(
                 GraphErrorDetails(

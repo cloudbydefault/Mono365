@@ -2,16 +2,26 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
+import logging
 import os
 import sys
+import tempfile
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterator
 
 from mono365.core.paths import get_app_paths
-from mono365.teams.tap_cleanup_models import TapCleanupStatus, TapMessageCleanupRecord
+from mono365.teams.tap_cleanup_integrity import (
+    load_or_create_cleanup_signing_key,
+    record_integrity_digest,
+    verify_record_integrity,
+)
+from mono365.teams.tap_cleanup_models import TapMessageCleanupRecord
 
-_STORE_VERSION = 1
+logger = logging.getLogger(__name__)
+
+_STORE_VERSION = 2
 
 
 class TapMessageCleanupStore:
@@ -22,51 +32,33 @@ class TapMessageCleanupStore:
     def path(self) -> Path:
         return self._path
 
+    @property
+    def signing_key_path(self) -> Path:
+        return self._path.parent / "tap_cleanup_signing.key"
+
+    def _signing_key(self) -> bytes:
+        return load_or_create_cleanup_signing_key(self.signing_key_path)
+
     def load_records(self) -> tuple[TapMessageCleanupRecord, ...]:
-        if not self._path.exists():
-            return ()
-        try:
-            payload = json.loads(self._path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as error:
-            raise RuntimeError(f"Could not read cleanup records from {self._path}") from error
-        if not isinstance(payload, dict):
-            raise RuntimeError("Cleanup store must be a JSON object.")
-        if payload.get("version") != _STORE_VERSION:
-            raise RuntimeError("Unsupported cleanup store version.")
-        raw_records = payload.get("records")
-        if not isinstance(raw_records, list):
-            return ()
-        records: list[TapMessageCleanupRecord] = []
-        for item in raw_records:
-            if isinstance(item, dict):
-                records.append(TapMessageCleanupRecord.from_mapping(item))
-        return tuple(records)
+        with _store_lock(self._path):
+            return self._load_records_unlocked()
 
     def save_records(self, records: tuple[TapMessageCleanupRecord, ...]) -> None:
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        temporary_path = self._path.with_suffix(f"{self._path.suffix}.tmp")
-        payload = {
-            "version": _STORE_VERSION,
-            "records": [record.to_mapping() for record in records],
-        }
-        temporary_path.write_text(
-            json.dumps(payload, indent=2, sort_keys=True) + "\n",
-            encoding="utf-8",
-        )
-        temporary_path.replace(self._path)
-        _restrict_permissions(self._path)
+        with _store_lock(self._path):
+            self._save_records_unlocked(records)
 
     def upsert(self, record: TapMessageCleanupRecord) -> None:
-        records = list(self.load_records())
-        replaced = False
-        for index, existing in enumerate(records):
-            if existing.record_id == record.record_id:
-                records[index] = record
-                replaced = True
-                break
-        if not replaced:
-            records.append(record)
-        self.save_records(tuple(records))
+        with _store_lock(self._path):
+            records = list(self._load_records_unlocked())
+            replaced = False
+            for index, existing in enumerate(records):
+                if existing.record_id == record.record_id:
+                    records[index] = record
+                    replaced = True
+                    break
+            if not replaced:
+                records.append(record)
+            self._save_records_unlocked(tuple(records))
 
     def get(self, record_id: str) -> TapMessageCleanupRecord | None:
         target = record_id.strip().casefold()
@@ -77,13 +69,132 @@ class TapMessageCleanupStore:
 
     def replace_all(
         self,
-        mutator: Callable[[tuple[TapMessageCleanupRecord, ...]], tuple[TapMessageCleanupRecord, ...]],
+        mutator: Callable[
+            [tuple[TapMessageCleanupRecord, ...]],
+            tuple[TapMessageCleanupRecord, ...],
+        ],
     ) -> None:
-        self.save_records(mutator(self.load_records()))
+        with _store_lock(self._path):
+            self._save_records_unlocked(mutator(self._load_records_unlocked()))
+
+    def _load_records_unlocked(self) -> tuple[TapMessageCleanupRecord, ...]:
+        if not self._path.exists():
+            return ()
+        try:
+            payload = json.loads(self._path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as error:
+            raise RuntimeError(f"Could not read cleanup records from {self._path}") from error
+        if not isinstance(payload, dict):
+            raise RuntimeError("Cleanup store must be a JSON object.")
+        version = payload.get("version")
+        if version not in (_STORE_VERSION, 1):
+            raise RuntimeError("Unsupported cleanup store version.")
+        raw_records = payload.get("records")
+        if not isinstance(raw_records, list):
+            return ()
+        key = self._signing_key()
+        records: list[TapMessageCleanupRecord] = []
+        for item in raw_records:
+            if not isinstance(item, dict):
+                logger.warning("Skipping non-object cleanup record entry")
+                continue
+            try:
+                records.append(_parse_verified_record(item, key=key, version=version))
+            except ValueError as error:
+                logger.warning("Skipping invalid cleanup record: %s", error)
+                continue
+        return tuple(records)
+
+    def _save_records_unlocked(
+        self,
+        records: tuple[TapMessageCleanupRecord, ...],
+    ) -> None:
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        key = self._signing_key()
+        serialized = []
+        for record in records:
+            mapping = record.to_mapping()
+            mapping["integrity"] = record_integrity_digest(record, key=key)
+            serialized.append(mapping)
+        payload = {
+            "version": _STORE_VERSION,
+            "records": serialized,
+        }
+        directory = self._path.parent
+        fd, temporary_path_str = tempfile.mkstemp(
+            dir=directory,
+            prefix=f"{self._path.name}.",
+            suffix=".tmp",
+        )
+        temporary_path = Path(temporary_path_str)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                json.dump(payload, handle, indent=2, sort_keys=True)
+                handle.write("\n")
+            os.replace(temporary_path, self._path)
+        finally:
+            if temporary_path.exists():
+                temporary_path.unlink(missing_ok=True)
+        _restrict_permissions(self._path)
 
 
 def default_tap_cleanup_store() -> TapMessageCleanupStore:
     return TapMessageCleanupStore(get_app_paths().teams_tap_cleanup_file)
+
+
+def _parse_verified_record(
+    item: dict[str, object],
+    *,
+    key: bytes,
+    version: int,
+) -> TapMessageCleanupRecord:
+    integrity = item.get("integrity")
+    record = TapMessageCleanupRecord.from_mapping(item)
+    if version == 1:
+        raise ValueError("Legacy cleanup records without integrity are not trusted.")
+    if not verify_record_integrity(
+        record,
+        integrity=str(integrity) if integrity is not None else "",
+        key=key,
+    ):
+        raise ValueError("Cleanup record integrity verification failed.")
+    return record
+
+
+@contextlib.contextmanager
+def _store_lock(path: Path) -> Iterator[None]:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = path.with_suffix(path.suffix + ".lock")
+    with lock_path.open("a+b") as lock_handle:
+        _acquire_file_lock(lock_handle)
+        try:
+            yield
+        finally:
+            _release_file_lock(lock_handle)
+
+
+def _acquire_file_lock(handle) -> None:  # noqa: ANN001
+    if sys.platform == "win32":
+        import msvcrt
+
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+        return
+    import fcntl
+
+    fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+
+
+def _release_file_lock(handle) -> None:  # noqa: ANN001
+    if sys.platform == "win32":
+        import msvcrt
+
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        return
+    import fcntl
+
+    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
 def _restrict_permissions(path: Path) -> None:

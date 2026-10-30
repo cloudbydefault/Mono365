@@ -33,6 +33,7 @@ class TapCleanupErrorCategory(str, Enum):
     NETWORK = "network"
     PERSISTENCE = "persistence"
     IDENTITY_MISMATCH = "identity_mismatch"
+    TAMPERED = "tampered"
     GRAPH = "graph"
 
 
@@ -47,9 +48,10 @@ class TapMessageCleanupRecord:
     status: TapCleanupStatus
     attempt_count: int = 0
     last_error_category: TapCleanupErrorCategory = TapCleanupErrorCategory.NONE
+    retry_not_before: datetime | None = None
 
     def to_mapping(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "record_id": self.record_id,
             "tenant_id": self.tenant_id,
             "sender_object_id": self.sender_object_id,
@@ -60,6 +62,11 @@ class TapMessageCleanupRecord:
             "attempt_count": self.attempt_count,
             "last_error_category": self.last_error_category.value,
         }
+        if self.retry_not_before is not None:
+            payload["retry_not_before"] = self.retry_not_before.astimezone(
+                timezone.utc
+            ).isoformat()
+        return payload
 
     @classmethod
     def from_mapping(cls, values: dict[str, Any]) -> TapMessageCleanupRecord:
@@ -73,6 +80,7 @@ class TapMessageCleanupRecord:
             status=_parse_status(values.get("status")),
             attempt_count=_non_negative_int(values.get("attempt_count")),
             last_error_category=_parse_error_category(values.get("last_error_category")),
+            retry_not_before=_parse_optional_utc_datetime(values.get("retry_not_before")),
         )
 
 
@@ -142,12 +150,20 @@ def _parse_utc_datetime(value: object) -> datetime:
 
 
 def _parse_status(value: object) -> TapCleanupStatus:
-    if not isinstance(value, str):
-        raise TapCleanupStatus.SCHEDULED
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("Cleanup status is required.")
     try:
-        return TapCleanupStatus(value)
+        return TapCleanupStatus(value.strip())
     except ValueError as error:
         raise ValueError(f"Unknown cleanup status: {value}") from error
+
+
+def _parse_optional_utc_datetime(value: object) -> datetime | None:
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        return None
+    return _parse_utc_datetime(value)
 
 
 def _parse_error_category(value: object) -> TapCleanupErrorCategory:

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
     QCheckBox,
@@ -210,7 +212,7 @@ class TeamsTapShareDialog(QDialog):
             f"Local due: {due_text}\n"
             f"Attempts: {record.attempt_count}"
         )
-        if cleanup_retry_eligible(record):
+        if cleanup_retry_eligible(record, now=datetime.now(timezone.utc)):
             self._cleanup_retry.show()
             self._cleanup_retry.setEnabled(not self._busy)
         else:
@@ -218,7 +220,10 @@ class TeamsTapShareDialog(QDialog):
 
     def _retry_cleanup(self) -> None:
         record = self._cleanup_record
-        if record is None or not cleanup_retry_eligible(record) or self._busy:
+        if record is None or not cleanup_retry_eligible(
+            record,
+            now=datetime.now(timezone.utc),
+        ) or self._busy:
             return
         self._set_busy(True, "Retrying Teams message cleanup…")
         self._controller.retry_message_cleanup(record)

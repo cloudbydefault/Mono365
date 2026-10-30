@@ -36,7 +36,13 @@ class SettingsView(QWidget):
     exchange_connect_requested = pyqtSignal()
     exchange_disconnect_requested = pyqtSignal()
 
-    def __init__(self, paths: AppPaths, settings: AppSettings) -> None:
+    def __init__(
+        self,
+        paths: AppPaths,
+        settings: AppSettings,
+        *,
+        teams_cleanup_panel: QWidget | None = None,
+    ) -> None:
         super().__init__()
         self.setObjectName("SettingsPage")
         self._paths = paths
@@ -135,6 +141,8 @@ class SettingsView(QWidget):
         graph_actions.addWidget(self.graph_sign_out_button)
         graph_layout.addLayout(graph_actions)
 
+        self._teams_cleanup_panel = teams_cleanup_panel
+
         exchange_panel = QFrame()
         exchange_panel.setObjectName("Panel")
         exchange_layout = QVBoxLayout(exchange_panel)
@@ -163,6 +171,8 @@ class SettingsView(QWidget):
         layout.addSpacing(6)
         layout.addWidget(panel)
         layout.addWidget(graph_panel)
+        if self._teams_cleanup_panel is not None:
+            layout.addWidget(self._teams_cleanup_panel)
         layout.addWidget(exchange_panel)
         layout.addStretch()
 
@@ -377,6 +387,11 @@ class SettingsView(QWidget):
             and session is not None
         )
         self.teams_integration_test_button.setEnabled(teams_enabled)
+        if self._teams_cleanup_panel is not None:
+            from mono365.ui.teams_tap_cleanup_panel import TeamsTapCleanupPanel
+
+            if isinstance(self._teams_cleanup_panel, TeamsTapCleanupPanel):
+                self._teams_cleanup_panel.set_graph_connected(teams_enabled)
 
     def _update_enabled_state(self) -> None:
         external = self.external_radio.isChecked()

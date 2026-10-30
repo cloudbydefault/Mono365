@@ -81,6 +81,12 @@ from mono365.ui.current_search import CurrentDataSearchDialog
 from mono365.ui.deployment_setup import DeploymentSetupDialog
 from mono365.ui.teams_integration_state import TeamsIntegrationController
 from mono365.ui.teams_integration_test_dialog import TeamsIntegrationTestDialog
+from mono365.teams.tap_cleanup_store import TapMessageCleanupStore
+from mono365.ui.teams_tap_cleanup_panel import (
+    TapCleanupManagementController,
+    TeamsTapCleanupPanel,
+)
+from mono365.ui.tap_cleanup_scheduler import TapCleanupScheduler
 from mono365.ui.graph_state import GraphStateController
 from mono365.ui.theme import COLORS
 from mono365.ui.widgets import BrandMark, ElidingLabel, NavItem, StatusChip
@@ -172,6 +178,22 @@ class MainWindow(QMainWindow):
             graph_configuration_from(self._deployment)
         )
         self._graph_controller = GraphStateController(graph_service)
+        self._tap_cleanup_store = TapMessageCleanupStore(
+            self._paths.teams_tap_cleanup_file
+        )
+        self._tap_cleanup_scheduler = TapCleanupScheduler(
+            graph_service,
+            store=self._tap_cleanup_store,
+            parent=self,
+        )
+        self._tap_cleanup_management = TapCleanupManagementController(
+            graph_service,
+            store=self._tap_cleanup_store,
+        )
+        self._teams_cleanup_panel = TeamsTapCleanupPanel(self._tap_cleanup_management)
+        self._tap_cleanup_scheduler.records_changed.connect(
+            self._tap_cleanup_management.refresh_records
+        )
         self._exchange_service = ExchangeSessionService()
         self._exchange_controller = ExchangeStateController(self._exchange_service)
         self._audit_store = ActionAuditStore(self._paths.activity_audit_file)
@@ -363,7 +385,11 @@ class MainWindow(QMainWindow):
         self._exchange_view.distribution_list_studio_requested.connect(
             self._open_distribution_list_membership_studio
         )
-        self._settings_view = SettingsView(self._paths, self._settings)
+        self._settings_view = SettingsView(
+            self._paths,
+            self._settings,
+            teams_cleanup_panel=self._teams_cleanup_panel,
+        )
         self._report_controller = ReportStateController(
             CurrentSnapshotService(self._paths, self._settings)
         )
@@ -1050,6 +1076,7 @@ class MainWindow(QMainWindow):
         self._update_graph_connection(self._graph_controller.service.connection)
 
     def _handle_graph_sign_out(self) -> None:
+        self._tap_cleanup_scheduler.stop()
         self._action_flow.clear_ephemeral_credentials()
         self._action_flow.clear_password_reset_configuration()
         self._action_flow.clear_tap_configuration()
@@ -1419,14 +1446,10 @@ class MainWindow(QMainWindow):
             and connection.auth_mode is GraphAuthMode.DEPLOYMENT
             and session is not None
         ):
-            auth = getattr(self._graph_controller.service, "_auth", None)
-            if auth is not None:
-                try:
-                    from mono365.teams.tap_cleanup_runner import run_due_tap_message_cleanups
-
-                    run_due_tap_message_cleanups(session=session, auth=auth)
-                except Exception:
-                    logger.exception("Scheduled Teams TAP cleanup pass failed")
+            self._tap_cleanup_scheduler.handle_connection(connection)
+            self._tap_cleanup_management.refresh_records()
+        else:
+            self._tap_cleanup_scheduler.stop()
 
     def _exchange_executable_for_graph_tenant(self) -> bool:
         from mono365.actions.offboarding_exchange import exchange_cleanup_available

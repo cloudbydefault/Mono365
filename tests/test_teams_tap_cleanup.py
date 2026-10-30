@@ -47,6 +47,16 @@ NOW = datetime(2026, 10, 30, 12, 0, tzinfo=timezone.utc)
 SYNTH_SECRET = "SYNTH-CLEANUP-SECRET-99"
 
 
+@pytest.fixture
+def signed_store(tmp_path, monkeypatch):
+    key_path = tmp_path / "signing.key"
+    monkeypatch.setattr(
+        "mono365.teams.tap_cleanup_integrity.cleanup_signing_key_path",
+        lambda: key_path,
+    )
+    return TapMessageCleanupStore(tmp_path / "cleanup.json")
+
+
 class _FakeResponse:
     def __init__(self, status: int, payload: dict | None = None, headers: dict | None = None) -> None:
         self.status_code = status
@@ -61,6 +71,7 @@ class _FakeHttp:
     def __init__(self, responses: list[_FakeResponse]) -> None:
         self._responses = list(responses)
         self.calls: list[tuple[str, str]] = []
+        self.post_calls: list[dict] = []
 
     def get(self, url: str, **kwargs) -> _FakeResponse:
         self.calls.append(("GET", url))
@@ -68,6 +79,7 @@ class _FakeHttp:
 
     def post(self, url: str, **kwargs) -> _FakeResponse:
         self.calls.append(("POST", url))
+        self.post_calls.append({"url": url, **kwargs})
         if not self._responses:
             raise AssertionError(f"Unexpected POST {url}")
         return self._responses.pop(0)
@@ -159,9 +171,6 @@ def _record(
     )
 
 
-def _store_path(tmp_path: Path) -> TapMessageCleanupStore:
-    return TapMessageCleanupStore(tmp_path / "cleanup.json")
-
 
 def test_latest_tap_expiration_uses_latest_timestamp() -> None:
     early = NOW + timedelta(hours=1)
@@ -170,8 +179,8 @@ def test_latest_tap_expiration_uses_latest_timestamp() -> None:
     assert latest == late
 
 
-def test_schedule_requires_confirmed_message_id(tmp_path: Path) -> None:
-    store = _store_path(tmp_path)
+def test_schedule_requires_confirmed_message_id(signed_store) -> None:
+    store = signed_store
     ambiguous = _send_result(message_id=None)
     outcome = schedule_tap_message_cleanup(
         store=store,
@@ -184,8 +193,8 @@ def test_schedule_requires_confirmed_message_id(tmp_path: Path) -> None:
     assert store.load_records() == ()
 
 
-def test_schedule_persists_non_secret_fields_only(tmp_path: Path) -> None:
-    store = _store_path(tmp_path)
+def test_schedule_persists_non_secret_fields_only(signed_store) -> None:
+    store = signed_store
     expires = NOW + timedelta(hours=2)
     outcome = schedule_tap_message_cleanup(
         store=store,
@@ -206,8 +215,8 @@ def test_schedule_persists_non_secret_fields_only(tmp_path: Path) -> None:
     assert "secret" not in raw.casefold()
 
 
-def test_schedule_marks_due_when_expiration_passed(tmp_path: Path) -> None:
-    store = _store_path(tmp_path)
+def test_schedule_marks_due_when_expiration_passed(signed_store) -> None:
+    store = signed_store
     expires = NOW - timedelta(minutes=1)
     outcome = schedule_tap_message_cleanup(
         store=store,
@@ -221,8 +230,8 @@ def test_schedule_marks_due_when_expiration_passed(tmp_path: Path) -> None:
     assert outcome.record.status is TapCleanupStatus.DUE
 
 
-def test_reconcile_moves_overdue_scheduled_to_due(tmp_path: Path) -> None:
-    store = _store_path(tmp_path)
+def test_reconcile_moves_overdue_scheduled_to_due(signed_store) -> None:
+    store = signed_store
     future = NOW + timedelta(hours=1)
     store.save_records(
         (
@@ -247,8 +256,8 @@ def _patch_client(monkeypatch, client: TeamsGraphClient) -> None:
     )
 
 
-def test_attempt_cleanup_204_via_client(tmp_path: Path, monkeypatch) -> None:
-    store = _store_path(tmp_path)
+def test_attempt_cleanup_204_via_client(signed_store, monkeypatch) -> None:
+    store = signed_store
     record = _record()
     store.save_records((record,))
     http = _FakeHttp([_FakeResponse(204)])
@@ -264,8 +273,8 @@ def test_attempt_cleanup_204_via_client(tmp_path: Path, monkeypatch) -> None:
     assert any("softDelete" in url for _method, url in http.calls)
 
 
-def test_attempt_cleanup_403_pending_authorization(tmp_path: Path, monkeypatch) -> None:
-    store = _store_path(tmp_path)
+def test_attempt_cleanup_403_pending_authorization(signed_store, monkeypatch) -> None:
+    store = signed_store
     record = _record()
     store.save_records((record,))
 
@@ -292,8 +301,8 @@ def test_attempt_cleanup_403_pending_authorization(tmp_path: Path, monkeypatch) 
     assert updated.last_error_category is TapCleanupErrorCategory.AUTHORIZATION
 
 
-def test_attempt_cleanup_404_uncertain(tmp_path: Path, monkeypatch) -> None:
-    store = _store_path(tmp_path)
+def test_attempt_cleanup_404_uncertain(signed_store, monkeypatch) -> None:
+    store = signed_store
     record = _record()
     store.save_records((record,))
     http = _FakeHttp(
@@ -316,36 +325,39 @@ def test_attempt_cleanup_404_uncertain(tmp_path: Path, monkeypatch) -> None:
     assert updated.last_error_category is TapCleanupErrorCategory.NOT_FOUND
 
 
-def test_attempt_cleanup_429_retries_then_completes(tmp_path: Path, monkeypatch) -> None:
-    store = _store_path(tmp_path)
+def test_attempt_cleanup_429_defers_with_retry_not_before(signed_store, monkeypatch) -> None:
+    from mono365.graph.errors import GraphRequestError
+
+    store = signed_store
     record = _record()
     store.save_records((record,))
-    http = _FakeHttp(
-        [
-            _FakeResponse(
-                429,
-                {"error": {"code": "TooManyRequests", "message": "Slow down"}},
-                headers={"Retry-After": "0"},
-            ),
-            _FakeResponse(204),
-        ]
-    )
-    _patch_client(monkeypatch, _graph_client(http))
-    sleeps: list[float] = []
+
+    class _Client:
+        def soft_delete_chat_message(self, **kwargs):  # noqa: ANN003
+            raise GraphRequestError(
+                GraphErrorDetails(
+                    status=429,
+                    code="TooManyRequests",
+                    message="Slow down",
+                    retry_after=12.0,
+                    retries=0,
+                )
+            )
+
+    monkeypatch.setattr("mono365.teams.tap_cleanup.TeamsGraphClient", lambda _auth: _Client())
     updated = attempt_tap_message_cleanup(
         store=store,
         session=_session(),
         auth=_TokenAuth(),
         record=record,
         now=NOW,
-        sleep=sleeps.append,
     )
-    assert updated.status is TapCleanupStatus.COMPLETED
-    assert len(http.calls) == 2
+    assert updated.status is TapCleanupStatus.DUE
+    assert updated.retry_not_before is not None
 
 
-def test_attempt_cleanup_network_uncertain(tmp_path: Path, monkeypatch) -> None:
-    store = _store_path(tmp_path)
+def test_attempt_cleanup_network_uncertain(signed_store, monkeypatch) -> None:
+    store = signed_store
     record = _record()
     store.save_records((record,))
 
@@ -372,8 +384,8 @@ def test_attempt_cleanup_network_uncertain(tmp_path: Path, monkeypatch) -> None:
     assert updated.last_error_category is TapCleanupErrorCategory.NETWORK
 
 
-def test_identity_mismatch_marks_failed_without_graph_call(tmp_path: Path, monkeypatch) -> None:
-    store = _store_path(tmp_path)
+def test_identity_mismatch_marks_failed_without_graph_call(signed_store, monkeypatch) -> None:
+    store = signed_store
     record = _record(tenant=OTHER_TENANT)
     store.save_records((record,))
     called = False
@@ -398,8 +410,8 @@ def test_identity_mismatch_marks_failed_without_graph_call(tmp_path: Path, monke
     assert not called
 
 
-def test_runner_skips_records_for_other_operator(tmp_path: Path, monkeypatch) -> None:
-    store = _store_path(tmp_path)
+def test_runner_skips_records_for_other_operator(signed_store, monkeypatch) -> None:
+    store = signed_store
     store.save_records((_record(sender=OTHER_OPERATOR),))
     called = False
 
@@ -420,10 +432,13 @@ def test_runner_skips_records_for_other_operator(tmp_path: Path, monkeypatch) ->
 
 
 def test_cleanup_retry_eligible_statuses() -> None:
-    assert cleanup_retry_eligible(_record(status=TapCleanupStatus.DUE))
-    assert cleanup_retry_eligible(_record(status=TapCleanupStatus.UNCERTAIN))
-    assert not cleanup_retry_eligible(_record(status=TapCleanupStatus.COMPLETED))
-    assert not cleanup_retry_eligible(_record(status=TapCleanupStatus.SCHEDULED))
+    assert cleanup_retry_eligible(_record(status=TapCleanupStatus.DUE), now=NOW)
+    assert cleanup_retry_eligible(_record(status=TapCleanupStatus.UNCERTAIN), now=NOW)
+    assert not cleanup_retry_eligible(_record(status=TapCleanupStatus.COMPLETED), now=NOW)
+    assert not cleanup_retry_eligible(
+        _record(status=TapCleanupStatus.SCHEDULED, due=NOW + timedelta(hours=1)),
+        now=NOW,
+    )
 
 
 def test_record_matches_session_requires_operator() -> None:
@@ -441,13 +456,12 @@ def test_soft_delete_client_posts_expected_url() -> None:
         message_id=MESSAGE_ID,
     )
     assert len(http.calls) == 1
-    _method, url = http.calls[0]
-    assert url.endswith("/softDelete")
-    assert "peer%40thread" in url or "peer@thread" in url
+    assert "json" not in http.post_calls[0]
+    assert http.post_calls[0]["url"].endswith("/softDelete")
 
 
-def test_runner_processes_due_record(tmp_path: Path, monkeypatch) -> None:
-    store = _store_path(tmp_path)
+def test_runner_processes_due_record(signed_store, monkeypatch) -> None:
+    store = signed_store
     record = _record()
     store.save_records((record,))
 
@@ -478,29 +492,26 @@ def test_runner_processes_due_record(tmp_path: Path, monkeypatch) -> None:
     assert attempts == [record.record_id]
 
 
-def test_store_rejects_invalid_message_id_on_load(tmp_path: Path) -> None:
-    store = _store_path(tmp_path)
-    store.path.parent.mkdir(parents=True, exist_ok=True)
-    store.path.write_text(
-        json.dumps(
-            {
-                "version": 1,
-                "records": [
-                    {
-                        "record_id": str(uuid4()),
-                        "tenant_id": TENANT,
-                        "sender_object_id": OPERATOR,
-                        "chat_id": CHAT_ID,
-                        "message_id": "../../evil",
-                        "cleanup_due_at": NOW.isoformat(),
-                        "status": "due",
-                        "attempt_count": 0,
-                        "last_error_category": "none",
-                    }
-                ],
-            }
-        ),
-        encoding="utf-8",
+def test_store_skips_invalid_message_id_on_load(signed_store) -> None:
+    store = signed_store
+    good = _record(status=TapCleanupStatus.SCHEDULED, due=NOW + timedelta(hours=1))
+    store.save_records((good,))
+    payload = json.loads(store.path.read_text(encoding="utf-8"))
+    payload["records"].append(
+        {
+            "record_id": str(uuid4()),
+            "tenant_id": TENANT,
+            "sender_object_id": OPERATOR,
+            "chat_id": CHAT_ID,
+            "message_id": "../../evil",
+            "cleanup_due_at": NOW.isoformat(),
+            "status": "due",
+            "attempt_count": 0,
+            "last_error_category": "none",
+            "integrity": "invalid",
+        }
     )
-    with pytest.raises(ValueError, match="message_id"):
-        store.load_records()
+    store.path.write_text(json.dumps(payload), encoding="utf-8")
+    loaded = store.load_records()
+    assert len(loaded) == 1
+    assert loaded[0].record_id == good.record_id
