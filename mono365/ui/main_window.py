@@ -2970,7 +2970,16 @@ class MainWindow(QMainWindow):
                         for item in credentials
                     ]
                     copy_bulk_to_clipboard(format_credentials_for_clipboard(rows))
-            dialog = CredentialCreatedDialog(credentials, self)
+            dialog = CredentialCreatedDialog(
+                credentials,
+                self,
+                graph_session_service=(
+                    self._graph_controller.service
+                    if self._graph_controller.service.auth_mode is GraphAuthMode.DEPLOYMENT
+                    and self._graph_controller.service.session is not None
+                    else None
+                ),
+            )
             dialog.exec()
             dialog.deleteLater()
             self._action_flow.clear_ephemeral_credentials()

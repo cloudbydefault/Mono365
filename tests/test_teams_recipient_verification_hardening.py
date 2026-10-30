@@ -140,7 +140,18 @@ def test_stale_discovery_context_does_not_restore_destination(qapp) -> None:
         mode=TeamsDiscoveryMode.TEST_USER_ONE_TO_ONE,
         test_user_upn="peer@contoso.com",
     )
+    current_destination = TeamsDestination(
+        kind=TeamsDestinationKind.VERIFIED_COWORKER_ONE_TO_ONE,
+        chat_id="19:current@thread.v2",
+        tenant_id=service.session.tenant_id,
+        operator_object_id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        label="current",
+        verification_summary="current",
+        peer_object_id="bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        peer_user_principal_name="peer@contoso.com",
+    )
     controller._active_discovery_context = current
+    controller._destination = current_destination
     discovery = TeamsDestinationDiscoveryResult(
         status=TeamsDestinationDiscoveryStatus.FOUND,
         diagnostic=TeamsDiscoveryDiagnostic.NONE,
@@ -161,7 +172,7 @@ def test_stale_discovery_context_does_not_restore_destination(qapp) -> None:
         _DiscoveryWorkerResult(context=stale, discovery=discovery),
         1,
     )
-    assert controller.verified_destination is None
+    assert controller.verified_destination is current_destination
 
 
 def test_dialog_clears_destination_when_upn_changes(qapp) -> None:

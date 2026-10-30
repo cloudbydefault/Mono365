@@ -205,11 +205,11 @@ def test_send_checkpoint_rejects_non_dummy_payload_via_client() -> None:
         label="My Teams chat",
         verification_summary="verified",
     )
-    with pytest.raises(ValueError, match="fixed test message"):
-        client._send_chat_message_body(
+    with pytest.raises(ValueError, match="dummy payload"):
+        client.send_teams_chat_text_message(
             destination,
-            content="not the dummy message",
-            capability=GraphCapability.TEAMS_CHAT_MESSAGE_SEND,
+            content=CHECKPOINT_A_TEST_MESSAGE,
+            checkpoint_only=False,
         )
 
 

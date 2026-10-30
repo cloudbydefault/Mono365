@@ -285,10 +285,35 @@ class TeamsGraphClient:
     ) -> TeamsGraphMessageResult:
         """Send the fixed Checkpoint A dummy message only."""
 
-        return self._send_chat_message_body(
+        return self.send_teams_chat_text_message(
             destination,
             content=CHECKPOINT_A_TEST_MESSAGE,
+            checkpoint_only=True,
+        )
+
+    def send_teams_chat_text_message(
+        self,
+        destination: TeamsDestination,
+        *,
+        content: str,
+        checkpoint_only: bool = False,
+    ) -> TeamsGraphMessageResult:
+        if checkpoint_only and content != CHECKPOINT_A_TEST_MESSAGE:
+            raise ValueError("Checkpoint A supports only the fixed test message payload.")
+        if not checkpoint_only and content == CHECKPOINT_A_TEST_MESSAGE:
+            raise ValueError("Use send_checkpoint_test_message for the Checkpoint A dummy payload.")
+        if not content.strip():
+            raise ValueError("Message content is required.")
+        if len(content) > 28_000:
+            raise ValueError("Message content exceeds the Teams size limit.")
+        if not destination.chat_id.strip():
+            raise ValueError("Verified chat identifier is required.")
+        chat_id = quote(destination.chat_id.strip(), safe="")
+        body = {"body": {"contentType": "text", "content": content}}
+        return self._post(
+            f"/chats/{chat_id}/messages",
             capability=GraphCapability.TEAMS_CHAT_MESSAGE_SEND,
+            json_body=body,
         )
 
     def _send_chat_message_body(
@@ -300,16 +325,10 @@ class TeamsGraphClient:
     ) -> TeamsGraphMessageResult:
         if capability not in TEAMS_CHECKPOINT_CAPABILITIES:
             raise ValueError("Unsupported Teams messaging capability.")
-        if content != CHECKPOINT_A_TEST_MESSAGE:
-            raise ValueError("Checkpoint A supports only the fixed test message payload.")
-        if not destination.chat_id.strip():
-            raise ValueError("Verified chat identifier is required.")
-        chat_id = quote(destination.chat_id.strip(), safe="")
-        body = {"body": {"contentType": "text", "content": content}}
-        return self._post(
-            f"/chats/{chat_id}/messages",
-            capability=capability,
-            json_body=body,
+        return self.send_teams_chat_text_message(
+            destination,
+            content=content,
+            checkpoint_only=(content == CHECKPOINT_A_TEST_MESSAGE),
         )
 
     def _get(

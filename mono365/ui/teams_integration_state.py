@@ -230,7 +230,6 @@ class TeamsIntegrationController(QObject):
             self._active_discovery_context is None
             or self._active_discovery_context != context
         ):
-            self._destination = None
             self.discovery_completed.emit(result)
             return
         if result.destination is not None:
