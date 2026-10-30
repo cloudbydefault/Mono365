@@ -24,6 +24,13 @@ from mono365.graph.models import GraphSession
 from mono365.graph.session import GraphSessionService
 from mono365.teams.discovery import TeamsDestinationDiscoveryResult, TeamsDestinationDiscoveryStatus
 from mono365.teams.tap_message import preview_rows, shareable_tap_credentials
+from mono365.teams.tap_cleanup import cleanup_retry_eligible
+from mono365.teams.tap_cleanup_models import (
+    TapMessageCleanupRecord,
+    cleanup_status_display,
+)
+from mono365.teams.tap_cleanup_schedule import schedule_tap_message_cleanup
+from mono365.teams.tap_cleanup_store import TapMessageCleanupStore, default_tap_cleanup_store
 from mono365.teams.tap_sharing import TeamsTapShareSendResult
 from mono365.teams.tap_sharing_policy import evaluate_tap_sharing_authorization
 from mono365.teams.tap_validation import TapShareValidationError, validate_taps_for_teams_send
@@ -39,6 +46,7 @@ class TeamsTapShareDialog(QDialog):
         session: GraphSession,
         *,
         parent=None,
+        cleanup_store: TapMessageCleanupStore | None = None,
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Share via Teams")
@@ -49,6 +57,8 @@ class TeamsTapShareDialog(QDialog):
         self._busy = False
         self._show_exact = False
         self._scrubbed = False
+        self._cleanup_store = cleanup_store or default_tap_cleanup_store()
+        self._cleanup_record: TapMessageCleanupRecord | None = None
 
         layout = QVBoxLayout(self)
         intro = QLabel(
@@ -106,6 +116,32 @@ class TeamsTapShareDialog(QDialog):
         self._show_exact_check.toggled.connect(self._toggle_exact_preview)
         layout.addWidget(self._show_exact_check)
 
+        self._remove_after_expiry = QCheckBox(
+            "Attempt to remove this Teams message after TAP expiration"
+        )
+        self._remove_after_expiry.setChecked(False)
+        layout.addWidget(self._remove_after_expiry)
+
+        cleanup_heading = QLabel("Message cleanup status")
+        cleanup_heading.setObjectName("SectionHeading")
+        layout.addWidget(cleanup_heading)
+        self._cleanup_status = QLabel("Cleanup: Not scheduled")
+        self._cleanup_status.setWordWrap(True)
+        layout.addWidget(self._cleanup_status)
+        self._cleanup_help = QLabel(
+            "Mono365 performs scheduled message removal only while this application is "
+            "running or after you reopen it. Delegated Chat.ReadWrite is required and is "
+            "not requested during ordinary sign-in. Microsoft retention policies may "
+            "preserve soft-deleted Teams messages for a period."
+        )
+        self._cleanup_help.setWordWrap(True)
+        self._cleanup_help.setObjectName("Muted")
+        layout.addWidget(self._cleanup_help)
+        self._cleanup_retry = QPushButton("Retry cleanup")
+        self._cleanup_retry.clicked.connect(self._retry_cleanup)
+        self._cleanup_retry.hide()
+        layout.addWidget(self._cleanup_retry)
+
         self._status = QLabel()
         self._status.setWordWrap(True)
         layout.addWidget(self._status)
@@ -136,8 +172,10 @@ class TeamsTapShareDialog(QDialog):
         self._controller.send_completed.connect(self._on_send_completed)
         self._controller.operation_failed.connect(self._on_operation_failed)
         self._controller.send_state_changed.connect(self._on_send_state_changed)
+        self._controller.cleanup_completed.connect(self._on_cleanup_completed)
         self._refresh_policy_text()
         self._sync_action_buttons()
+        self._refresh_cleanup_ui()
 
     def _refresh_policy_text(self) -> None:
         status = evaluate_tap_sharing_authorization(self._session)
@@ -158,6 +196,38 @@ class TeamsTapShareDialog(QDialog):
         assert isinstance(state, TapShareSendState)
         self._send_state_label.setText(f"Send state: {self._send_state_display(state)}")
         self._sync_action_buttons()
+
+    def _refresh_cleanup_ui(self) -> None:
+        record = self._cleanup_record
+        if record is None:
+            self._cleanup_status.setText("Cleanup: Not scheduled")
+            self._cleanup_retry.hide()
+            return
+        due_text = record.cleanup_due_at.astimezone().strftime("%Y-%m-%d %H:%M %Z")
+        self._cleanup_status.setText(
+            f"Cleanup: {cleanup_status_display(record.status)}\n"
+            f"Due (UTC): {record.cleanup_due_at.isoformat()}\n"
+            f"Local due: {due_text}\n"
+            f"Attempts: {record.attempt_count}"
+        )
+        if cleanup_retry_eligible(record):
+            self._cleanup_retry.show()
+            self._cleanup_retry.setEnabled(not self._busy)
+        else:
+            self._cleanup_retry.hide()
+
+    def _retry_cleanup(self) -> None:
+        record = self._cleanup_record
+        if record is None or not cleanup_retry_eligible(record) or self._busy:
+            return
+        self._set_busy(True, "Retrying Teams message cleanup…")
+        self._controller.retry_message_cleanup(record)
+
+    def _on_cleanup_completed(self, record: object) -> None:
+        assert isinstance(record, TapMessageCleanupRecord)
+        self._cleanup_record = record
+        self._set_busy(False)
+        self._refresh_cleanup_ui()
 
     def _refresh_preview_table(self) -> None:
         if not self._tap_credentials:
@@ -278,6 +348,21 @@ class TeamsTapShareDialog(QDialog):
 
     def _on_send_completed(self, result: object) -> None:
         assert isinstance(result, TeamsTapShareSendResult)
+        schedule_note = ""
+        if self._remove_after_expiry.isChecked():
+            destination = result.destination
+            outcome = schedule_tap_message_cleanup(
+                store=self._cleanup_store,
+                session=self._session,
+                destination=destination,
+                send_result=result,
+                credentials=self._tap_credentials,
+            )
+            if outcome.promised and outcome.record is not None:
+                self._cleanup_record = outcome.record
+                schedule_note = outcome.summary
+            else:
+                schedule_note = outcome.summary
         self._set_busy(False)
         self._scrub_preview_secrets()
         self._tap_credentials = ()
@@ -287,7 +372,10 @@ class TeamsTapShareDialog(QDialog):
             f"HTTP {result.graph_result.http_status} · "
             f"TAPs delivered: {result.tap_count}\n"
             "Send is disabled for this bundle. Credential values are not shown again here."
+            + (f"\n{schedule_note}" if schedule_note else "")
         )
+        self._remove_after_expiry.setEnabled(False)
+        self._refresh_cleanup_ui()
         self._sync_action_buttons()
 
     def _on_operation_failed(self, message: str) -> None:
@@ -326,6 +414,12 @@ class TeamsTapShareDialog(QDialog):
         sending = state is TapShareSendState.SENDING
         self._coworker_upn.setEnabled(not self._busy and not terminal and not sending)
         self._show_exact_check.setEnabled(not terminal and not sending and not self._scrubbed)
+        self._remove_after_expiry.setEnabled(
+            not self._busy
+            and not terminal
+            and not sending
+            and self._controller.send_state is not TapShareSendState.SENT
+        )
         close_enabled = not sending
         self._close_box.button(QDialogButtonBox.StandardButton.Close).setEnabled(close_enabled)
 

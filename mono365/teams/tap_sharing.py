@@ -49,10 +49,11 @@ def _raise_delivery_uncertain(
     *,
     request_id: str | None,
     message: str,
+    http_status: int | None = 201,
 ) -> None:
     raise GraphRequestError(
         GraphErrorDetails(
-            status=201,
+            status=http_status,
             code="delivery_uncertain",
             message=message,
             request_id=request_id,
@@ -98,6 +99,7 @@ def send_tap_share_message(
     except GraphNetworkError as error:
         _raise_delivery_uncertain(
             request_id=error.details.request_id,
+            http_status=None,
             message=(
                 "Delivery uncertain. The Teams message may not have been sent. "
                 "Inspect the Teams conversation before attempting anything else."

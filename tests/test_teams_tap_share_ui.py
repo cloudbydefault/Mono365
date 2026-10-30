@@ -296,6 +296,43 @@ def test_confirmation_lists_every_recipient(qapp) -> None:
     assert "two@contoso.com" in lines[1]
 
 
+def test_remove_after_expiry_checkbox_defaults_off(qapp) -> None:
+    service = MagicMock()
+    service.generation = 1
+    service.session = _session()
+    service._auth = MagicMock()
+    dialog = TeamsTapShareDialog((_tap(),), service, _session())
+    assert not dialog._remove_after_expiry.isChecked()
+
+
+def test_cleanup_status_section_displays_scheduled_record(qapp, tmp_path) -> None:
+    from mono365.teams.tap_cleanup_models import TapCleanupStatus, TapMessageCleanupRecord
+    from mono365.teams.tap_cleanup_store import TapMessageCleanupStore
+    from uuid import uuid4
+
+    store = TapMessageCleanupStore(tmp_path / "cleanup.json")
+    due = NOW + timedelta(hours=2)
+    record = TapMessageCleanupRecord(
+        record_id=str(uuid4()),
+        tenant_id=TENANT,
+        sender_object_id=OPERATOR,
+        chat_id="19:peer@thread.v2",
+        message_id="1700000000000",
+        cleanup_due_at=due,
+        status=TapCleanupStatus.PENDING_AUTHORIZATION,
+        attempt_count=2,
+    )
+    service = MagicMock()
+    service.generation = 1
+    service.session = _session()
+    service._auth = MagicMock()
+    dialog = TeamsTapShareDialog((_tap(),), service, _session(), cleanup_store=store)
+    dialog._cleanup_record = record
+    dialog._refresh_cleanup_ui()
+    assert "Pending authorization" in dialog._cleanup_status.text()
+    assert not dialog._cleanup_retry.isHidden()
+
+
 def test_successful_send_scrubs_preview_and_disables_send(qapp, monkeypatch) -> None:
     from mono365.teams.destination import TeamsDestination, TeamsDestinationKind
     from mono365.teams.messaging import TeamsGraphMessageResult

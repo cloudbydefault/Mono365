@@ -1414,6 +1414,19 @@ class MainWindow(QMainWindow):
         self._refresh_upn_resolver_policy(session)
         self._refresh_device_resolver_policy(session)
         self._refresh_entra_role_compare_policy(session)
+        if (
+            connected
+            and connection.auth_mode is GraphAuthMode.DEPLOYMENT
+            and session is not None
+        ):
+            auth = getattr(self._graph_controller.service, "_auth", None)
+            if auth is not None:
+                try:
+                    from mono365.teams.tap_cleanup_runner import run_due_tap_message_cleanups
+
+                    run_due_tap_message_cleanups(session=session, auth=auth)
+                except Exception:
+                    logger.exception("Scheduled Teams TAP cleanup pass failed")
 
     def _exchange_executable_for_graph_tenant(self) -> bool:
         from mono365.actions.offboarding_exchange import exchange_cleanup_available

@@ -295,6 +295,7 @@ def test_send_tap_share_message_network_timeout_is_delivery_uncertain(
             _tap_bundle(),
         )
     assert "Delivery uncertain" in str(exc_info.value)
+    assert exc_info.value.details.status is None
     assert SYNTH_ALPHA not in str(exc_info.value)
     assert post_calls == 1
 

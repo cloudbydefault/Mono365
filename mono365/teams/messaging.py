@@ -18,7 +18,7 @@ from mono365.graph.capabilities import (
     TEAMS_CHECKPOINT_CAPABILITIES,
     scopes_for,
 )
-from mono365.graph.client import GRAPH_BASE_URL, _error_details, _safe_log_path
+from mono365.graph.client import GRAPH_BASE_URL, _error_details, _retry_after, _safe_log_path
 from mono365.graph.collection_pages import GRAPH_HOST, graph_path_from_next_link
 from mono365.graph.errors import (
     GraphAuthenticationExpiredError,
@@ -316,6 +316,27 @@ class TeamsGraphClient:
             json_body=body,
         )
 
+    def soft_delete_chat_message(
+        self,
+        *,
+        sender_user_id: str,
+        chat_id: str,
+        message_id: str,
+    ) -> None:
+        if not sender_user_id.strip():
+            raise ValueError("Sender user identifier is required.")
+        if not chat_id.strip():
+            raise ValueError("Chat identifier is required.")
+        if not message_id.strip():
+            raise ValueError("Message identifier is required.")
+        user = quote(sender_user_id.strip(), safe="")
+        chat = quote(chat_id.strip(), safe="")
+        message = quote(message_id.strip(), safe="")
+        self._post_no_content(
+            f"/users/{user}/chats/{chat}/messages/{message}/softDelete",
+            capability=GraphCapability.TEAMS_CHAT_READWRITE,
+        )
+
     def _send_chat_message_body(
         self,
         destination: TeamsDestination,
@@ -404,6 +425,33 @@ class TeamsGraphClient:
             request_id=response.headers.get("request-id"),
         )
 
+    def _post_no_content(
+        self,
+        path: str,
+        *,
+        capability: GraphCapability,
+    ) -> None:
+        safe_path = "/" + path.lstrip("/")
+        _payload, response = self._request_json(
+            "POST",
+            f"{GRAPH_BASE_URL}{safe_path}",
+            capability=capability,
+            params=None,
+            log_path=safe_path,
+            json_body=None,
+            expect_no_content=True,
+        )
+        if response.status_code != 204:
+            raise GraphRequestError(
+                GraphErrorDetails(
+                    status=response.status_code,
+                    code="unexpected_status",
+                    message="Microsoft Graph did not accept the soft-delete request.",
+                    request_id=response.headers.get("request-id"),
+                    retries=0,
+                )
+            )
+
     def _request_json(
         self,
         method: str,
@@ -413,6 +461,7 @@ class TeamsGraphClient:
         params: Mapping[str, str] | None,
         log_path: str,
         json_body: Mapping[str, object] | None = None,
+        expect_no_content: bool = False,
     ) -> tuple[dict[str, Any], Any]:
         token = self._auth.acquire_access_token(frozenset({capability}))
         headers = {
@@ -467,7 +516,10 @@ class TeamsGraphClient:
         if response.status_code == 404:
             raise GraphNotFoundError(_error_details(response, 0, None, token))
         if response.status_code == 429:
-            raise GraphRequestError(_error_details(response, 0, None, token))
+            retry_after = _retry_after(response.headers.get("Retry-After"))
+            raise GraphRequestError(_error_details(response, 0, retry_after, token))
+        if expect_no_content and response.status_code == 204:
+            return {}, response
         if method == "POST" and response.status_code == 201:
             try:
                 payload = response.json()

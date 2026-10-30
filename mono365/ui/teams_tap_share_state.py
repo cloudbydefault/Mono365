@@ -18,6 +18,8 @@ from mono365.teams.integration import destination_matches_session, graph_error_m
 from mono365.teams.messaging import TeamsGraphClient
 from mono365.teams.tap_sharing import TeamsTapShareSendResult, send_tap_share_message
 from mono365.teams.tap_sharing_policy import TeamsTapSharingPolicyError
+from mono365.teams.tap_cleanup import attempt_tap_message_cleanup
+from mono365.teams.tap_cleanup_models import TapMessageCleanupRecord
 from mono365.ui.teams_integration_state import (
     TeamsDiscoveryMode,
     TeamsDiscoveryRequestContext,
@@ -51,6 +53,7 @@ class TeamsTapShareController(QObject):
     send_completed = pyqtSignal(object)
     operation_failed = pyqtSignal(str)
     send_state_changed = pyqtSignal(object)
+    cleanup_completed = pyqtSignal(object)
 
     def __init__(
         self,
@@ -187,6 +190,32 @@ class TeamsTapShareController(QObject):
         self._workers.add(worker)
         self._pool.start(worker)
 
+    def retry_message_cleanup(self, record: TapMessageCleanupRecord) -> None:
+        session = self._require_session()
+        auth = self._require_auth()
+        generation = self._service.generation
+        record_id = record.record_id
+
+        def run() -> TapMessageCleanupRecord:
+            from mono365.teams.tap_cleanup_store import default_tap_cleanup_store
+
+            store = default_tap_cleanup_store()
+            stored = store.get(record_id)
+            if stored is None:
+                raise ValueError("This cleanup record is no longer available.")
+            return attempt_tap_message_cleanup(
+                store=store,
+                session=session,
+                auth=auth,
+                record=stored,
+            )
+
+        worker = _TeamsWorker(run, session_generation=generation)
+        worker.signals.completed.connect(self._cleanup_retry_done)
+        worker.signals.failed.connect(self._cleanup_retry_failed)
+        self._workers.add(worker)
+        self._pool.start(worker)
+
     def _set_send_state(self, state: TapShareSendState) -> None:
         if self._send_state is state:
             return
@@ -266,6 +295,31 @@ class TeamsTapShareController(QObject):
             self.release_retained_credentials()
         else:
             self._set_send_state(TapShareSendState.FAILED)
+        self.operation_failed.emit(message)
+
+    @pyqtSlot(object, object, int)
+    def _cleanup_retry_done(
+        self,
+        worker: _TeamsWorker,
+        value: object,
+        generation: int,
+    ) -> None:
+        self._workers.discard(worker)
+        if not self._ui_open or generation != self._service.generation:
+            return
+        assert isinstance(value, TapMessageCleanupRecord)
+        self.cleanup_completed.emit(value)
+
+    @pyqtSlot(object, str, int)
+    def _cleanup_retry_failed(
+        self,
+        worker: _TeamsWorker,
+        message: str,
+        generation: int,
+    ) -> None:
+        self._workers.discard(worker)
+        if not self._ui_open or generation != self._service.generation:
+            return
         self.operation_failed.emit(message)
 
     def _require_session(self) -> GraphSession:
