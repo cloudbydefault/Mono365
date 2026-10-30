@@ -86,7 +86,7 @@ class TeamsTapShareDialog(QDialog):
         layout.addWidget(self._preview_label)
         self._preview = QTableWidget(len(self._tap_credentials), 4)
         self._preview.setHorizontalHeaderLabels(
-            ("Name", "UPN", "TAP", "Expiration / one-time")
+            ("Name", "UPN", "TAP", "Expiration")
         )
         self._preview.verticalHeader().setVisible(False)
         self._preview.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
@@ -160,6 +160,8 @@ class TeamsTapShareDialog(QDialog):
         self._sync_action_buttons()
 
     def _refresh_preview_table(self) -> None:
+        if not self._tap_credentials:
+            return
         rows = preview_rows(self._tap_credentials)
         for row_index, row in enumerate(rows):
             self._preview.setItem(row_index, 0, QTableWidgetItem(row.target_display_name))
@@ -172,9 +174,12 @@ class TeamsTapShareDialog(QDialog):
                 else row.masked_tap
             )
             self._preview.setItem(row_index, 2, QTableWidgetItem(tap_text))
-            detail = row.expiration_text
+            detail_parts: list[str] = []
+            if row.expiration_text != "—":
+                detail_parts.append(row.expiration_text)
             if row.one_time_text != "—":
-                detail = f"{detail} · One-time: {row.one_time_text}"
+                detail_parts.append(f"One-time use: {row.one_time_text}")
+            detail = " · ".join(detail_parts) if detail_parts else "—"
             detail_item = QTableWidgetItem(detail)
             detail_item.setToolTip(detail)
             self._preview.setItem(row_index, 3, detail_item)
@@ -272,6 +277,8 @@ class TeamsTapShareDialog(QDialog):
         assert isinstance(result, TeamsTapShareSendResult)
         self._set_busy(False)
         self._scrub_preview_secrets()
+        self._tap_credentials = ()
+        self._controller.release_retained_credentials()
         self._status.setText(
             f"{result.delivery_note}\n"
             f"HTTP {result.graph_result.http_status} · "

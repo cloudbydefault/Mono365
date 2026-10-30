@@ -25,6 +25,11 @@ from mono365.ui.teams_integration_state import (
     _TeamsWorker,
 )
 
+_SESSION_CHANGED_UNCERTAIN = (
+    "Delivery uncertain. The Microsoft Graph session changed before the send "
+    "could be confirmed. Inspect the Teams conversation before attempting anything else."
+)
+
 
 class TapShareSendState(str, Enum):
     NOT_VERIFIED = "not_verified"
@@ -80,6 +85,9 @@ class TeamsTapShareController(QObject):
     def mark_ui_closed(self) -> None:
         self._ui_open = False
 
+    def release_retained_credentials(self) -> None:
+        self._credentials = ()
+
     def invalidate_verification(self) -> None:
         if self._send_state is TapShareSendState.SENT:
             return
@@ -105,6 +113,7 @@ class TeamsTapShareController(QObject):
         auth = self._require_auth()
         generation = self._service.generation
         upn = context.coworker_upn.strip()
+        expected_token = context.token
 
         def run() -> _DiscoveryWorkerResult:
             discovery = discover_test_user_one_to_one_chat(
@@ -121,7 +130,14 @@ class TeamsTapShareController(QObject):
 
         worker = _TeamsWorker(run, session_generation=generation)
         worker.signals.completed.connect(self._discovery_done)
-        worker.signals.failed.connect(self._failed)
+        worker.signals.failed.connect(
+            lambda w, message, gen: self._discovery_failed(
+                w,
+                message,
+                gen,
+                expected_token=expected_token,
+            )
+        )
         self._workers.add(worker)
         self._pool.start(worker)
 
@@ -164,6 +180,13 @@ class TeamsTapShareController(QObject):
         self._send_state = state
         self.send_state_changed.emit(state)
 
+    def _resolve_stale_send(self) -> None:
+        if self._send_state is not TapShareSendState.SENDING:
+            return
+        self._set_send_state(TapShareSendState.DELIVERY_UNCERTAIN)
+        if self._ui_open:
+            self.operation_failed.emit(_SESSION_CHANGED_UNCERTAIN)
+
     @pyqtSlot(object, object, int)
     def _discovery_done(
         self,
@@ -178,37 +201,56 @@ class TeamsTapShareController(QObject):
         result = value.discovery
         active = self._active_discovery_context
         if active is None or value.context.token != active.token:
-            self.discovery_completed.emit(result)
             return
         self._destination = result.destination
         if result.destination is not None and self._send_state is not TapShareSendState.SENT:
             self._set_send_state(TapShareSendState.READY)
         self.discovery_completed.emit(result)
 
-    @pyqtSlot(object, object, int)
-    def _send_done(self, worker: _TeamsWorker, value: object, generation: int) -> None:
+    def _discovery_failed(
+        self,
+        worker: _TeamsWorker,
+        message: str,
+        generation: int,
+        *,
+        expected_token: int,
+    ) -> None:
         self._workers.discard(worker)
         if not self._ui_open or generation != self._service.generation:
             return
+        active = self._active_discovery_context
+        if active is None or active.token != expected_token:
+            return
+        self.operation_failed.emit(message)
+
+    @pyqtSlot(object, object, int)
+    def _send_done(self, worker: _TeamsWorker, value: object, generation: int) -> None:
+        self._workers.discard(worker)
+        if generation != self._service.generation:
+            self._resolve_stale_send()
+            return
+        if not self._ui_open:
+            if self._send_state is TapShareSendState.SENDING:
+                self._set_send_state(TapShareSendState.DELIVERY_UNCERTAIN)
+            return
+        self.release_retained_credentials()
         self._set_send_state(TapShareSendState.SENT)
         self.send_completed.emit(value)
 
     @pyqtSlot(object, str, int)
     def _send_failed(self, worker: _TeamsWorker, message: str, generation: int) -> None:
         self._workers.discard(worker)
-        if not self._ui_open or generation != self._service.generation:
+        if generation != self._service.generation:
+            self._resolve_stale_send()
+            return
+        if not self._ui_open:
+            if self._send_state is TapShareSendState.SENDING:
+                self._set_send_state(TapShareSendState.DELIVERY_UNCERTAIN)
             return
         if "delivery uncertain" in message.casefold():
             self._set_send_state(TapShareSendState.DELIVERY_UNCERTAIN)
         else:
             self._set_send_state(TapShareSendState.FAILED)
-        self.operation_failed.emit(message)
-
-    @pyqtSlot(object, str, int)
-    def _failed(self, worker: _TeamsWorker, message: str, generation: int) -> None:
-        self._workers.discard(worker)
-        if not self._ui_open or generation != self._service.generation:
-            return
         self.operation_failed.emit(message)
 
     def _require_session(self) -> GraphSession:

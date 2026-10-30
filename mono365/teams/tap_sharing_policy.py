@@ -65,9 +65,11 @@ def evaluate_tap_sharing_authorization(session: GraphSession) -> TapSharingAutho
         authorized = False
     else:
         summary = (
-            "Local operator opt-in and tenant binding match this session. This still "
-            "does not replace separate organizational security approval before any "
-            "real TAP transmission is enabled in production."
+            "Workstation-only prerequisites are satisfied: local operator opt-in "
+            f"({_LOCAL_OPT_IN_ENV}) and tenant binding ({_TENANT_BINDING_ENV}) match "
+            "this signed-in tenant. Matching these environment variables is not "
+            "organizational security authorization. Explicit approval from your "
+            "organization is still required before any production TAP transmission."
         )
         authorized = True
     return TapSharingAuthorizationStatus(

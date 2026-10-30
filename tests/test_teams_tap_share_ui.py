@@ -33,7 +33,11 @@ from mono365.teams.tap_sharing_policy import (
 from mono365.teams.tap_validation import TapShareValidationError, validate_taps_for_teams_send
 from mono365.ui.credential_result import CredentialCreatedDialog
 from mono365.ui.teams_tap_share_dialog import TeamsTapShareDialog
-from mono365.ui.teams_tap_share_state import TapShareSendState, TeamsTapShareController
+from mono365.ui.teams_tap_share_state import (
+    TapShareDiscoveryContext,
+    TapShareSendState,
+    TeamsTapShareController,
+)
 
 SYNTHETIC_SECRET = "SYNTH-AAAA-BBBB-CCCC"
 OPERATOR = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
@@ -333,6 +337,8 @@ def test_successful_send_scrubs_preview_and_disables_send(qapp, monkeypatch) -> 
     dialog._on_send_completed(result)
     assert not dialog._send_button.isEnabled()
     assert SYNTHETIC_SECRET not in secret_item.text()
+    assert dialog._tap_credentials == ()
+    assert dialog._controller._credentials == ()
     dialog.close()
 
 
@@ -366,3 +372,91 @@ def test_reject_blocked_while_sending(qapp, monkeypatch) -> None:
     dialog.reject()
     assert dialog._controller.ui_open
     dialog.close()
+
+
+def test_send_done_session_change_is_delivery_uncertain(qapp) -> None:
+    service = MagicMock()
+    service.generation = 2
+    service.session = _session()
+    service._auth = MagicMock()
+    controller = TeamsTapShareController(service, (_tap(),))
+    controller._set_send_state(TapShareSendState.SENDING)
+    worker = MagicMock()
+    controller._send_done(worker, MagicMock(), generation=1)
+    assert controller.send_state is TapShareSendState.DELIVERY_UNCERTAIN
+
+
+def test_send_failed_session_change_is_delivery_uncertain(qapp) -> None:
+    service = MagicMock()
+    service.generation = 2
+    service.session = _session()
+    service._auth = MagicMock()
+    controller = TeamsTapShareController(service, (_tap(),))
+    controller._set_send_state(TapShareSendState.SENDING)
+    worker = MagicMock()
+    controller._send_failed(worker, "Graph error", generation=1)
+    assert controller.send_state is TapShareSendState.DELIVERY_UNCERTAIN
+
+
+def test_stale_discovery_completion_does_not_emit(qapp) -> None:
+    from mono365.teams.discovery import (
+        TeamsDestinationDiscoveryResult,
+        TeamsDestinationDiscoveryStatus,
+        TeamsDiscoveryDiagnostic,
+    )
+    from mono365.ui.teams_integration_state import (
+        TeamsDiscoveryMode,
+        TeamsDiscoveryRequestContext,
+        _DiscoveryWorkerResult,
+    )
+
+    service = MagicMock()
+    service.generation = 1
+    service.session = _session()
+    service._auth = MagicMock()
+    controller = TeamsTapShareController(service, (_tap(),))
+    controller.begin_discovery(coworker_upn="new@contoso.com")
+    active = controller._active_discovery_context
+    assert active is not None
+    stale_context = TapShareDiscoveryContext(token=active.token - 1, coworker_upn="old@contoso.com")
+    stale_teams_context = TeamsDiscoveryRequestContext(
+        token=stale_context.token,
+        mode=TeamsDiscoveryMode.TEST_USER_ONE_TO_ONE,
+        test_user_upn="old@contoso.com",
+    )
+    stale_result = _DiscoveryWorkerResult(
+        context=stale_teams_context,
+        discovery=TeamsDestinationDiscoveryResult(
+            status=TeamsDestinationDiscoveryStatus.NOT_FOUND,
+            diagnostic=TeamsDiscoveryDiagnostic.NONE,
+            destination=None,
+            detail="stale failure",
+            chats_examined=0,
+        ),
+    )
+    received: list[object] = []
+    controller.discovery_completed.connect(received.append)
+    controller._destination = MagicMock()
+    controller._discovery_done(MagicMock(), stale_result, generation=1)
+    assert received == []
+    assert controller.verified_destination is not None
+
+
+def test_stale_discovery_error_does_not_emit(qapp) -> None:
+    service = MagicMock()
+    service.generation = 1
+    service.session = _session()
+    service._auth = MagicMock()
+    controller = TeamsTapShareController(service, (_tap(),))
+    controller.begin_discovery(coworker_upn="new@contoso.com")
+    active = controller._active_discovery_context
+    assert active is not None
+    messages: list[str] = []
+    controller.operation_failed.connect(messages.append)
+    controller._discovery_failed(
+        MagicMock(),
+        "stale discovery error",
+        generation=1,
+        expected_token=active.token - 1,
+    )
+    assert messages == []

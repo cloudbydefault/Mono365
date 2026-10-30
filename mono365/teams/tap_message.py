@@ -42,7 +42,7 @@ def format_datetime_for_display(value: datetime) -> str:
     return value.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 
 
-def expiration_summary(credential: EphemeralCredential) -> str:
+def expiration_timeline_text(credential: EphemeralCredential) -> str:
     parts: list[str] = []
     if credential.starts_at is not None:
         parts.append(f"Valid from {format_datetime_for_display(credential.starts_at)}")
@@ -50,6 +50,14 @@ def expiration_summary(credential: EphemeralCredential) -> str:
         parts.append(f"Expires {format_datetime_for_display(credential.expires_at)}")
     elif credential.lifetime_minutes is not None:
         parts.append(f"Lifetime: {credential.lifetime_minutes} min")
+    return " · ".join(parts) if parts else "—"
+
+
+def expiration_summary(credential: EphemeralCredential) -> str:
+    parts: list[str] = []
+    timeline = expiration_timeline_text(credential)
+    if timeline != "—":
+        parts.append(timeline)
     if credential.is_usable_once is not None:
         parts.append(f"One-time use: {'Yes' if credential.is_usable_once else 'No'}")
     return " · ".join(parts) if parts else "—"
@@ -65,7 +73,7 @@ def preview_rows(
                 target_display_name=item.target_display_name or "—",
                 target_upn=item.target_upn or "—",
                 masked_tap=mask_tap_value(item.secret_value),
-                expiration_text=expiration_summary(item),
+                expiration_text=expiration_timeline_text(item),
                 one_time_text=(
                     "Yes"
                     if item.is_usable_once

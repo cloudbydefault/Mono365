@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 from mono365.actions.ephemeral import EphemeralCredential, EphemeralCredentialKind
 from mono365.actions.plan import (
@@ -223,6 +223,13 @@ def execute_create_tap(
         return CredentialTargetOutcome(
             _failed(target, "Temporary Access Pass was not returned by Microsoft Graph.", result.request_id),
         )
+    lifetime_minutes = _int_field(result.payload, "lifetimeInMinutes")
+    starts_at = _graph_utc_datetime(result.payload, "startDateTime")
+    expires_at = _compute_tap_expires_at(
+        result.payload,
+        starts_at=starts_at,
+        lifetime_minutes=lifetime_minutes,
+    )
     credential = EphemeralCredential(
         operation_id=operation_id,
         target_object_id=target.object_id,
@@ -230,9 +237,10 @@ def execute_create_tap(
         target_display_name=target.display_name,
         kind=EphemeralCredentialKind.TEMPORARY_ACCESS_PASS,
         secret_value=secret,
-        lifetime_minutes=_int_field(result.payload, "lifetimeInMinutes"),
+        lifetime_minutes=lifetime_minutes,
         is_usable_once=_bool_field(result.payload, "isUsableOnce"),
-        starts_at=_datetime_field(result.payload, "startDateTime"),
+        starts_at=starts_at,
+        expires_at=expires_at,
         status_note="Created in Microsoft 365",
     )
     return CredentialTargetOutcome(
@@ -334,6 +342,29 @@ def _datetime_field(payload: dict[str, object] | None, key: str) -> datetime | N
         return datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError:
         return None
+
+
+def _graph_utc_datetime(payload: dict[str, object] | None, key: str) -> datetime | None:
+    parsed = _datetime_field(payload, key)
+    if parsed is None or parsed.tzinfo is None:
+        return None
+    return parsed.astimezone(timezone.utc)
+
+
+def _compute_tap_expires_at(
+    payload: dict[str, object] | None,
+    *,
+    starts_at: datetime | None,
+    lifetime_minutes: int | None,
+) -> datetime | None:
+    if lifetime_minutes is None or lifetime_minutes <= 0:
+        return None
+    anchor = starts_at
+    if anchor is None:
+        anchor = _graph_utc_datetime(payload, "createdDateTime")
+    if anchor is None:
+        return None
+    return anchor + timedelta(minutes=lifetime_minutes)
 
 
 def _failed(
