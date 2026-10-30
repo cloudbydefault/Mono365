@@ -89,7 +89,10 @@ class TeamsTapShareController(QObject):
         self._credentials = ()
 
     def invalidate_verification(self) -> None:
-        if self._send_state is TapShareSendState.SENT:
+        if self._send_state in (
+            TapShareSendState.SENT,
+            TapShareSendState.DELIVERY_UNCERTAIN,
+        ):
             return
         self._active_discovery_context = None
         self._destination = None
@@ -98,6 +101,11 @@ class TeamsTapShareController(QObject):
     def begin_discovery(self, *, coworker_upn: str) -> TapShareDiscoveryContext:
         if self._send_state is TapShareSendState.SENT:
             raise ValueError("These TAPs were already sent to Teams for this session.")
+        if self._send_state is TapShareSendState.DELIVERY_UNCERTAIN:
+            raise ValueError(
+                "Delivery is uncertain for this TAP bundle. Inspect the Teams "
+                "conversation before attempting anything else."
+            )
         self._discovery_token += 1
         context = TapShareDiscoveryContext(
             token=self._discovery_token,
@@ -146,6 +154,11 @@ class TeamsTapShareController(QObject):
             raise ValueError("The share dialog is no longer active.")
         if self._send_state is TapShareSendState.SENT:
             raise ValueError("These TAPs were already sent to Teams.")
+        if self._send_state is TapShareSendState.DELIVERY_UNCERTAIN:
+            raise ValueError(
+                "Delivery is uncertain for this TAP bundle. Inspect the Teams "
+                "conversation before attempting anything else."
+            )
         if self._send_state is TapShareSendState.SENDING:
             raise ValueError("A Teams send is already in progress.")
         destination = self._destination
@@ -183,6 +196,7 @@ class TeamsTapShareController(QObject):
     def _resolve_stale_send(self) -> None:
         if self._send_state is not TapShareSendState.SENDING:
             return
+        self.release_retained_credentials()
         self._set_send_state(TapShareSendState.DELIVERY_UNCERTAIN)
         if self._ui_open:
             self.operation_failed.emit(_SESSION_CHANGED_UNCERTAIN)
@@ -249,6 +263,7 @@ class TeamsTapShareController(QObject):
             return
         if "delivery uncertain" in message.casefold():
             self._set_send_state(TapShareSendState.DELIVERY_UNCERTAIN)
+            self.release_retained_credentials()
         else:
             self._set_send_state(TapShareSendState.FAILED)
         self.operation_failed.emit(message)

@@ -22,6 +22,44 @@ from mono365.teams.tap_message import format_tap_teams_message
 from mono365.teams.tap_sharing_policy import require_real_tap_teams_transmission_allowed
 from mono365.teams.tap_validation import validate_taps_for_teams_send
 
+_POST_201_UNCERTAIN_CODES = frozenset(
+    {
+        "missing_message_id",
+        "invalid_json",
+        "invalid_response",
+    }
+)
+
+_DELIVERY_UNCERTAIN_AFTER_201 = (
+    "Delivery uncertain. Microsoft Graph returned HTTP 201 but did not confirm "
+    "a usable message identifier. The message may already exist in Teams. "
+    "Inspect the Teams conversation before attempting anything else."
+)
+
+
+def _graph_post_201_delivery_uncertain(error: GraphRequestError) -> bool:
+    details = error.details
+    return (
+        details.status == 201
+        and (details.code or "").casefold() in _POST_201_UNCERTAIN_CODES
+    )
+
+
+def _raise_delivery_uncertain(
+    *,
+    request_id: str | None,
+    message: str,
+) -> None:
+    raise GraphRequestError(
+        GraphErrorDetails(
+            status=201,
+            code="delivery_uncertain",
+            message=message,
+            request_id=request_id,
+            retries=0,
+        )
+    )
+
 
 @dataclass(frozen=True, slots=True)
 class TeamsTapShareSendResult:
@@ -58,30 +96,27 @@ def send_tap_share_message(
     try:
         graph_result = client.send_teams_chat_text_message(destination, content=content)
     except GraphNetworkError as error:
-        raise GraphRequestError(
-            GraphErrorDetails(
-                status=error.details.status,
-                code="delivery_uncertain",
-                message=(
-                    "Delivery uncertain. The Teams message may not have been sent. "
-                    "Inspect the Teams conversation before attempting anything else."
-                ),
+        _raise_delivery_uncertain(
+            request_id=error.details.request_id,
+            message=(
+                "Delivery uncertain. The Teams message may not have been sent. "
+                "Inspect the Teams conversation before attempting anything else."
+            ),
+        )
+    except GraphRequestError as error:
+        if _graph_post_201_delivery_uncertain(error):
+            _raise_delivery_uncertain(
                 request_id=error.details.request_id,
-                retries=0,
+                message=_DELIVERY_UNCERTAIN_AFTER_201,
             )
-        ) from error
+        raise
     if graph_result.http_status != 201 or not graph_result.message_id:
-        raise GraphRequestError(
-            GraphErrorDetails(
-                status=graph_result.http_status,
-                code="delivery_uncertain",
-                message=(
-                    "Delivery uncertain. Microsoft Graph did not confirm the message. "
-                    "Inspect the Teams conversation before attempting anything else."
-                ),
-                request_id=graph_result.request_id,
-                retries=0,
-            )
+        _raise_delivery_uncertain(
+            request_id=graph_result.request_id,
+            message=(
+                "Delivery uncertain. Microsoft Graph did not confirm the message. "
+                "Inspect the Teams conversation before attempting anything else."
+            ),
         )
     return TeamsTapShareSendResult(
         destination=destination,

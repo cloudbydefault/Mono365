@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from datetime import datetime, timezone
 from unittest.mock import MagicMock
 from urllib.parse import quote
@@ -315,6 +316,84 @@ def test_send_tap_share_message_http_201_missing_message_id(
             _session(),
             _tap_bundle(),
         )
-    assert "message identifier" in str(exc_info.value).casefold()
+    assert exc_info.value.details.code == "delivery_uncertain"
+    assert "Delivery uncertain" in str(exc_info.value)
+    assert "Inspect the Teams conversation" in str(exc_info.value)
     assert SYNTH_ALPHA not in str(exc_info.value)
     assert sum(1 for method, _, _ in http.calls if method == "POST") == 1
+
+
+class _InvalidJson201Response:
+    status_code = 201
+    headers = {"request-id": "req-invalid-json"}
+
+    def json(self) -> dict:
+        raise ValueError("invalid json")
+
+
+def test_send_tap_share_message_http_201_invalid_json_is_delivery_uncertain(
+    authorize_tap_sharing,
+) -> None:
+    http = _PreflightThenPostHttp(
+        preflight=_coworker_preflight(),
+        post_handler=lambda url, kwargs: _InvalidJson201Response(),
+    )
+    client = _graph_client(http)
+    with pytest.raises(GraphRequestError) as exc_info:
+        send_tap_share_message(
+            client,
+            _destination(),
+            _session(),
+            _tap_bundle(),
+        )
+    assert exc_info.value.details.code == "delivery_uncertain"
+    assert "Delivery uncertain" in str(exc_info.value)
+    assert SYNTH_ALPHA not in str(exc_info.value)
+    assert sum(1 for method, _, _ in http.calls if method == "POST") == 1
+
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+
+def test_controller_delivery_uncertain_on_http_201_missing_message_id(
+    qapp,
+    authorize_tap_sharing,
+    monkeypatch,
+) -> None:
+    from PyQt6.QtCore import QThreadPool
+
+    from mono365.ui.teams_tap_share_state import TapShareSendState, TeamsTapShareController
+
+    def immediate_start(_pool, worker) -> None:
+        worker.run()
+
+    monkeypatch.setattr(QThreadPool, "start", immediate_start)
+    http = _FakeHttp(
+        _coworker_preflight()
+        + [
+            _FakeResponse(201, {}, headers={"request-id": "req-no-id"}),
+        ]
+    )
+    monkeypatch.setattr(
+        "mono365.ui.teams_tap_share_state.TeamsGraphClient",
+        lambda auth: _graph_client(http),
+    )
+    service = MagicMock()
+    service.generation = 1
+    service.session = _session()
+    service._auth = MagicMock()
+    controller = TeamsTapShareController(service, _tap_bundle())
+    controller._destination = _destination()
+    controller._set_send_state(TapShareSendState.READY)
+    messages: list[str] = []
+    controller.operation_failed.connect(messages.append)
+    controller.send_taps()
+    for _ in range(8):
+        qapp.processEvents()
+    assert controller.send_state is TapShareSendState.DELIVERY_UNCERTAIN
+    assert controller._credentials == ()
+    assert messages
+    assert "Delivery uncertain" in messages[0]
+    assert "Inspect the Teams conversation" in messages[0]
+    with pytest.raises(ValueError, match="Delivery is uncertain"):
+        controller.begin_discovery(coworker_upn="other@contoso.com")

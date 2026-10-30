@@ -192,7 +192,10 @@ class TeamsTapShareDialog(QDialog):
         self._refresh_preview_table()
 
     def _on_inputs_changed(self, *_args) -> None:
-        if self._busy or self._controller.send_state is TapShareSendState.SENT:
+        if self._busy or self._controller.send_state in (
+            TapShareSendState.SENT,
+            TapShareSendState.DELIVERY_UNCERTAIN,
+        ):
             return
         self._controller.invalidate_verification()
         self._destination.setText("Destination: not verified yet.")
@@ -360,7 +363,8 @@ class TeamsTapShareDialog(QDialog):
         self._controller.mark_ui_closed()
         self._scrub_preview_secrets()
         if self._controller.send_state is not TapShareSendState.SENT:
-            self._controller.invalidate_verification()
+            if self._controller.send_state is not TapShareSendState.DELIVERY_UNCERTAIN:
+                self._controller.invalidate_verification()
         super().reject()
 
     def closeEvent(self, event) -> None:
