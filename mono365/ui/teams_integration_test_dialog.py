@@ -201,6 +201,8 @@ class TeamsIntegrationTestDialog(QDialog):
                 )
             except ValueError as error:
                 self._set_busy(False)
+                self._destination.setText("Destination: unavailable.")
+                self._send_button.setEnabled(False)
                 self._status.setText(str(error))
             return
         self._set_busy(True, "Discovering a verified self-chat via Microsoft Graph…")
@@ -289,11 +291,9 @@ class TeamsIntegrationTestDialog(QDialog):
 
     def _on_operation_failed(self, message: str) -> None:
         self._set_busy(False)
+        self._destination.setText("Destination: unavailable.")
         self._status.setText(message)
-        self._send_button.setEnabled(
-            not self._controller.send_in_flight
-            and self._controller.verified_destination is not None
-        )
+        self._send_button.setEnabled(False)
 
     def _set_busy(self, busy: bool, message: str | None = None) -> None:
         self._busy = busy

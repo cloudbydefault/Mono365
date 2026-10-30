@@ -189,3 +189,20 @@ def test_dialog_clears_destination_when_upn_changes(qapp) -> None:
     assert controller.verified_destination is None
     assert not dialog._send_button.isEnabled()
     dialog.close()
+
+
+def test_dialog_operation_failed_shows_unavailable_destination(qapp) -> None:
+    from mono365.ui.teams_integration_test_dialog import TeamsIntegrationTestDialog
+
+    service = MagicMock()
+    service.generation = 1
+    service.session = _session()
+    service._auth = MagicMock()
+    controller = TeamsIntegrationController(service)
+    dialog = TeamsIntegrationTestDialog(controller, _session())
+    dialog._destination.setText("Destination: verifying…")
+    dialog._send_button.setEnabled(True)
+    dialog._on_operation_failed("Microsoft Graph error · HTTP 400")
+    assert dialog._destination.text() == "Destination: unavailable."
+    assert not dialog._send_button.isEnabled()
+    dialog.close()

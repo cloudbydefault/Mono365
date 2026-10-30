@@ -269,7 +269,7 @@ class TeamsGraphClient:
                 payload = self._get(
                     path,
                     capability=GraphCapability.TEAMS_CHAT_READ_BASIC,
-                    params={"$top": "50"},
+                    params=None,
                 )
             members, next_link = parse_member_page(payload)
             collected.extend(members)
