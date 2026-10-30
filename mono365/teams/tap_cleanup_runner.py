@@ -14,6 +14,10 @@ from mono365.teams.tap_cleanup import (
     record_matches_session,
 )
 from mono365.teams.tap_cleanup_models import TapCleanupStatus
+from mono365.teams.tap_cleanup_pass_backoff import (
+    apply_stalled_pass_backoff,
+    has_immediate_automation_due_work,
+)
 from mono365.teams.tap_cleanup_store import TapMessageCleanupStore, default_tap_cleanup_store
 
 logger = logging.getLogger(__name__)
@@ -62,4 +66,20 @@ def run_due_tap_message_cleanups(
                 "TAP cleanup attempt failed for record %s",
                 record.record_id,
             )
+
+    try:
+        records_after = target_store.load_records()
+    except RuntimeError:
+        return processed
+
+    if has_immediate_automation_due_work(
+        records_after,
+        session=session,
+        now=reference,
+    ):
+        apply_stalled_pass_backoff(
+            target_store,
+            session=session,
+            now=reference,
+        )
     return processed

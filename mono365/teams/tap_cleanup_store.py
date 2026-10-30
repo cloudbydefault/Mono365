@@ -101,7 +101,17 @@ class TapMessageCleanupStore:
             try:
                 records.append(_parse_verified_record(item, key=key, version=version))
             except ValueError as error:
-                logger.warning("Skipping invalid cleanup record: %s", error)
+                record_id = item.get("record_id")
+                suffix = (
+                    f" (record_id={record_id})"
+                    if isinstance(record_id, str) and record_id.strip()
+                    else ""
+                )
+                logger.warning(
+                    "Skipping untrusted TAP cleanup record%s: %s",
+                    suffix,
+                    error,
+                )
                 continue
         return tuple(records)
 
@@ -151,13 +161,19 @@ def _parse_verified_record(
     integrity = item.get("integrity")
     record = TapMessageCleanupRecord.from_mapping(item)
     if version == 1:
-        raise ValueError("Legacy cleanup records without integrity are not trusted.")
+        raise ValueError(
+            "legacy store version 1 records are not trusted; re-schedule cleanup in Mono365"
+        )
     if not verify_record_integrity(
         record,
         integrity=str(integrity) if integrity is not None else "",
         key=key,
     ):
-        raise ValueError("Cleanup record integrity verification failed.")
+        raise ValueError(
+            "integrity signature does not match this Mono365 version "
+            "(records signed before mutable-field HMAC support, or tampered fields, "
+            "must be re-scheduled; automatic re-signing is not performed)"
+        )
     return record
 
 

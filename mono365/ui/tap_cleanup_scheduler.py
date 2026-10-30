@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from datetime import datetime, timezone
 
-from PyQt6.QtCore import QObject, QThreadPool, QTimer, pyqtSignal, pyqtSlot
+from PyQt6.QtCore import QObject, QThreadPool, QTimer, Qt, pyqtSignal
 
 from mono365.graph.auth_mode import GraphAuthMode
 from mono365.graph.models import GraphConnection, GraphConnectionState
@@ -69,8 +69,6 @@ class TapCleanupScheduler(QObject):
     def stop(self) -> None:
         self._armed = False
         self._timer.stop()
-        for worker in list(self._workers):
-            self._workers.discard(worker)
 
     def on_schedule_registered(self) -> None:
         """Recalculate the next wake time after a new cleanup record is saved."""
@@ -121,6 +119,14 @@ class TapCleanupScheduler(QObject):
         generation = self._service.generation
 
         def run() -> int:
+            if not self._armed:
+                return 0
+            if generation != self._service.generation:
+                logger.debug(
+                    "Skipping queued TAP cleanup pass for stale session generation %s",
+                    generation,
+                )
+                return 0
             return run_due_tap_message_cleanups(
                 session=session,
                 auth=auth,
@@ -128,27 +134,45 @@ class TapCleanupScheduler(QObject):
             )
 
         worker = _TeamsWorker(run, session_generation=generation)
-        worker.signals.completed.connect(self._run_completed)
-        worker.signals.failed.connect(self._run_failed)
+        worker.signals.completed.connect(
+            self._run_completed,
+            Qt.ConnectionType.QueuedConnection,
+        )
+        worker.signals.failed.connect(
+            self._run_failed,
+            Qt.ConnectionType.QueuedConnection,
+        )
         self._workers.add(worker)
         self._pool.start(worker)
 
-    @pyqtSlot(object, object, int)
     def _run_completed(self, worker: _TeamsWorker, _value: object, generation: int) -> None:
         self._workers.discard(worker)
         self._run_active = False
-        if not self._armed or generation != self._service.generation:
+        if not self._armed:
             self._timer.stop()
+            return
+        if generation != self._service.generation:
+            logger.debug(
+                "Ignoring TAP cleanup pass completion for stale session generation %s",
+                generation,
+            )
+            self._arm_timer()
             return
         self.records_changed.emit()
         self._arm_timer()
 
-    @pyqtSlot(object, str, int)
     def _run_failed(self, worker: _TeamsWorker, message: str, generation: int) -> None:
         self._workers.discard(worker)
         self._run_active = False
-        if not self._armed or generation != self._service.generation:
+        if not self._armed:
             self._timer.stop()
+            return
+        if generation != self._service.generation:
+            logger.debug(
+                "Ignoring TAP cleanup pass failure for stale session generation %s",
+                generation,
+            )
+            self._arm_timer()
             return
         logger.warning("Background TAP cleanup pass failed: %s", message)
         self._arm_timer()
