@@ -61,11 +61,6 @@ def capabilities_for_action(action_id: str) -> frozenset[GraphCapability]:
             {
                 GraphCapability.USER_DELETE,
                 GraphCapability.USERS_READ,
-                GraphCapability.DIRECTORY_ROLE_ASSIGNMENT_READ,
-                GraphCapability.ROLE_ELIGIBILITY_READ,
-                GraphCapability.GROUP_MEMBERS_READ,
-                GraphCapability.GROUPS_READ,
-                GraphCapability.PRIVILEGED_GROUP_ELIGIBILITY_READ,
             }
         )
     if action_id == ACTION_RESET_PASSWORD:
@@ -160,7 +155,6 @@ def build_default_registry() -> ActionRegistry:
             required_graph_scopes=required_scopes(
                 GraphCapability.USER_DELETE,
                 GraphCapability.USERS_READ,
-                GraphCapability.DIRECTORY_ROLE_ASSIGNMENT_READ,
             ),
             risk_level=RiskLevel.DESTRUCTIVE,
             supports_bulk=True,

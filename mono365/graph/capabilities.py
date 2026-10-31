@@ -30,7 +30,6 @@ class GraphCapability(str, Enum):
     DIRECTORY_ROLE_ASSIGNMENT_READWRITE = "directory_role_assignment_readwrite"
     ROLE_ELIGIBILITY_READ = "role_eligibility_read"
     ROLE_ELIGIBILITY_READWRITE = "role_eligibility_readwrite"
-    PRIVILEGED_GROUP_ELIGIBILITY_READ = "privileged_group_eligibility_read"
     TEAMS_CHAT_MESSAGE_SEND = "teams_chat_message_send"
     TEAMS_CHAT_READ_BASIC = "teams_chat_read_basic"
     TEAMS_CHAT_READWRITE = "teams_chat_readwrite"
@@ -75,9 +74,6 @@ _SCOPES: dict[GraphCapability, str] = {
     GraphCapability.ROLE_ELIGIBILITY_READWRITE: (
         "RoleEligibilitySchedule.ReadWrite.Directory"
     ),
-    GraphCapability.PRIVILEGED_GROUP_ELIGIBILITY_READ: (
-        "PrivilegedEligibilitySchedule.Read.AzureADGroup"
-    ),
     GraphCapability.TEAMS_CHAT_MESSAGE_SEND: "ChatMessage.Send",
     GraphCapability.TEAMS_CHAT_READ_BASIC: "Chat.ReadBasic",
     GraphCapability.TEAMS_CHAT_READWRITE: "Chat.ReadWrite",
@@ -100,6 +96,7 @@ OPTIONAL_ACTION_CAPABILITIES = frozenset(
     {
         GraphCapability.USER_REVOKE_SESSIONS,
         GraphCapability.USER_ENABLE_DISABLE_ACCOUNT,
+        GraphCapability.USER_DELETE,
         GraphCapability.USER_RESET_PASSWORD,
         GraphCapability.USER_TAP_READWRITE,
         GraphCapability.AUTOPILOT_DEVICES_READWRITE,
@@ -124,12 +121,6 @@ OPTIONAL_ADVANCED_OFFBOARDING_CAPABILITIES = frozenset(
         GraphCapability.DIRECTORY_ROLE_ASSIGNMENT_READWRITE,
         GraphCapability.ROLE_ELIGIBILITY_READ,
         GraphCapability.ROLE_ELIGIBILITY_READWRITE,
-    }
-)
-OPTIONAL_DELETE_USERS_CAPABILITIES = frozenset(
-    {
-        GraphCapability.USER_DELETE,
-        GraphCapability.PRIVILEGED_GROUP_ELIGIBILITY_READ,
     }
 )
 OPTIONAL_TEAMS_CAPABILITIES = frozenset(

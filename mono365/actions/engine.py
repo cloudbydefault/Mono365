@@ -543,8 +543,6 @@ class ActionEngine:
             working_plan = _refresh_delete_user_state(
                 plan,
                 users,
-                graph_client=graph_client,
-                granted_capabilities=session.granted_capabilities,
                 operator_object_id=(
                     session.operator.object_id if session.operator else ""
                 ),
@@ -935,17 +933,13 @@ class ActionEngine:
                 elif running.action_id == ACTION_DISABLE_USERS:
                     results.append(execute_disable_user(item.target, mutation, users))
                 elif running.action_id == ACTION_DELETE_USERS:
-                    if graph_client is None:
-                        raise ValueError("Graph client is required for delete users.")
                     operator_object_id = (
                         session.operator.object_id if session.operator else None
                     )
                     prepared = prepare_delete_user_for_execution(
                         item.target,
                         users=users,
-                        client=graph_client,
                         operator_object_id=operator_object_id,
-                        granted_capabilities=session.granted_capabilities,
                         requested_change=item.planned_change,
                     )
                     if isinstance(prepared, ActionTargetResult):
@@ -1634,8 +1628,6 @@ def _refresh_delete_user_state(
     plan: ActionPlan,
     users: GraphUsers,
     *,
-    graph_client: GraphClient | None,
-    granted_capabilities: frozenset[GraphCapability],
     operator_object_id: str,
 ) -> ActionPlan:
     from mono365.graph.errors import (
@@ -1724,11 +1716,9 @@ def _refresh_delete_user_state(
             input_token=target.input_token,
         )
         assessment = assess_user_delete_protection(
-            graph_client,
             live,
             operator_object_id=operator_object_id or None,
             target_object_id=live.id,
-            granted_capabilities=granted_capabilities,
         )
         if not assessment.allows_delete:
             blocked_item = ActionPlanTarget(

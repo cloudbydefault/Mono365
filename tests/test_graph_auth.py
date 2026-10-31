@@ -239,7 +239,6 @@ def test_capability_registry_contains_only_read_scopes() -> None:
     from mono365.graph.capabilities import (
         OPTIONAL_ACTION_CAPABILITIES,
         OPTIONAL_ADVANCED_OFFBOARDING_CAPABILITIES,
-        OPTIONAL_DELETE_USERS_CAPABILITIES,
         OPTIONAL_OFFBOARDING_CAPABILITIES,
         OPTIONAL_TEAMS_CAPABILITIES,
         OPTIONAL_TEAMS_CLEANUP_CAPABILITIES,
@@ -249,7 +248,6 @@ def test_capability_registry_contains_only_read_scopes() -> None:
     action_scopes = {scope_for(cap) for cap in OPTIONAL_ACTION_CAPABILITIES}
     offboarding_scopes = {scope_for(cap) for cap in OPTIONAL_OFFBOARDING_CAPABILITIES}
     advanced_scopes = {scope_for(cap) for cap in OPTIONAL_ADVANCED_OFFBOARDING_CAPABILITIES}
-    delete_users_scopes = {scope_for(cap) for cap in OPTIONAL_DELETE_USERS_CAPABILITIES}
     teams_scopes = {
         scope_for(cap)
         for cap in OPTIONAL_TEAMS_CAPABILITIES | OPTIONAL_TEAMS_CLEANUP_CAPABILITIES
@@ -260,7 +258,6 @@ def test_capability_registry_contains_only_read_scopes() -> None:
         if scope not in action_scopes
         and scope not in offboarding_scopes
         and scope not in advanced_scopes
-        and scope not in delete_users_scopes
         and scope not in teams_scopes
     )
 

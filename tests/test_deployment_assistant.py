@@ -213,7 +213,7 @@ def test_desired_scopes_match_capability_registry() -> None:
     scopes = desired_delegated_scopes()
     assert scopes == deployment_graph_scopes()
     assert len(all_mono365_graph_scopes()) == len(list(GraphCapability))
-    assert len(scopes) == 24
+    assert len(scopes) == 23
     assert "User.Read" in scopes
     assert "RoleEligibilitySchedule.ReadWrite.Directory" in scopes
     assert "ChatMessage.Send" not in scopes
@@ -260,8 +260,8 @@ def test_all_permissions_present() -> None:
     assert diff.missing == ()
     assert diff.requested == desired_delegated_scopes()
     readiness = readiness_from_inspect(payload, _deployment())
-    assert readiness.permission_count == 24
-    assert readiness.permission_total == 24
+    assert readiness.permission_count == 23
+    assert readiness.permission_total == 23
 
 
 def test_missing_permission_detection() -> None:

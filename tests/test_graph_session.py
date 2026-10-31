@@ -139,11 +139,8 @@ def test_all_optional_capabilities_yield_connected() -> None:
     assert OPTIONAL_VALIDATION_CAPABILITIES <= connection.session.granted_capabilities
 
 
-def test_connect_discovers_delete_users_capabilities_when_scopes_granted() -> None:
-    scopes = {
-        "User.ReadWrite.All",
-        "PrivilegedEligibilitySchedule.Read.AzureADGroup",
-    }
+def test_connect_discovers_user_delete_when_scope_granted() -> None:
+    scopes = {"User.ReadWrite.All"}
     app = FakeApp(_result(), silent_scopes=scopes)
     service = GraphSessionService(
         GraphConfiguration(TENANT, CLIENT),
@@ -154,10 +151,9 @@ def test_connect_discovers_delete_users_capabilities_when_scopes_granted() -> No
     connection = service.connect()
 
     assert connection.session.has(GraphCapability.USER_DELETE)
-    assert connection.session.has(GraphCapability.PRIVILEGED_GROUP_ELIGIBILITY_READ)
 
 
-def test_connect_without_delete_scopes_does_not_grant_delete_capabilities() -> None:
+def test_connect_without_delete_scope_does_not_grant_user_delete() -> None:
     app = FakeApp(_result(), silent_scopes={"User.Read.All"})
     service = GraphSessionService(
         GraphConfiguration(TENANT, CLIENT),
@@ -169,7 +165,6 @@ def test_connect_without_delete_scopes_does_not_grant_delete_capabilities() -> N
 
     assert connection.state is GraphConnectionState.PERMISSION_LIMITED
     assert not connection.session.has(GraphCapability.USER_DELETE)
-    assert not connection.session.has(GraphCapability.PRIVILEGED_GROUP_ELIGIBILITY_READ)
 
 
 def test_connect_surfaces_generic_message_on_unexpected_failure() -> None:

@@ -4,12 +4,7 @@ from __future__ import annotations
 
 from mono365.actions.plan import ActionTargetResult, TargetOutcome, VerificationState
 from mono365.actions.targets import ActionTarget
-from mono365.actions.user_delete_policy import (
-    assess_user_delete_protection,
-    eligibility_for_delete_block,
-)
-from mono365.graph.client import GraphClient
-from mono365.graph.capabilities import GraphCapability
+from mono365.actions.user_delete_policy import assess_user_delete_protection
 from mono365.graph.errors import GraphNetworkError, GraphNotFoundError, GraphRequestError
 from mono365.graph.models import LiveUser
 from mono365.graph.users import GraphUsers
@@ -32,12 +27,10 @@ def prepare_delete_user_for_execution(
     confirmed: ActionTarget,
     *,
     users: GraphUsers,
-    client: GraphClient,
     operator_object_id: str | None,
-    granted_capabilities: frozenset[GraphCapability],
     requested_change: str = "Delete user (recoverable)",
 ) -> ActionTarget | ActionTargetResult:
-    """Fetch live state, verify frozen identity, then run deletion protection."""
+    """Fetch live state, verify frozen identity, then apply Mono365 delete guards."""
 
     if confirmed.object_id is None:
         return _blocked(
@@ -79,16 +72,14 @@ def prepare_delete_user_for_execution(
         return _blocked(confirmed, drift, requested_change=requested_change)
 
     assessment = assess_user_delete_protection(
-        client,
         live,
         operator_object_id=operator_object_id,
         target_object_id=live.id,
-        granted_capabilities=granted_capabilities,
     )
     if not assessment.allows_delete:
         return _blocked(
             confirmed,
-            assessment.block_reason or "Deletion blocked by protection policy.",
+            assessment.block_reason or "Deletion blocked.",
             requested_change=requested_change,
         )
 

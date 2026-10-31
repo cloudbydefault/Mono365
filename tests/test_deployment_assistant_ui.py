@@ -79,7 +79,7 @@ def test_check_renders_ready_and_partial_states(qapp: QApplication) -> None:
     assert dialog.readiness is not None
     assert dialog.readiness.state is ReadinessState.READY
     assert "READY" in dialog.status_summary.text()
-    assert "24 / 24" in dialog.permission_status.text()
+    assert "23 / 23" in dialog.permission_status.text()
     dialog.close()
 
     runner.inspect_payload = _inspect(application=_application(scopes=scopes[:4]))
