@@ -118,10 +118,15 @@ def main() -> int:
         dialog._remove_after_expiry.setChecked(True)
         dialog._remove_after_expiry.setEnabled(False)
         dialog._refresh_cleanup_ui()
-        dialog._status.setText(
-            "Microsoft Graph accepted the message (HTTP 201).\n"
-            "Cleanup scheduled for after TAP expiration."
+        dialog._success_receipt.setText(
+            "Message accepted · HTTP 201 · 1 TAP\n"
+            "Standard Teams message · it.helper@contoso.com\n"
+            "HTTP acceptance means the message was queued for delivery, not that "
+            "the recipient has read it."
         )
+        dialog._success_receipt.show()
+        dialog._set_preview_section_visible(False)
+        dialog._status.setText("")
         dialog._sync_action_buttons()
         dialog.resize(820, 720)
         dialog.show()

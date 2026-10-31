@@ -11,7 +11,7 @@ from unittest.mock import MagicMock
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PyQt6.QtWidgets import QApplication, QPushButton
+from PyQt6.QtWidgets import QApplication, QLabel, QPushButton
 
 from mono365.actions.ephemeral import EphemeralCredential, EphemeralCredentialKind
 from mono365.graph.auth_mode import AuthProvider
@@ -330,6 +330,7 @@ def test_cleanup_status_section_displays_scheduled_record(qapp, tmp_path) -> Non
     dialog._cleanup_record = record
     dialog._refresh_cleanup_ui()
     assert "Pending authorization" in dialog._cleanup_status.text()
+    assert "Attempts: 2" in dialog._cleanup_details.toPlainText()
     assert not dialog._cleanup_retry.isHidden()
 
 
@@ -376,6 +377,10 @@ def test_successful_send_scrubs_preview_and_disables_send(qapp, monkeypatch) -> 
     assert SYNTHETIC_SECRET not in secret_item.text()
     assert dialog._tap_credentials == ()
     assert dialog._controller._credentials == ()
+    assert dialog._preview_section.isHidden()
+    assert not dialog._success_receipt.isHidden()
+    assert "Message accepted · HTTP 201 · 1 TAP" in dialog._success_receipt.text()
+    assert "peer@contoso.com" in dialog._success_receipt.text()
     dialog.close()
 
 
@@ -477,6 +482,68 @@ def test_stale_discovery_completion_does_not_emit(qapp) -> None:
     controller._discovery_done(MagicMock(), stale_result, generation=1)
     assert received == []
     assert controller.verified_destination is not None
+
+
+def test_share_dialog_compact_intro_and_no_synthetic_test(qapp) -> None:
+    service = MagicMock()
+    service.generation = 1
+    service.session = _session()
+    service._auth = MagicMock()
+    dialog = TeamsTapShareDialog((_tap(),), service, _session())
+    assert not any(
+        button.text().startswith("Send synthetic Adaptive Card test")
+        for button in dialog.findChildren(QPushButton)
+    )
+    labels = [label.text() for label in dialog.findChildren(QLabel)]
+    assert any(
+        text.startswith("Send Temporary Access Passes to a verified coworker")
+        for text in labels
+    )
+    assert dialog._scroll is not None
+    dialog.close()
+
+
+def test_share_dialog_shows_auth_failure_and_policy_details(qapp, monkeypatch) -> None:
+    monkeypatch.delenv("MONO365_TEAMS_TAP_SHARING_APPROVED", raising=False)
+    service = MagicMock()
+    service.generation = 1
+    service.session = _session()
+    service._auth = MagicMock()
+    dialog = TeamsTapShareDialog((_tap(),), service, _session())
+    assert dialog._auth_readiness.isHidden()
+    assert not dialog._auth_failure.isHidden()
+    assert not dialog._policy_details_toggle.isHidden()
+    dialog._policy_details_toggle.setChecked(True)
+    assert "MONO365_TEAMS_TAP_SHARING_APPROVED" in dialog._policy_details.toPlainText()
+    dialog.close()
+
+
+def test_share_dialog_readiness_when_authorized(qapp, monkeypatch) -> None:
+    monkeypatch.setenv("MONO365_TEAMS_TAP_SHARING_APPROVED", "1")
+    monkeypatch.setenv("MONO365_TEAMS_TAP_SHARING_TENANT_ID", TENANT)
+    service = MagicMock()
+    service.generation = 1
+    service.session = _session()
+    service._auth = MagicMock()
+    dialog = TeamsTapShareDialog((_tap(),), service, _session())
+    assert not dialog._auth_readiness.isHidden()
+    assert "Workstation ready" in dialog._auth_readiness.text()
+    assert "does not replace organizational approval" in dialog._auth_readiness.text()
+    assert dialog._policy_details_toggle.isHidden()
+    dialog.close()
+
+
+def test_failed_send_keeps_credential_preview_visible(qapp) -> None:
+    service = MagicMock()
+    service.generation = 1
+    service.session = _session()
+    service._auth = MagicMock()
+    dialog = TeamsTapShareDialog((_tap(),), service, _session())
+    dialog._controller._destination = MagicMock()
+    dialog._controller._set_send_state(TapShareSendState.FAILED)
+    dialog._on_operation_failed("Graph rejected the send.")
+    assert not dialog._preview_section.isHidden()
+    dialog.close()
 
 
 def test_stale_discovery_error_does_not_emit(qapp) -> None:
