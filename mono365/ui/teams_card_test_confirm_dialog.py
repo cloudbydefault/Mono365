@@ -7,12 +7,11 @@ from PyQt6.QtGui import QKeyEvent, QTextOption
 from PyQt6.QtWidgets import (
     QDialog,
     QFormLayout,
-    QFrame,
     QHBoxLayout,
     QLabel,
     QPlainTextEdit,
     QPushButton,
-    QScrollArea,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -22,137 +21,151 @@ from mono365.teams.destination import TeamsDestination, TeamsDestinationKind
 from mono365.ui.theme import COLORS
 from mono365.ui.widgets.icons import icon_registry
 
-_UPN_SCROLL_VIEWPORT_MAX = 96
-_UPN_DISPLAY_PADDING = 4
+_UPN_WIDGET_MAX_HEIGHT = 96
 
 
-class UpnReadonlyDisplay(QWidget):
-    """Read-only, wrapping UPN line with optional vertical scroll for extreme values."""
+class UpnReadonlyDisplay(QPlainTextEdit):
+    """Read-only UPN line: character wrap, grows with content, scrolls when very long."""
 
     def __init__(self, upn: str, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(0)
-        self._field = QPlainTextEdit()
-        self._field.setReadOnly(True)
-        self._field.setPlainText(upn)
-        self._field.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
-        self._field.setHorizontalScrollBarPolicy(
-            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
-        )
-        self._field.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self._field.setFrameShape(QFrame.Shape.NoFrame)
-        self._field.setObjectName("Muted")
-        self._field.setTabChangesFocus(False)
-        self._field.setTextInteractionFlags(
+        self.setReadOnly(True)
+        self.setPlainText(upn)
+        self.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setTabChangesFocus(False)
+        self.setTextInteractionFlags(
             Qt.TextInteractionFlag.TextSelectableByMouse
             | Qt.TextInteractionFlag.TextBrowserInteraction
         )
         option = QTextOption()
         option.setWrapMode(QTextOption.WrapMode.WrapAnywhere)
-        self._field.document().setDefaultTextOption(option)
-        self._field.document().setDocumentMargin(0)
-        self._scroll = QScrollArea()
-        self._scroll.setWidget(self._field)
-        self._scroll.setWidgetResizable(False)
-        self._scroll.setFrameShape(QScrollArea.Shape.NoFrame)
-        self._scroll.setHorizontalScrollBarPolicy(
-            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        self.document().setDefaultTextOption(option)
+        self.document().setDocumentMargin(0)
+        self.setStyleSheet(
+            "QPlainTextEdit {"
+            f" background: transparent; border: none; padding: 0; color: {COLORS['muted']};"
+            " }"
         )
-        self._scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        layout.addWidget(self._scroll)
-        self._layout_width = 280
+        self.setSizePolicy(
+            QSizePolicy.Policy.Expanding,
+            QSizePolicy.Policy.Fixed,
+        )
 
     def upn_text(self) -> str:
-        return self._field.toPlainText()
-
-    def _apply_layout_width(self, *, layout_width: int) -> None:
-        width = max(layout_width, 200)
-        self._layout_width = width
-        self._field.setFixedWidth(width)
-        self._field.document().setTextWidth(float(width))
+        return self.toPlainText()
 
     def _ensure_block_layout(self) -> None:
-        block = self._field.document().firstBlock()
-        layout = self._field.document().documentLayout()
+        block = self.document().firstBlock()
+        layout = self.document().documentLayout()
         if hasattr(layout, "ensureBlockLayout"):
             layout.ensureBlockLayout(block)
 
-    def _document_height(self) -> int:
-        self._ensure_block_layout()
-        return int(self._field.document().size().height()) + _UPN_DISPLAY_PADDING
+    def _sync_document_width(self) -> None:
+        self.document().setTextWidth(float(max(self.viewport().width(), 1)))
 
-    def wrapped_line_count(self) -> int:
-        block = self._field.document().firstBlock()
+    def _layout_content_height(self) -> int:
+        self._sync_document_width()
+        self._ensure_block_layout()
+        block = self.document().firstBlock()
+        layout = block.layout()
+        if layout is None or layout.lineCount() < 1:
+            return self.fontMetrics().lineSpacing()
+        last_line = layout.lineAt(layout.lineCount() - 1)
+        return int(last_line.y() + last_line.height())
+
+    def _lines_fit_horizontally_in_viewport(self) -> bool:
+        self._sync_document_width()
+        self._ensure_block_layout()
+        block = self.document().firstBlock()
         layout = block.layout()
         if layout is None:
-            return 1
-        return max(1, layout.lineCount())
+            return True
+        viewport_width = self.viewport().width()
+        for index in range(layout.lineCount()):
+            line = layout.lineAt(index)
+            if line.naturalTextWidth() > viewport_width + 1:
+                return False
+        return True
 
-    def _line_number_for_position(self, position: int) -> int | None:
-        self._ensure_block_layout()
-        block = self._field.document().firstBlock()
-        layout = block.layout()
-        if layout is None:
-            return None
-        line = layout.lineForTextPosition(position)
-        if not line.isValid():
-            return None
-        return line.lineNumber()
+    def _minimum_widget_height(self) -> int:
+        return self._frame_and_margins_height() + self.fontMetrics().lineSpacing() + 2
 
-    def suffix_starts_after_first_line(self, suffix: str) -> bool:
-        text = self._field.toPlainText()
-        if suffix not in text:
-            return False
-        position = text.rindex(suffix)
-        line_number = self._line_number_for_position(position)
-        if line_number is None:
-            return False
-        return line_number >= 1
+    def _frame_and_margins_height(self) -> int:
+        margins = self.contentsMargins()
+        return self.frameWidth() * 2 + margins.top() + margins.bottom()
 
-    def final_characters_render_after_first_line(self, *, char_count: int = 1) -> bool:
-        text = self.upn_text()
-        if not text or char_count < 1:
-            return False
-        char_count = min(char_count, len(text))
-        position = len(text) - char_count
-        line_number = self._line_number_for_position(position)
-        if line_number is None:
-            return False
-        return line_number >= 1
+    def _widget_height_for_content(self, *, content_height: int) -> int:
+        return self._frame_and_margins_height() + content_height + 2
 
     def refit(self, *, layout_width: int) -> None:
-        self._apply_layout_width(layout_width=layout_width)
-        needed = self._document_height()
-        if needed <= _UPN_SCROLL_VIEWPORT_MAX:
-            self._scroll.setVerticalScrollBarPolicy(
-                Qt.ScrollBarPolicy.ScrollBarAlwaysOff
-            )
-            self._field.setVerticalScrollBarPolicy(
-                Qt.ScrollBarPolicy.ScrollBarAlwaysOff
-            )
-            self._scroll.setFixedHeight(needed)
-            self._field.setFixedHeight(max(needed - _UPN_DISPLAY_PADDING, 1))
+        width = max(layout_width, 200)
+        self.setFixedWidth(width)
+        self._sync_document_width()
+        content_height = self._layout_content_height()
+        needed = self._widget_height_for_content(content_height=content_height)
+        min_height = self._minimum_widget_height()
+        if needed <= _UPN_WIDGET_MAX_HEIGHT:
+            self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            self.setFixedHeight(max(needed, min_height))
             return
-        self._scroll.setVerticalScrollBarPolicy(
-            Qt.ScrollBarPolicy.ScrollBarAsNeeded
-        )
-        self._field.setVerticalScrollBarPolicy(
-            Qt.ScrollBarPolicy.ScrollBarAsNeeded
-        )
-        self._scroll.setFixedHeight(_UPN_SCROLL_VIEWPORT_MAX)
-        self._field.setFixedHeight(max(needed - _UPN_DISPLAY_PADDING, 1))
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.setFixedHeight(_UPN_WIDGET_MAX_HEIGHT)
 
     def content_height_for_width(self, *, layout_width: int) -> int:
-        self._apply_layout_width(layout_width=layout_width)
-        return self._document_height()
+        self.refit(layout_width=layout_width)
+        return self.height()
 
     def content_fits_without_vertical_scroll(self) -> bool:
-        return self._scroll.verticalScrollBar().maximum() == 0
+        return self._layout_content_height() <= self.viewport().height()
 
     def vertical_scroll_available(self) -> bool:
-        return self._scroll.verticalScrollBar().maximum() > 0
+        return self._layout_content_height() > self.viewport().height()
+
+    def cursor_rect_in_viewport(self, position: int) -> bool:
+        text = self.toPlainText()
+        if not text:
+            return True
+        position = max(0, min(position, len(text) - 1))
+        cursor = self.textCursor()
+        cursor.setPosition(position)
+        rect = self.cursorRect(cursor)
+        if rect.isEmpty():
+            return False
+        viewport_rect = self.viewport().rect()
+        return viewport_rect.intersects(rect)
+
+    def full_upn_visible_without_scrolling(self) -> bool:
+        text = self.toPlainText()
+        if not text:
+            return True
+        if not self._lines_fit_horizontally_in_viewport():
+            return False
+        if not self.content_fits_without_vertical_scroll():
+            return False
+        return self.cursor_rect_in_viewport(0) and self.cursor_rect_in_viewport(len(text) - 1)
+
+    def scroll_to_text_end(self) -> None:
+        bar = self.verticalScrollBar()
+        bar.setValue(bar.maximum())
+
+    def end_of_text_visible_in_viewport(self) -> bool:
+        text = self.toPlainText()
+        if not text:
+            return True
+        return self.cursor_rect_in_viewport(len(text) - 1)
+
+    def viewport_shows_non_uniform_pixels(self) -> bool:
+        image = self.viewport().grab().toImage()
+        if image.isNull() or image.width() < 1 or image.height() < 1:
+            return False
+        reference = image.pixelColor(0, 0)
+        for y in range(image.height()):
+            for x in range(image.width()):
+                if image.pixelColor(x, y) != reference:
+                    return True
+        return False
 
 
 class TeamsCardTestConfirmDialog(QDialog):
@@ -258,6 +271,7 @@ class TeamsCardTestConfirmDialog(QDialog):
         width = self._content_width()
         for display in (self._operator_upn_field, self._recipient_upn_field):
             display.refit(layout_width=width)
+            display._sync_document_width()
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)

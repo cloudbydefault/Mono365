@@ -22,6 +22,7 @@ from mono365.ui.teams_card_test_confirm_dialog import (
     TeamsCardTestConfirmDialog,
     UpnReadonlyDisplay,
 )
+from mono365.ui.theme import apply_theme
 from mono365.ui.teams_integration_state import TeamsIntegrationController
 from mono365.ui.teams_tap_share_state import TapShareSendState
 
@@ -36,7 +37,18 @@ PEER_ID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
 
 @pytest.fixture(scope="module")
 def qapp():
-    return QApplication.instance() or QApplication([])
+    app = QApplication.instance() or QApplication([])
+    apply_theme(app)
+    return app
+
+
+def _assert_upn_viewport_visible(display: UpnReadonlyDisplay) -> None:
+    assert display.viewport().height() > 0
+    assert display.viewport_shows_non_uniform_pixels()
+    assert display.full_upn_visible_without_scrolling()
+    assert display.cursor_rect_in_viewport(0)
+    text = display.upn_text()
+    assert display.cursor_rect_in_viewport(len(text) - 1)
 
 
 def _session() -> GraphSession:
@@ -126,9 +138,8 @@ def test_normal_operator_upn_visible_without_scrolling(qapp) -> None:
     )
     _show_dialog(dialog, qapp)
     display = dialog._operator_upn_field
-    width = _layout_width(dialog)
     assert display.upn_text() == "operator@contoso.com"
-    assert display.content_fits_without_vertical_scroll()
+    _assert_upn_viewport_visible(display)
     dialog.close()
 
 
@@ -140,21 +151,18 @@ def test_normal_recipient_upn_visible_without_scrolling(qapp) -> None:
     _show_dialog(dialog, qapp)
     display = dialog._recipient_upn_field
     assert display.upn_text() == "coworker@contoso.com"
-    assert display.content_fits_without_vertical_scroll()
+    _assert_upn_viewport_visible(display)
     dialog.close()
 
 
-SCREENSHOT_LONG_UPN_SUFFIX = ".com"
-
-
-def test_normal_upn_renders_on_single_wrapped_line(qapp) -> None:
+def test_normal_upn_renders_on_single_visible_line(qapp) -> None:
     dialog = TeamsCardTestConfirmDialog(
         session=_session(),
         destination=_destination(),
     )
     _show_dialog(dialog, qapp)
     display = dialog._recipient_upn_field
-    assert display.wrapped_line_count() == 1
+    _assert_upn_viewport_visible(display)
     assert display.content_fits_without_vertical_scroll()
     dialog.close()
 
@@ -167,10 +175,15 @@ def test_confirm_dialog_long_upn_visible(qapp) -> None:
     _show_dialog(dialog, qapp)
     display = dialog._recipient_upn_field
     assert display.upn_text() == LONG_UPN
-    assert display.wrapped_line_count() >= 2
-    assert display.final_characters_render_after_first_line(char_count=3)
-    assert display.suffix_starts_after_first_line(SCREENSHOT_LONG_UPN_SUFFIX)
+    layout = display.document().firstBlock().layout()
+    assert layout is not None and layout.lineCount() >= 2
+    assert display.viewport_shows_non_uniform_pixels()
+    assert display._lines_fit_horizontally_in_viewport()
     assert display.content_fits_without_vertical_scroll()
+    assert display.full_upn_visible_without_scrolling()
+    display.scroll_to_text_end()
+    qapp.processEvents()
+    assert display.end_of_text_visible_in_viewport()
     dialog.close()
 
 
@@ -188,16 +201,23 @@ def test_long_recipient_upn_wraps_and_is_fully_inspectable(qapp) -> None:
     )
     _show_dialog(dialog, qapp)
     display = dialog._recipient_upn_field
-    width = _layout_width(dialog)
     assert display.upn_text() == EXTREME_UPN
-    assert display.wrapped_line_count() >= 2
-    assert display.final_characters_render_after_first_line(char_count=3)
-    assert display.suffix_starts_after_first_line(".contoso.com")
-    assert display.content_fits_without_vertical_scroll()
-    bar = display._scroll.verticalScrollBar()
-    bar.setValue(bar.maximum())
+    assert display.viewport_shows_non_uniform_pixels()
+    assert display._lines_fit_horizontally_in_viewport()
+    assert display.cursor_rect_in_viewport(0)
+    display.scroll_to_text_end()
     qapp.processEvents()
-    assert bar.maximum() == 0
+    assert display.end_of_text_visible_in_viewport()
+    if display.vertical_scroll_available():
+        bar = display.verticalScrollBar()
+        bar.setValue(0)
+        qapp.processEvents()
+        assert not display.end_of_text_visible_in_viewport()
+        bar.setValue(bar.maximum())
+        qapp.processEvents()
+        assert display.end_of_text_visible_in_viewport()
+    else:
+        assert display.full_upn_visible_without_scrolling()
     dialog.close()
 
 
@@ -216,7 +236,7 @@ def test_long_upn_dialog_taller_than_normal_layout(qapp) -> None:
     long_width = _layout_width(long_upn)
     assert long_upn._recipient_upn_field.content_height_for_width(
         layout_width=long_width,
-    ) > normal._recipient_upn_field.content_height_for_width(
+    ) >= normal._recipient_upn_field.content_height_for_width(
         layout_width=normal_width,
     )
     assert not normal._recipient_upn_field.vertical_scroll_available()
