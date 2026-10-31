@@ -22,7 +22,6 @@ from mono365.ui.teams_card_test_confirm_dialog import (
     TeamsCardTestConfirmDialog,
     UpnReadonlyDisplay,
 )
-from mono365.ui.theme import apply_theme
 from mono365.ui.teams_integration_state import TeamsIntegrationController
 from mono365.ui.teams_tap_share_state import TapShareSendState
 
@@ -33,13 +32,6 @@ LONG_UPN = (
 TENANT = "11111111-1111-4111-8111-111111111111"
 OPERATOR_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
 PEER_ID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
-
-
-@pytest.fixture(scope="module")
-def qapp():
-    app = QApplication.instance() or QApplication([])
-    apply_theme(app)
-    return app
 
 
 def _assert_upn_viewport_visible(

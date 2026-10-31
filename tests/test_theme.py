@@ -3,21 +3,11 @@ import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PyQt6.QtWidgets import QApplication
 
-from mono365.ui.theme import COLORS, apply_theme, mix_hex
-
-
-@pytest.fixture(scope="module")
-def qapp():
-    app = QApplication.instance()
-    if app is None:
-        app = QApplication([])
-    return app
+from mono365.ui.theme import COLORS, mix_hex
 
 
 def test_stylesheet_includes_dark_tab_selectors(qapp) -> None:
-    apply_theme(qapp)
     sheet = qapp.styleSheet()
     assert "QTabWidget::pane" in sheet
     assert "QTabBar::tab" in sheet
@@ -25,7 +15,6 @@ def test_stylesheet_includes_dark_tab_selectors(qapp) -> None:
 
 
 def test_stylesheet_includes_disabled_pushbutton_selectors(qapp) -> None:
-    apply_theme(qapp)
     sheet = qapp.styleSheet()
     assert "QPushButton:disabled" in sheet
     assert "QPushButton:disabled:hover" in sheet
@@ -40,7 +29,6 @@ def test_mix_hex_blends_toward_foreground() -> None:
 
 
 def test_stylesheet_includes_operator_console_selectors(qapp) -> None:
-    apply_theme(qapp)
     sheet = qapp.styleSheet()
     assert "QPushButton#ActionCard" in sheet
     assert "QFrame#StatusChip" in sheet
@@ -57,7 +45,6 @@ def test_stylesheet_includes_operator_console_selectors(qapp) -> None:
 
 
 def test_stylesheet_includes_dark_combobox_selectors(qapp) -> None:
-    apply_theme(qapp)
     sheet = qapp.styleSheet()
     assert "QComboBox {" in sheet
     assert "QComboBox:hover" in sheet

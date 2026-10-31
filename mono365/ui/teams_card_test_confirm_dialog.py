@@ -205,10 +205,9 @@ class UpnReadonlyDisplay(QFrame):
             return _MIN_TEXT_PIXEL_DIFF
         return max(_MIN_TEXT_PIXEL_DIFF, min(text_length * 2, 500))
 
-    @staticmethod
-    def _render_widget_to_image(widget: QWidget) -> QImage:
-        ratio = widget.devicePixelRatioF()
-        size = widget.size()
+    def _blank_baseline_image(self) -> QImage:
+        ratio = self.devicePixelRatioF()
+        size = self.size()
         if size.width() < 1 or size.height() < 1:
             return QImage()
         image = QImage(
@@ -217,16 +216,7 @@ class UpnReadonlyDisplay(QFrame):
         )
         image.setDevicePixelRatio(ratio)
         image.fill(QColor(COLORS["background"]))
-        painter = QPainter(image)
-        widget.render(painter)
-        painter.end()
         return image
-
-    def _blank_baseline_image(self) -> QImage:
-        baseline = UpnReadonlyDisplay("")
-        baseline.refit(layout_width=max(self.width(), 200))
-        baseline.setFixedSize(self.size())
-        return self._render_widget_to_image(baseline)
 
     def _foreground_difference_pixel_count(
         self,
