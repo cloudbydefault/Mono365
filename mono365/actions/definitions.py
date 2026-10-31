@@ -9,6 +9,7 @@ from mono365.graph.capabilities import GraphCapability, scope_for
 
 ACTION_REVOKE_SESSIONS = "identity.revoke_sessions"
 ACTION_DISABLE_USERS = "identity.disable_users"
+ACTION_DELETE_USERS = "identity.delete_users"
 ACTION_RESET_PASSWORD = "identity.reset_password"
 ACTION_CREATE_TAP = "identity.create_tap"
 ACTION_OFFBOARD_USERS = "identity.offboard_users"
@@ -53,6 +54,14 @@ def capabilities_for_action(action_id: str) -> frozenset[GraphCapability]:
             {
                 GraphCapability.USER_ENABLE_DISABLE_ACCOUNT,
                 GraphCapability.USERS_READ,
+            }
+        )
+    if action_id == ACTION_DELETE_USERS:
+        return frozenset(
+            {
+                GraphCapability.USER_DELETE,
+                GraphCapability.USERS_READ,
+                GraphCapability.DIRECTORY_ROLE_ASSIGNMENT_READ,
             }
         )
     if action_id == ACTION_RESET_PASSWORD:
@@ -134,6 +143,22 @@ def build_default_registry() -> ActionRegistry:
                 GraphCapability.USERS_READ,
             ),
             risk_level=RiskLevel.SENSITIVE,
+            supports_bulk=True,
+            preview_required=True,
+            supports_verification=True,
+        )
+    )
+    registry.register(
+        ActionDefinition(
+            action_id=ACTION_DELETE_USERS,
+            label="Delete users",
+            target_type="user",
+            required_graph_scopes=required_scopes(
+                GraphCapability.USER_DELETE,
+                GraphCapability.USERS_READ,
+                GraphCapability.DIRECTORY_ROLE_ASSIGNMENT_READ,
+            ),
+            risk_level=RiskLevel.DESTRUCTIVE,
             supports_bulk=True,
             preview_required=True,
             supports_verification=True,

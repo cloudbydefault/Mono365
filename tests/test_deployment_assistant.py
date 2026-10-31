@@ -58,7 +58,7 @@ from mono365.deployment.service import (
     DeploymentAssistantService,
     readiness_from_inspect,
 )
-from mono365.graph.capabilities import all_mono365_graph_scopes, deployment_graph_scopes
+from mono365.graph.capabilities import GraphCapability, all_mono365_graph_scopes, deployment_graph_scopes
 
 
 TENANT = "11111111-1111-4111-8111-111111111111"
@@ -212,7 +212,7 @@ def _write_from_application(application: InspectedApplication) -> BootstrapWrite
 def test_desired_scopes_match_capability_registry() -> None:
     scopes = desired_delegated_scopes()
     assert scopes == deployment_graph_scopes()
-    assert len(all_mono365_graph_scopes()) == len(scopes) + 3
+    assert len(all_mono365_graph_scopes()) == len(list(GraphCapability))
     assert len(scopes) == 23
     assert "User.Read" in scopes
     assert "RoleEligibilitySchedule.ReadWrite.Directory" in scopes

@@ -47,6 +47,7 @@ from mono365.actions.definitions import (
     ACTION_COPY_GROUP_MEMBERSHIPS,
     ACTION_CREATE_TAP,
     ACTION_DELETE_INTUNE_DEVICES,
+    ACTION_DELETE_USERS,
     ACTION_DEREGISTER_AUTOPILOT_DEVICES,
     ACTION_DISABLE_USERS,
     ACTION_MANAGE_ACCESS_PACKAGES,
@@ -2951,6 +2952,15 @@ class MainWindow(QMainWindow):
                 shared_mailbox_delegation_confirmation = (
                     shared_mailbox_confirmation_summary(scope)
                 )
+        delete_users_confirmation_lines: tuple[str, ...] = ()
+        if plan.action_id == ACTION_DELETE_USERS:
+            from mono365.actions.user_delete_preview import (
+                format_delete_users_confirmation_lines,
+            )
+
+            delete_users_confirmation_lines = format_delete_users_confirmation_lines(
+                plan
+            )
         dialog = ActionConfirmDialog(
             plan,
             self,
@@ -2962,6 +2972,7 @@ class MainWindow(QMainWindow):
             intune_device_delete_confirmation=intune_device_delete_confirmation,
             intune_device_delete_wipe=intune_device_delete_wipe,
             intune_device_delete_lines=intune_device_delete_lines,
+            delete_users_confirmation_lines=delete_users_confirmation_lines,
             shared_mailbox_delegation_confirmation=shared_mailbox_delegation_confirmation,
         )
         if dialog.exec() != dialog.DialogCode.Accepted:
@@ -2976,6 +2987,8 @@ class MainWindow(QMainWindow):
     def _action_execution_done(self, outcome) -> None:
         if outcome.plan.action_id == ACTION_COPY_GROUP_MEMBERSHIPS:
             self._tools_view.compare_groups_view.invalidate_after_copy_execution()
+        if outcome.plan.action_id == ACTION_DELETE_USERS:
+            self._current_data_controller.load_users()
         self._mark_workflow_completed(outcome.plan.action_id)
         self._refresh_action_center()
         try:

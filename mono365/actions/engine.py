@@ -16,6 +16,7 @@ from mono365.actions.definitions import (
     ACTION_CREATE_TAP,
     ACTION_DELETE_INTUNE_DEVICES,
     ACTION_DEREGISTER_AUTOPILOT_DEVICES,
+    ACTION_DELETE_USERS,
     ACTION_DISABLE_USERS,
     ACTION_MANAGE_ACCESS_PACKAGES,
     ACTION_MANAGE_DISTRIBUTION_LIST_MEMBERS,
@@ -97,10 +98,16 @@ from mono365.actions.offboarding_policy import (
     is_external_user,
     offboard_self_block_reason,
 )
+from mono365.actions.user_delete_policy import (
+    delete_user_block_reason,
+    delete_user_pre_state,
+    user_type_label,
+)
 from mono365.exchange.session import ExchangeSessionService
 from mono365.graph.client import GraphClient
 from mono365.actions.ephemeral import EphemeralCredential
 from mono365.actions.operations import execute_disable_user, execute_revoke_sessions
+from mono365.actions.operations_delete_users import execute_delete_user
 from mono365.actions.operations_credentials import (
     execute_create_tap,
     execute_reset_password,
@@ -510,6 +517,7 @@ class ActionEngine:
         session: GraphSession,
         *,
         users: GraphUsers | None = None,
+        graph_client: GraphClient | None = None,
     ) -> tuple[ActionPlan, ActionPreflight]:
         if not session.allows_production_actions:
             blocked = ActionPreflight(
@@ -529,6 +537,16 @@ class ActionEngine:
         working_plan = plan
         if users is not None and plan.action_id == ACTION_DISABLE_USERS:
             working_plan = _refresh_disable_state(plan, users)
+        if users is not None and plan.action_id == ACTION_DELETE_USERS:
+            working_plan = _refresh_delete_user_state(
+                plan,
+                users,
+                graph_client=graph_client,
+                granted_capabilities=session.granted_capabilities,
+                operator_object_id=(
+                    session.operator.object_id if session.operator else ""
+                ),
+            )
         preview_targets = _preview_targets(working_plan, session, missing)
         plan = plan.with_targets(preview_targets)
         if missing:
@@ -914,6 +932,39 @@ class ActionEngine:
                     results.append(execute_revoke_sessions(item.target, mutation))
                 elif running.action_id == ACTION_DISABLE_USERS:
                     results.append(execute_disable_user(item.target, mutation, users))
+                elif running.action_id == ACTION_DELETE_USERS:
+                    if graph_client is None:
+                        raise ValueError("Graph client is required for delete users.")
+                    block_reason = delete_user_block_reason(
+                        item.target.live_user,
+                        operator_object_id=(
+                            session.operator.object_id if session.operator else ""
+                        ),
+                        target_object_id=item.target.object_id,
+                        client=graph_client,
+                        granted_capabilities=session.granted_capabilities,
+                    )
+                    if block_reason:
+                        results.append(
+                            ActionTargetResult(
+                                target=item.target,
+                                outcome=TargetOutcome.BLOCKED,
+                                verification=VerificationState.NOT_APPLICABLE,
+                                safe_error=block_reason,
+                                requested_change=item.planned_change,
+                            )
+                        )
+                        continue
+                    execution_target = _refreshed_delete_target(
+                        item.target,
+                        users,
+                    )
+                    if isinstance(execution_target, ActionTargetResult):
+                        results.append(execution_target)
+                        continue
+                    results.append(
+                        execute_delete_user(execution_target, mutation, users)
+                    )
                 elif running.action_id == ACTION_RESET_PASSWORD:
                     object_id = item.target.object_id
                     if object_id is None or password_reset_by_target is None:
@@ -1326,6 +1377,23 @@ def _preview_targets(
                     )
                 )
                 continue
+        if plan.action_id == ACTION_DELETE_USERS:
+            if item.eligibility not in {
+                TargetEligibility.ELIGIBLE,
+                TargetEligibility.NO_CHANGE,
+            }:
+                preview.append(
+                    ActionPlanTarget(
+                        target=target,
+                        eligibility=item.eligibility,
+                        live_state=_delete_live_state(target),
+                        current_state=delete_user_pre_state(target.live_user),
+                        planned_change=_planned_change(plan.action_id),
+                        block_reason=item.block_reason,
+                        warnings=item.warnings,
+                    )
+                )
+                continue
         if plan.action_id == ACTION_CREATE_TAP:
             block_reason = tap_block_reason(
                 target.live_user,
@@ -1437,8 +1505,12 @@ def _preview_targets(
                 "Session revocation is not supported for external users and will be skipped.",
             )
         current_state = "Sessions active"
+        live_state = _live_state(target)
         if plan.action_id == ACTION_DISABLE_USERS:
             current_state = _account_state(target)
+        elif plan.action_id == ACTION_DELETE_USERS:
+            current_state = delete_user_pre_state(target.live_user)
+            live_state = _delete_live_state(target)
         elif plan.action_id == ACTION_OFFBOARD_USERS:
             current_state = _account_state(target)
         elif plan.action_id == ACTION_RESET_PASSWORD:
@@ -1449,7 +1521,7 @@ def _preview_targets(
             ActionPlanTarget(
                 target=target,
                 eligibility=TargetEligibility.ELIGIBLE,
-                live_state=_live_state(target),
+                live_state=live_state,
                 current_state=current_state,
                 planned_change=_planned_change(plan.action_id),
                 warnings=warnings,
@@ -1562,6 +1634,237 @@ def _blocked_refresh_target(item: ActionPlanTarget, reason: str) -> ActionPlanTa
     )
 
 
+def _delete_live_state(target: ActionTarget) -> str:
+    if not target.is_resolved:
+        return "Unresolved"
+    return f"Resolved · {user_type_label(target.live_user)}"
+
+
+def _delete_block_eligibility(block_reason: str) -> TargetEligibility:
+    lowered = block_reason.casefold()
+    if "signed-in operator" in lowered:
+        return TargetEligibility.BLOCKED_SELF_DISABLE
+    if "synchronized" in lowered:
+        return TargetEligibility.BLOCKED_EXTERNAL
+    return TargetEligibility.BLOCKED_AUTH
+
+
+def _refresh_delete_user_state(
+    plan: ActionPlan,
+    users: GraphUsers,
+    *,
+    graph_client: GraphClient | None,
+    granted_capabilities: frozenset[GraphCapability],
+    operator_object_id: str,
+) -> ActionPlan:
+    from mono365.graph.errors import (
+        GraphNetworkError,
+        GraphNotFoundError,
+        GraphPermissionError,
+        GraphRequestError,
+    )
+
+    refreshed: list[ActionPlanTarget] = []
+    for item in plan.targets:
+        target = item.target
+        if not target.object_id:
+            refreshed.append(item)
+            continue
+        try:
+            live = users.get(target.object_id)
+        except GraphNotFoundError:
+            refreshed.append(
+                _blocked_delete_refresh_target(
+                    item,
+                    "User was not found in the tenant.",
+                    TargetEligibility.BLOCKED_UNRESOLVED,
+                )
+            )
+            continue
+        except GraphPermissionError:
+            refreshed.append(
+                _blocked_delete_refresh_target(
+                    item,
+                    (
+                        "Could not read current account state: delegated permission or "
+                        "operator role may be insufficient."
+                    ),
+                    TargetEligibility.BLOCKED_PERMISSION,
+                )
+            )
+            continue
+        except GraphNetworkError:
+            refreshed.append(
+                _blocked_delete_refresh_target(
+                    item,
+                    "Could not read current account state: Microsoft Graph is unreachable.",
+                    TargetEligibility.BLOCKED_UNRESOLVED,
+                )
+            )
+            continue
+        except GraphRequestError as error:
+            refreshed.append(
+                _blocked_delete_refresh_target(
+                    item,
+                    error.details.message,
+                    TargetEligibility.BLOCKED_UNRESOLVED,
+                )
+            )
+            continue
+        except Exception:
+            refreshed.append(
+                _blocked_delete_refresh_target(
+                    item,
+                    "Could not read current account state from Microsoft Graph.",
+                    TargetEligibility.BLOCKED_UNRESOLVED,
+                )
+            )
+            continue
+        if live.id.casefold() != target.object_id.casefold():
+            refreshed.append(
+                _blocked_delete_refresh_target(
+                    item,
+                    (
+                        "Live object ID no longer matches the verified target. "
+                        "Remove and re-add this user."
+                    ),
+                    TargetEligibility.BLOCKED_CONFLICT,
+                )
+            )
+            continue
+        updated = ActionTarget(
+            target_type=target.target_type,
+            object_id=live.id,
+            display_name=live.display_name,
+            user_principal_name=live.user_principal_name,
+            origin=target.origin,
+            snapshot_target=target.snapshot_target,
+            live_user=live,
+            input_token=target.input_token,
+        )
+        block_reason = delete_user_block_reason(
+            live,
+            operator_object_id=operator_object_id,
+            target_object_id=live.id,
+            client=graph_client,
+            granted_capabilities=granted_capabilities,
+        )
+        if block_reason:
+            blocked_item = ActionPlanTarget(
+                target=updated,
+                eligibility=item.eligibility,
+                live_state=item.live_state,
+                current_state=item.current_state,
+                planned_change=item.planned_change,
+                block_reason=item.block_reason,
+                warnings=item.warnings,
+            )
+            refreshed.append(
+                _blocked_delete_refresh_target(
+                    blocked_item,
+                    block_reason,
+                    _delete_block_eligibility(block_reason),
+                )
+            )
+            continue
+        refreshed.append(
+            ActionPlanTarget(
+                target=updated,
+                eligibility=item.eligibility,
+                live_state=item.live_state,
+                current_state=item.current_state,
+                planned_change=item.planned_change,
+                block_reason=item.block_reason,
+                warnings=item.warnings,
+            )
+        )
+    return plan.with_targets(tuple(refreshed))
+
+
+def _blocked_delete_refresh_target(
+    item: ActionPlanTarget,
+    reason: str,
+    eligibility: TargetEligibility,
+) -> ActionPlanTarget:
+    target = item.target
+    blocked = ActionTarget(
+        target_type=target.target_type,
+        object_id=target.object_id,
+        display_name=target.display_name,
+        user_principal_name=target.user_principal_name,
+        origin=target.origin,
+        snapshot_target=target.snapshot_target,
+        live_user=target.live_user,
+        input_token=target.input_token,
+    )
+    return ActionPlanTarget(
+        target=blocked,
+        eligibility=eligibility,
+        live_state=_delete_live_state(blocked),
+        current_state=delete_user_pre_state(target.live_user),
+        planned_change=item.planned_change,
+        block_reason=reason,
+        warnings=item.warnings,
+    )
+
+
+def _refreshed_delete_target(
+    target: ActionTarget,
+    users: GraphUsers,
+) -> ActionTarget | ActionTargetResult:
+    from mono365.graph.errors import GraphNetworkError, GraphNotFoundError, GraphRequestError
+
+    assert target.object_id is not None
+    try:
+        live = users.get(target.object_id)
+    except GraphNotFoundError:
+        return ActionTargetResult(
+            target=target,
+            outcome=TargetOutcome.NO_CHANGE,
+            verification=VerificationState.NOT_APPLICABLE,
+            safe_error="User is no longer present in the active directory.",
+            requested_change="Delete user (recoverable)",
+        )
+    except GraphNetworkError as error:
+        return ActionTargetResult(
+            target=target,
+            outcome=TargetOutcome.UNCERTAIN,
+            verification=VerificationState.UNCERTAIN,
+            safe_error=error.details.message,
+            requested_change="Delete user (recoverable)",
+        )
+    except GraphRequestError as error:
+        return ActionTargetResult(
+            target=target,
+            outcome=TargetOutcome.FAILED,
+            verification=VerificationState.NOT_APPLICABLE,
+            safe_error=error.details.message,
+            request_id=error.details.request_id,
+            requested_change="Delete user (recoverable)",
+        )
+    if live.id.casefold() != target.object_id.casefold():
+        return ActionTargetResult(
+            target=target,
+            outcome=TargetOutcome.BLOCKED,
+            verification=VerificationState.NOT_APPLICABLE,
+            safe_error=(
+                "Live object ID no longer matches the verified target. "
+                "No deletion was attempted."
+            ),
+            requested_change="Delete user (recoverable)",
+        )
+    return ActionTarget(
+        target_type=target.target_type,
+        object_id=live.id,
+        display_name=live.display_name,
+        user_principal_name=live.user_principal_name,
+        origin=target.origin,
+        snapshot_target=target.snapshot_target,
+        live_user=live,
+        input_token=target.input_token,
+    )
+
+
 def _aggregate_plan_status(results: tuple[ActionTargetResult, ...]) -> ActionStatus:
     if not results:
         return ActionStatus.FAILED
@@ -1605,6 +1908,8 @@ def _planned_change(action_id: str) -> str:
         return "Revoke sign-in sessions"
     if action_id == ACTION_DISABLE_USERS:
         return "Disabled"
+    if action_id == ACTION_DELETE_USERS:
+        return "Delete user (recoverable)"
     if action_id == ACTION_RESET_PASSWORD:
         return "Reset password"
     if action_id == ACTION_CREATE_TAP:

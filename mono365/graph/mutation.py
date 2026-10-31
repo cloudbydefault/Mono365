@@ -60,6 +60,10 @@ _MANAGED_DEVICE_DELETE_PATTERN = re.compile(
     r"^/deviceManagement/managedDevices/[^/]+$",
     re.IGNORECASE,
 )
+_USER_DELETE_PATTERN = re.compile(
+    r"^/users/[^/]+$",
+    re.IGNORECASE,
+)
 
 
 class HttpMutationSession(Protocol):
@@ -324,6 +328,24 @@ class GraphMutationClient:
             "DELETE",
             path,
             capability=GraphCapability.MANAGED_DEVICES_READWRITE,
+            json_body=None,
+        )
+
+    def delete_user(self, user_id: str) -> GraphMutationResult:
+        object_id = user_id.strip()
+        if not object_id:
+            raise ValueError("User object ID is required.")
+        if "/" in object_id:
+            raise ValueError("User object ID must not contain a path.")
+        from urllib.parse import quote
+
+        path = f"/users/{quote(object_id, safe='')}"
+        if _USER_DELETE_PATTERN.fullmatch(path) is None:
+            raise ValueError("Only exact Entra user deletion is permitted.")
+        return self._request(
+            "DELETE",
+            path,
+            capability=GraphCapability.USER_DELETE,
             json_body=None,
         )
 

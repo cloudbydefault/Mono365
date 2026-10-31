@@ -1111,7 +1111,12 @@ class ActionFlowController(QObject):
             users = self._graph.graph_users()
             target_live = users.get(scope.target_object_id)
             plan = self._engine.create_group_copy_plan(session, scope, target_live)
-            plan, preflight = self._engine.run_preflight(plan, session, users=users)
+            plan, preflight = self._engine.run_preflight(
+                plan,
+                session,
+                users=users,
+                graph_client=self._optional_graph_client(),
+            )
             return PreparationResult(
                 plan=plan,
                 preflight=preflight,
@@ -1327,7 +1332,12 @@ class ActionFlowController(QObject):
         )
         if plan.action_id == ACTION_OFFBOARD_USERS:
             self.clear_offboarding_configuration()
-        plan, preflight = self._engine.run_preflight(plan, session, users=users)
+        plan, preflight = self._engine.run_preflight(
+            plan,
+            session,
+            users=users,
+            graph_client=self._optional_graph_client(),
+        )
         return PreparationResult(plan=plan, preflight=preflight)
 
     def refresh_preflight(self) -> None:
@@ -1612,7 +1622,12 @@ class ActionFlowController(QObject):
         users = self._graph.graph_users()
         identifiers = parse_identifier_lines(text)
         plan = self._engine.add_manual_targets(plan, identifiers, users)
-        plan, preflight = self._engine.run_preflight(plan, session, users=users)
+        plan, preflight = self._engine.run_preflight(
+            plan,
+            session,
+            users=users,
+            graph_client=self._optional_graph_client(),
+        )
         return PreparationResult(plan=plan, preflight=preflight)
 
     def _prepare_basket(self, targets: tuple[TargetIdentity, ...]) -> PreparationResult:
@@ -1626,7 +1641,12 @@ class ActionFlowController(QObject):
         )
         plan = self._engine.add_snapshot_targets(plan, user_targets, resolver)
         users = self._graph.graph_users()
-        plan, preflight = self._engine.run_preflight(plan, session, users=users)
+        plan, preflight = self._engine.run_preflight(
+            plan,
+            session,
+            users=users,
+            graph_client=self._optional_graph_client(),
+        )
         return PreparationResult(plan=plan, preflight=preflight)
 
     def _start_preparation(
@@ -1759,11 +1779,20 @@ class ActionFlowController(QObject):
             self._plan,
             session,
             users=users,
+            graph_client=self._optional_graph_client(),
         )
         self._plan = plan
         self._preflight = preflight
         self.plan_changed.emit(plan)
         self.preflight_changed.emit(preflight)
+
+    def _optional_graph_client(self):
+        from mono365.graph.errors import GraphNotConnectedError
+
+        try:
+            return self._graph.graph_client()
+        except GraphNotConnectedError:
+            return None
 
     def _require_plan(self) -> ActionPlan:
         if self._plan is None:

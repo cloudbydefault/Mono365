@@ -1,0 +1,83 @@
+# Checkpoint F.1 — Delete users (recoverable Entra deletion)
+
+**Branch:** `feature/identity-delete-users` · Draft PR to `main`
+
+## Summary
+
+- Enables **Delete users** on the Identity launcher; routes through Action Center like other production identity actions.
+- Registers `identity.delete_users` with **RiskLevel.DESTRUCTIVE**, bulk support, and capabilities:
+  - `User.ReadWrite.All` via distinct `GraphCapability.USER_DELETE`
+  - `User.Read.All` / role read for live resolution and privileged-role protection
+- Executes `DELETE /v1.0/users/{object-id}` only (HTTP **204**). No `/directory/deletedItems` permanent purge.
+- Does **not** run offboarding, license cleanup, or other mutations before delete.
+
+## Safety gates
+
+| Gate | Behavior |
+|------|----------|
+| Live resolution | Refresh object ID and profile from Graph; reject missing, duplicate, or ID drift |
+| Tenant / session | Plan tenant must match authenticated deployment session |
+| Self-delete | Block signed-in operator |
+| Synced users | Block `onPremisesSyncEnabled` |
+| Privileged roles | Require `RoleManagement.Read.Directory`; block direct directory role assignments; fail closed if discovery incomplete |
+| Execution TOCTOU | Re-run protection immediately before DELETE |
+
+Blocked targets appear in preview with reasons; **no DELETE** is sent for blocked or revalidation-failed targets.
+
+## Confirmation
+
+Scrollable confirmation dialog (fixed footer), destructive styling, operator and tenant in copy, full target list (display name, UPN, object ID, Member/Guest, eligibility).
+
+Typed token (case-sensitive): `DELETE N USERS` or `DELETE 1 USER`.
+
+Explains recoverable deletion (~30-day restore window) and points to **Entra admin center → Users → Deleted users**.
+
+## Execution outcomes
+
+- **Succeeded / verified** — 204 and active-directory GET returns 404
+- **Succeeded / acknowledged** — 204 but user still visible on immediate GET
+- **Failed** — 403, 404 on DELETE, or unexpected status
+- **Uncertain** — network/timeout on DELETE (no automatic DELETE retry) or ambiguous post-204 verification
+- **Blocked** — policy or refresh failure at execution time
+
+Audit records use existing `ActionAuditStore` (non-secret fields only). Identity catalog refresh runs after a completed delete operation.
+
+## Key modules
+
+| Path | Role |
+|------|------|
+| `mono365/actions/user_delete_policy.py` | Eligibility and privileged-role assessment |
+| `mono365/actions/operations_delete_users.py` | Per-target DELETE executor and verification |
+| `mono365/actions/user_delete_preview.py` | Confirmation copy and typed token |
+| `mono365/graph/mutation.py` | Bounded `delete_user()` |
+| `mono365/actions/engine.py` | Preflight refresh, preview, execute branch |
+
+## Tests
+
+Focused: `tests/test_delete_users.py` (mocks only — no live Graph deletes).
+
+Run:
+
+```bash
+QT_QPA_PLATFORM=offscreen python3 -m pytest tests/test_delete_users.py -q
+QT_QPA_PLATFORM=offscreen python3 -m pytest -q
+python3 -m compileall mono365 tests
+python3 -m pip check
+```
+
+## UAT checklist (controlled test tenant)
+
+Use a dedicated test tenant and non-production accounts only.
+
+- [ ] Sign in with deployment auth; grant includes `User.ReadWrite.All` and `RoleManagement.Read.Directory`.
+- [ ] Identity → **Delete users** opens Action Center with selected targets.
+- [ ] Preview shows tenant, operator, each target UPN/object ID, Member vs Guest.
+- [ ] Blocked cases: self, synced user, Global Admin (or other directory role), unresolved UPN.
+- [ ] Typed confirm wrong token keeps Execute disabled; cancel performs zero mutations.
+- [ ] Single eligible test user: confirm `DELETE 1 USER`, execute; Graph 204; user in **Deleted users** in Entra portal.
+- [ ] Bulk (2–3) test users: token `DELETE N USERS`; partial block shows blocked rows without DELETE.
+- [ ] Action Center results distinguish verified vs accepted-only; recovery guidance visible.
+- [ ] Activity / audit shows operation without secrets.
+- [ ] Identity list refreshes after completion; repeat Execute on finished plan is prevented.
+
+**Do not merge** until code review and this UAT pass on a controlled tenant.
