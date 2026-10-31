@@ -72,11 +72,12 @@ python -m compileall -q mono365 tests scripts
 python -m pytest -q
 ```
 
-The current `0.27.0-rc.1` macOS arm64 build is intended for testing and has **not** been published as a production release. A first-party Windows installer is not yet available.
+The current `0.27.0-rc.3` macOS arm64 build is intended for testing and has **not** been published as a production release unless explicitly released on GitHub. A first-party Windows installer is not yet available.
 
 - [Microsoft Entra app setup](docs/entra-app-registration.md)
 - [Architecture and safety boundaries](docs/architecture.md)
 - [v0.27 release readiness and UAT checklist](docs/release/v0.27-RELEASE-READINESS.md)
-- [RC1 testing instructions](https://github.com/cloudbydefault/Mono365/blob/release/v0.27.0-rc.1/docs/release/v0.27.0-rc.1-UAT.md)
+- [RC3 changelog](docs/release/v0.27.0-rc.3-CHANGELOG.md)
+- [RC3 release readiness](docs/release/v0.27.0-rc.3-RELEASE-READINESS.md)
 
 Run tenant-changing actions only with appropriate authorization; validate against test identities before production use.
