@@ -108,6 +108,9 @@ def test_action_registered_as_destructive() -> None:
     assert GraphCapability.ROLE_ELIGIBILITY_READ in capabilities_for_action(
         ACTION_DELETE_USERS
     )
+    assert GraphCapability.PRIVILEGED_GROUP_ELIGIBILITY_READ in capabilities_for_action(
+        ACTION_DELETE_USERS
+    )
 
 
 def test_delete_user_block_reason_self_sync_and_role_permission() -> None:

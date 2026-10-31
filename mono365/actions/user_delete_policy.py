@@ -1,11 +1,11 @@
-"""Eligibility policy for recoverable Entra user deletion (Checkpoint F.1 / F.1.1)."""
+"""Eligibility policy for recoverable Entra user deletion (Checkpoint F.1 / F.1.1 / F.1.2)."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
 
-from mono365.actions.offboarding_groups import GroupMembershipAction
+from mono365.actions.offboarding_groups import read_group_is_role_assignable
 from mono365.actions.offboarding_policy import offboard_self_block_reason
 from mono365.actions.plan import TargetEligibility
 from mono365.graph.capabilities import GraphCapability
@@ -15,6 +15,10 @@ from mono365.graph.models import LiveUser
 from mono365.graph.offboarding_advanced_read import (
     discover_direct_directory_roles,
     discover_eligible_directory_roles,
+)
+from mono365.graph.user_delete_pim_groups_read import (
+    PimGroupEligibilityScheduleInventory,
+    discover_pim_group_eligibility_schedule_instances,
 )
 
 _SYNCED_DELETE_BLOCK = (
@@ -36,6 +40,10 @@ _PIM_ELIGIBLE_BLOCK = (
     "This account has PIM-eligible directory role assignments and cannot be "
     "deleted through Mono365."
 )
+_PIM_ELIGIBLE_GROUP_BLOCK = (
+    "This account is eligible for privileged access to a role-assignable group "
+    "and cannot be deleted through Mono365."
+)
 _RECOVERY_GUIDANCE = (
     "Restore deleted users in Microsoft Entra admin center → Users → Deleted users."
 )
@@ -47,6 +55,7 @@ _DELETE_PROTECTION_CAPABILITIES = frozenset(
         GraphCapability.ROLE_ELIGIBILITY_READ,
         GraphCapability.GROUP_MEMBERS_READ,
         GraphCapability.GROUPS_READ,
+        GraphCapability.PRIVILEGED_GROUP_ELIGIBILITY_READ,
     }
 )
 
@@ -58,6 +67,7 @@ class UserDeleteBlockCode(str, Enum):
     SYNCED = "synced"
     DIRECT_DIRECTORY_ROLE = "direct_directory_role"
     PIM_ELIGIBLE_ROLE = "pim_eligible_role"
+    PIM_ELIGIBLE_ROLE_ASSIGNABLE_GROUP = "pim_eligible_role_assignable_group"
     ROLE_ASSIGNABLE_GROUP = "role_assignable_group"
     DISCOVERY_INCOMPLETE = "discovery_incomplete"
     MISSING_CAPABILITY = "missing_capability"
@@ -194,6 +204,21 @@ def assess_user_delete_protection(
             block_reason=f"{_PIM_ELIGIBLE_BLOCK}{suffix}",
         )
 
+    group_block = _assess_direct_group_role_assignable_membership(client, object_id)
+    if group_block is not None:
+        return group_block
+
+    pim_group_block = _assess_pim_group_eligibility(client, object_id)
+    if pim_group_block is not None:
+        return pim_group_block
+
+    return UserDeleteProtectionAssessment()
+
+
+def _assess_direct_group_role_assignable_membership(
+    client: GraphClient,
+    object_id: str,
+) -> UserDeleteProtectionAssessment | None:
     groups_result = read_direct_group_memberships(client, object_id)
     if not groups_result.membership_complete or not groups_result.metadata_complete:
         return UserDeleteProtectionAssessment(
@@ -203,21 +228,97 @@ def assess_user_delete_protection(
                 "this account while role-assignable group protection is inconclusive."
             ),
         )
-    role_assignable = [
-        item
-        for item in groups_result.groups
-        if item.is_role_assignable
-        or item.action is GroupMembershipAction.PROTECTED
-    ]
-    if role_assignable:
-        names = ", ".join(item.display_name for item in role_assignable[:3])
+    blocked_names: list[str] = []
+    for item in groups_result.groups:
+        if not item.group_id:
+            return UserDeleteProtectionAssessment(
+                code=UserDeleteBlockCode.DISCOVERY_INCOMPLETE,
+                block_reason=(
+                    "Group role-assignability could not be verified for a direct "
+                    "membership."
+                ),
+            )
+        assignable = read_group_is_role_assignable(client, item.group_id)
+        if assignable is None:
+            return UserDeleteProtectionAssessment(
+                code=UserDeleteBlockCode.DISCOVERY_INCOMPLETE,
+                block_reason=(
+                    "Could not read isAssignableToRole for a direct group membership. "
+                    "Mono365 will not delete this account while protection is inconclusive."
+                ),
+            )
+        if assignable is True:
+            blocked_names.append(item.display_name or item.group_id)
+    if blocked_names:
+        names = ", ".join(blocked_names[:3])
         suffix = f": {names}" if names else "."
         return UserDeleteProtectionAssessment(
             code=UserDeleteBlockCode.ROLE_ASSIGNABLE_GROUP,
             block_reason=f"{_ROLE_ASSIGNABLE_GROUP_BLOCK}{suffix}",
         )
+    return None
 
-    return UserDeleteProtectionAssessment()
+
+def _assess_pim_group_eligibility(
+    client: GraphClient,
+    object_id: str,
+) -> UserDeleteProtectionAssessment | None:
+    schedules, complete, error = discover_pim_group_eligibility_schedule_instances(
+        client,
+        object_id,
+    )
+    if not complete:
+        return UserDeleteProtectionAssessment(
+            code=UserDeleteBlockCode.DISCOVERY_INCOMPLETE,
+            block_reason=error
+            or (
+                "PIM for Groups eligibility could not be verified. Mono365 will not "
+                "delete this account while privileged group protection is inconclusive."
+            ),
+        )
+    if not schedules:
+        return None
+    role_assignable_group_ids = _role_assignable_groups_from_pim_schedules(
+        client,
+        schedules,
+    )
+    if role_assignable_group_ids is None:
+        return UserDeleteProtectionAssessment(
+            code=UserDeleteBlockCode.DISCOVERY_INCOMPLETE,
+            block_reason=(
+                "Could not resolve role-assignability for a PIM for Groups "
+                "eligibility schedule."
+            ),
+        )
+    if role_assignable_group_ids:
+        names = ", ".join(role_assignable_group_ids[:3])
+        suffix = f": {names}" if names else "."
+        return UserDeleteProtectionAssessment(
+            code=UserDeleteBlockCode.PIM_ELIGIBLE_ROLE_ASSIGNABLE_GROUP,
+            block_reason=f"{_PIM_ELIGIBLE_GROUP_BLOCK}{suffix}",
+        )
+    return None
+
+
+def _role_assignable_groups_from_pim_schedules(
+    client: GraphClient,
+    schedules: tuple[PimGroupEligibilityScheduleInventory, ...],
+) -> list[str] | None:
+    """Return display names/ids of role-assignable groups referenced by schedules."""
+
+    blocked: list[str] = []
+    seen: set[str] = set()
+    for item in schedules:
+        key = item.group_id.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        assignable = read_group_is_role_assignable(client, item.group_id)
+        if assignable is None:
+            return None
+        if assignable is True:
+            blocked.append(item.group_id)
+    return blocked
 
 
 def delete_user_block_reason(

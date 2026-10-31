@@ -65,6 +65,7 @@ def capabilities_for_action(action_id: str) -> frozenset[GraphCapability]:
                 GraphCapability.ROLE_ELIGIBILITY_READ,
                 GraphCapability.GROUP_MEMBERS_READ,
                 GraphCapability.GROUPS_READ,
+                GraphCapability.PRIVILEGED_GROUP_ELIGIBILITY_READ,
             }
         )
     if action_id == ACTION_RESET_PASSWORD:

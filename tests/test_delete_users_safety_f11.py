@@ -90,6 +90,10 @@ def _patch_clean_protection(monkeypatch) -> None:
         "mono365.actions.user_delete_policy.read_direct_group_memberships",
         lambda *_a, **_k: DirectGroupMembershipReadResult((), True, True),
     )
+    monkeypatch.setattr(
+        "mono365.actions.user_delete_policy.discover_pim_group_eligibility_schedule_instances",
+        lambda *_a, **_k: ((), True, None),
+    )
 
 
 def _execute_plan(engine, plan, session, users, mutation, graph_client):
@@ -156,6 +160,10 @@ def test_user_gains_direct_role_at_execution_blocks_without_delete(qapp, monkeyp
         "mono365.actions.user_delete_policy.read_direct_group_memberships",
         lambda *_a, **_k: DirectGroupMembershipReadResult((), True, True),
     )
+    monkeypatch.setattr(
+        "mono365.actions.user_delete_policy.discover_pim_group_eligibility_schedule_instances",
+        lambda *_a, **_k: ((), True, None),
+    )
     engine = ActionEngine(build_default_registry())
     session = _session()
     plan = engine.create_plan(ACTION_DELETE_USERS, session)
@@ -195,8 +203,16 @@ def test_role_assignable_group_member_blocked(qapp, monkeypatch) -> None:
         lambda *_a, **_k: ((), True, None),
     )
     monkeypatch.setattr(
+        "mono365.actions.user_delete_policy.discover_pim_group_eligibility_schedule_instances",
+        lambda *_a, **_k: ((), True, None),
+    )
+    monkeypatch.setattr(
         "mono365.actions.user_delete_policy.read_direct_group_memberships",
         lambda *_a, **_k: DirectGroupMembershipReadResult((group,), True, True),
+    )
+    monkeypatch.setattr(
+        "mono365.actions.user_delete_policy.read_group_is_role_assignable",
+        lambda *_a, **_k: True,
     )
     assessment = assess_user_delete_protection(
         MagicMock(),
@@ -252,6 +268,10 @@ def test_incomplete_group_discovery_blocks(qapp, monkeypatch) -> None:
     monkeypatch.setattr(
         "mono365.actions.user_delete_policy.read_direct_group_memberships",
         lambda *_a, **_k: DirectGroupMembershipReadResult((), True, False),
+    )
+    monkeypatch.setattr(
+        "mono365.actions.user_delete_policy.discover_pim_group_eligibility_schedule_instances",
+        lambda *_a, **_k: ((), True, None),
     )
     assessment = assess_user_delete_protection(
         MagicMock(),

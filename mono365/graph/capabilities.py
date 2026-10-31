@@ -30,6 +30,7 @@ class GraphCapability(str, Enum):
     DIRECTORY_ROLE_ASSIGNMENT_READWRITE = "directory_role_assignment_readwrite"
     ROLE_ELIGIBILITY_READ = "role_eligibility_read"
     ROLE_ELIGIBILITY_READWRITE = "role_eligibility_readwrite"
+    PRIVILEGED_GROUP_ELIGIBILITY_READ = "privileged_group_eligibility_read"
     TEAMS_CHAT_MESSAGE_SEND = "teams_chat_message_send"
     TEAMS_CHAT_READ_BASIC = "teams_chat_read_basic"
     TEAMS_CHAT_READWRITE = "teams_chat_readwrite"
@@ -73,6 +74,9 @@ _SCOPES: dict[GraphCapability, str] = {
     GraphCapability.ROLE_ELIGIBILITY_READ: "RoleEligibilitySchedule.Read.Directory",
     GraphCapability.ROLE_ELIGIBILITY_READWRITE: (
         "RoleEligibilitySchedule.ReadWrite.Directory"
+    ),
+    GraphCapability.PRIVILEGED_GROUP_ELIGIBILITY_READ: (
+        "PrivilegedEligibilitySchedule.Read.AzureADGroup"
     ),
     GraphCapability.TEAMS_CHAT_MESSAGE_SEND: "ChatMessage.Send",
     GraphCapability.TEAMS_CHAT_READ_BASIC: "Chat.ReadBasic",

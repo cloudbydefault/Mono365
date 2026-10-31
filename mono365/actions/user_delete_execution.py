@@ -22,6 +22,10 @@ _OBJECT_ID_DRIFT_MESSAGE = (
     "Live object ID no longer matches the confirmed target. "
     "Return to preview and confirm again before deleting."
 )
+_INCOMPLETE_IDENTITY_MESSAGE = (
+    "Confirmed user identity is incomplete (UPN missing). "
+    "Return to preview and confirm again before deleting."
+)
 
 
 def prepare_delete_user_for_execution(
@@ -105,10 +109,8 @@ def _identity_drift_message(confirmed: ActionTarget, live: LiveUser) -> str | No
         return _OBJECT_ID_DRIFT_MESSAGE
     confirmed_upn = _normalize_upn(confirmed.user_principal_name)
     live_upn = _normalize_upn(live.user_principal_name)
-    if confirmed_upn is None:
-        return None
-    if live_upn is None:
-        return _IDENTITY_DRIFT_MESSAGE
+    if confirmed_upn is None or live_upn is None:
+        return _INCOMPLETE_IDENTITY_MESSAGE
     if confirmed_upn != live_upn:
         return _IDENTITY_DRIFT_MESSAGE
     return None

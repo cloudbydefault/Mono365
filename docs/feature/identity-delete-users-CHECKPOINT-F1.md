@@ -88,3 +88,14 @@ Use a dedicated test tenant and non-production accounts only.
 - **Operator:** verified operator object ID required; empty/missing operator never disables self-protection.
 
 Regression tests: `tests/test_delete_users_safety_f11.py`.
+
+## F.1.2 final safety (PR #59)
+
+- **Role-assignable groups:** block only when Graph returns `isAssignableToRole == true`; ordinary PROTECTED groups (dynamic, Exchange, on-premises) remain eligible after explicit per-group `isAssignableToRole` verification (unknown → fail closed).
+- **PIM for Groups:** `GET /identityGovernance/privilegedAccess/group/eligibilityScheduleInstances` with **`PrivilegedEligibilitySchedule.Read.AzureADGroup`** (v1.0, read-only, paginated). Blocks PIM eligibility on role-assignable groups; permission/pagination failures fail closed.
+- **Deployment:** Mono365 app registration now includes **24** unique delegated permissions; admin consent required for the new scope. Operators typically need an Entra role that can read PIM group schedules (for example Privileged Role Administrator).
+- **Identity:** nonempty confirmed UPN and live UPN required before DELETE.
+
+Tests: `tests/test_delete_users_safety_f12.py`.
+
+**Do not merge** until re-review and controlled test-tenant UAT.
