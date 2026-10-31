@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from datetime import datetime, timezone
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
@@ -17,17 +18,19 @@ from mono365.actions.definitions import (
     build_default_registry,
     capabilities_for_action,
 )
-from mono365.actions.engine import ActionEngine
+from mono365.actions.engine import ActionEngine, _plan_targets_from_action_targets
 from mono365.actions.models import RiskLevel
 from mono365.actions.operations_delete_users import execute_delete_user
 from mono365.actions.plan import ActionPlan, ActionPlanTarget, ActionStatus, TargetEligibility
+from mono365.actions.resolution import NOT_FOUND_MESSAGE
 from mono365.actions.targets import ActionTarget, ActionTargetOrigin
 from mono365.actions.user_delete_policy import delete_user_block_reason
 from mono365.actions.user_delete_preview import delete_users_confirm_token
 from mono365.graph.auth_mode import AuthProvider
 from mono365.graph.capabilities import GraphCapability, scope_for
 from mono365.graph.errors import GraphNetworkError, GraphNotFoundError, GraphPermissionError, GraphRequestError
-from mono365.graph.models import GraphSession, LiveUser, OperatorIdentity
+from mono365.graph.models import GraphSession, LiveUser, OperatorIdentity, LiveTargetResolution, ResolutionStatus
+from mono365.targets.models import TargetIdentity, TargetType
 from mono365.graph.mutation import GraphMutationClient, GraphMutationResult
 from mono365.ui.action_workflow import ActionConfirmDialog
 
@@ -95,6 +98,19 @@ def _delete_plan_target(**kwargs) -> ActionPlanTarget:
     }
     defaults.update(kwargs)
     return ActionPlanTarget(**defaults)
+
+
+def _unresolved_delete_plan_target(**kwargs) -> ActionPlanTarget:
+    """Plan row as produced by `_plan_targets_from_action_targets` after live resolution."""
+    target = _action_target(**kwargs)
+    return ActionPlanTarget(
+        target=target,
+        eligibility=TargetEligibility.BLOCKED_UNRESOLVED,
+        live_state="Unresolved",
+        current_state="—",
+        planned_change="—",
+        block_reason=target.resolution_error,
+    )
 
 
 def test_action_requires_only_user_read_and_delete_scopes() -> None:
@@ -335,34 +351,39 @@ def test_engine_preflight_ready_without_role_permissions(qapp) -> None:
     engine = ActionEngine(build_default_registry())
     session = _session()
     plan = engine.create_plan(ACTION_DELETE_USERS, session)
-    plan = plan.with_targets((_delete_plan_target(),))
+    plan = plan.with_targets(
+        (
+            _unresolved_delete_plan_target(
+                origin=ActionTargetOrigin.MANUAL_LIVE,
+                input_token="target@contoso.com",
+            ),
+        )
+    )
+    assert plan.targets[0].eligibility is TargetEligibility.BLOCKED_UNRESOLVED
     users = MagicMock()
     users.get.return_value = _live_user()
     plan, preflight = engine.run_preflight(plan, session, users=users)
     assert preflight.ready_for_preview
     assert plan.status is ActionStatus.PREVIEW_READY
+    assert plan.targets[0].eligibility is TargetEligibility.ELIGIBLE
+    assert plan.targets[0].block_reason is None
 
 
 def test_engine_blocks_self_delete_in_preflight(qapp) -> None:
     engine = ActionEngine(build_default_registry())
     session = _session()
     plan = engine.create_plan(ACTION_DELETE_USERS, session)
-    target = ActionTarget(
-        target_type="user",
-        object_id=OPERATOR_ID,
-        display_name="Operator",
-        user_principal_name="operator@contoso.com",
-        origin=ActionTargetOrigin.MANUAL_LIVE,
-        live_user=_live_user(id=OPERATOR_ID, user_principal_name="operator@contoso.com"),
-    )
     plan = plan.with_targets(
         (
-            ActionPlanTarget(
-                target=target,
-                eligibility=TargetEligibility.ELIGIBLE,
-                live_state="Resolved",
-                current_state="Enabled",
-                planned_change="Delete user (recoverable)",
+            _unresolved_delete_plan_target(
+                object_id=OPERATOR_ID,
+                user_principal_name="operator@contoso.com",
+                live_user=_live_user(
+                    id=OPERATOR_ID,
+                    user_principal_name="operator@contoso.com",
+                ),
+                origin=ActionTargetOrigin.MANUAL_LIVE,
+                input_token="operator@contoso.com",
             ),
         )
     )
@@ -402,10 +423,113 @@ def test_engine_blocks_missing_user_delete_capability(qapp) -> None:
         caps=frozenset({GraphCapability.USERS_READ}),
     )
     plan = engine.create_plan(ACTION_DELETE_USERS, session)
-    plan = plan.with_targets((_delete_plan_target(),))
+    plan = plan.with_targets((_unresolved_delete_plan_target(),))
     plan, preflight = engine.run_preflight(plan, session, users=MagicMock())
     assert not preflight.ready_for_preview
     assert scope_for(GraphCapability.USER_DELETE) in (preflight.blocked_reason or "")
+
+
+def _snapshot_identity() -> TargetIdentity:
+    return TargetIdentity(
+        TargetType.USER,
+        TARGET_ID,
+        "Target User",
+        "target@contoso.com",
+        "Entra_Users_Properties",
+        Path("/reports/users.csv"),
+        NOW,
+    )
+
+
+def test_snapshot_target_preflight_promotes_blocked_unresolved_to_eligible(qapp) -> None:
+    engine = ActionEngine(build_default_registry())
+    session = _session()
+    plan = engine.create_plan(ACTION_DELETE_USERS, session)
+    live = _live_user()
+    resolver = MagicMock()
+    resolver.resolve.return_value = LiveTargetResolution(
+        target=_snapshot_identity(),
+        status=ResolutionStatus.VERIFIED,
+        tenant_id=TENANT,
+        resolved_at=NOW,
+        evidence={"user": live},
+    )
+    plan = engine.add_snapshot_targets(plan, (_snapshot_identity(),), resolver)
+    assert plan.targets[0].eligibility is TargetEligibility.BLOCKED_UNRESOLVED
+    users = MagicMock()
+    users.get.return_value = live
+    plan, preflight = engine.run_preflight(plan, session, users=users)
+    assert preflight.ready_for_preview
+    assert plan.targets[0].eligibility is TargetEligibility.ELIGIBLE
+    assert plan.targets[0].live_state == "Resolved · Member"
+
+
+def test_manual_target_preflight_promotes_blocked_unresolved_to_eligible(qapp) -> None:
+    engine = ActionEngine(build_default_registry())
+    session = _session()
+    plan = engine.create_plan(ACTION_DELETE_USERS, session)
+    plan = plan.with_targets(
+        (
+            _unresolved_delete_plan_target(
+                origin=ActionTargetOrigin.MANUAL_LIVE,
+                input_token="target@contoso.com",
+            ),
+        )
+    )
+    users = MagicMock()
+    users.get.return_value = _live_user()
+    plan, preflight = engine.run_preflight(plan, session, users=users)
+    assert plan.targets[0].eligibility is TargetEligibility.ELIGIBLE
+    assert preflight.ready_for_preview
+
+
+def test_repeat_preflight_keeps_eligible_target(qapp) -> None:
+    engine = ActionEngine(build_default_registry())
+    session = _session()
+    plan = engine.create_plan(ACTION_DELETE_USERS, session)
+    plan = plan.with_targets((_unresolved_delete_plan_target(),))
+    users = MagicMock()
+    users.get.return_value = _live_user()
+    plan, _ = engine.run_preflight(plan, session, users=users)
+    plan, preflight = engine.run_preflight(plan, session, users=users)
+    assert preflight.ready_for_preview
+    assert plan.targets[0].eligibility is TargetEligibility.ELIGIBLE
+
+
+def test_synced_user_preflight_stays_blocked(qapp) -> None:
+    engine = ActionEngine(build_default_registry())
+    session = _session()
+    plan = engine.create_plan(ACTION_DELETE_USERS, session)
+    plan = plan.with_targets(
+        (
+            _unresolved_delete_plan_target(
+                live_user=_live_user(on_premises_sync_enabled=True),
+            ),
+        )
+    )
+    users = MagicMock()
+    users.get.return_value = _live_user(on_premises_sync_enabled=True)
+    plan, preflight = engine.run_preflight(plan, session, users=users)
+    assert not preflight.ready_for_preview
+    assert plan.targets[0].eligibility is TargetEligibility.BLOCKED_EXTERNAL
+
+
+def test_unresolved_target_preflight_stays_blocked(qapp) -> None:
+    engine = ActionEngine(build_default_registry())
+    session = _session()
+    plan = engine.create_plan(ACTION_DELETE_USERS, session)
+    unresolved = ActionTarget(
+        target_type="user",
+        object_id=None,
+        display_name=None,
+        user_principal_name="missing@contoso.com",
+        origin=ActionTargetOrigin.MANUAL_LIVE,
+        resolution_error=NOT_FOUND_MESSAGE,
+    )
+    plan = plan.with_targets(_plan_targets_from_action_targets((unresolved,)))
+    plan, preflight = engine.run_preflight(plan, session, users=MagicMock())
+    assert not preflight.ready_for_preview
+    assert plan.targets[0].eligibility is TargetEligibility.BLOCKED_UNRESOLVED
 
 
 def test_mutation_delete_user_rejects_path_injection() -> None:

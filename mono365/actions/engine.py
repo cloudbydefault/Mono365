@@ -1741,11 +1741,11 @@ def _refresh_delete_user_state(
         refreshed.append(
             ActionPlanTarget(
                 target=updated,
-                eligibility=item.eligibility,
-                live_state=item.live_state,
-                current_state=item.current_state,
-                planned_change=item.planned_change,
-                block_reason=item.block_reason,
+                eligibility=TargetEligibility.ELIGIBLE,
+                live_state=_delete_live_state(updated),
+                current_state=delete_user_pre_state(live),
+                planned_change=_planned_change(plan.action_id),
+                block_reason=None,
                 warnings=item.warnings,
             )
         )
