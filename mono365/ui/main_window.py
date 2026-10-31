@@ -79,6 +79,15 @@ from mono365.ui.commands import Command, CommandRegistry
 from mono365.ui.current_data_state import CurrentDataController
 from mono365.ui.current_search import CurrentDataSearchDialog
 from mono365.ui.deployment_setup import DeploymentSetupDialog
+from mono365.ui.teams_integration_state import TeamsIntegrationController
+from mono365.ui.teams_integration_test_dialog import TeamsIntegrationTestDialog
+from mono365.teams.tap_cleanup_store import TapMessageCleanupStore
+from mono365.ui.teams_tap_cleanup_panel import (
+    TapCleanupManagementController,
+    TeamsTapCleanupPanel,
+)
+from mono365.ui.tap_cleanup_registration import TapCleanupRegistrationNotifier
+from mono365.ui.tap_cleanup_scheduler import TapCleanupScheduler
 from mono365.ui.graph_state import GraphStateController
 from mono365.ui.theme import COLORS
 from mono365.ui.widgets import BrandMark, ElidingLabel, NavItem, StatusChip
@@ -170,6 +179,26 @@ class MainWindow(QMainWindow):
             graph_configuration_from(self._deployment)
         )
         self._graph_controller = GraphStateController(graph_service)
+        self._tap_cleanup_store = TapMessageCleanupStore(
+            self._paths.teams_tap_cleanup_file
+        )
+        self._tap_cleanup_registration = TapCleanupRegistrationNotifier(self)
+        self._tap_cleanup_scheduler = TapCleanupScheduler(
+            graph_service,
+            store=self._tap_cleanup_store,
+            parent=self,
+        )
+        self._tap_cleanup_registration.schedule_registered.connect(
+            self._tap_cleanup_scheduler.on_schedule_registered
+        )
+        self._tap_cleanup_management = TapCleanupManagementController(
+            graph_service,
+            store=self._tap_cleanup_store,
+        )
+        self._teams_cleanup_panel = TeamsTapCleanupPanel(self._tap_cleanup_management)
+        self._tap_cleanup_scheduler.records_changed.connect(
+            self._tap_cleanup_management.refresh_records
+        )
         self._exchange_service = ExchangeSessionService()
         self._exchange_controller = ExchangeStateController(self._exchange_service)
         self._audit_store = ActionAuditStore(self._paths.activity_audit_file)
@@ -361,7 +390,11 @@ class MainWindow(QMainWindow):
         self._exchange_view.distribution_list_studio_requested.connect(
             self._open_distribution_list_membership_studio
         )
-        self._settings_view = SettingsView(self._paths, self._settings)
+        self._settings_view = SettingsView(
+            self._paths,
+            self._settings,
+            teams_cleanup_panel=self._teams_cleanup_panel,
+        )
         self._report_controller = ReportStateController(
             CurrentSnapshotService(self._paths, self._settings)
         )
@@ -518,6 +551,9 @@ class MainWindow(QMainWindow):
         self._settings_view.save_requested.connect(self._save_report_settings)
         self._settings_view.deployment_setup_requested.connect(
             self._open_deployment_setup
+        )
+        self._settings_view.teams_integration_test_requested.connect(
+            self._open_teams_integration_test
         )
         self._settings_view.graph_connect_requested.connect(
             self._graph_controller.connect_graph
@@ -1005,6 +1041,28 @@ class MainWindow(QMainWindow):
         self._apply_deployment(deployment)
         self._exchange_controller.disconnect_exchange()
 
+    def _open_teams_integration_test(self, _checked: bool = False) -> None:
+        service = self._graph_controller.service
+        session = service.session
+        if session is None:
+            inform_action_blocked(
+                self,
+                "Sign in to Microsoft Graph before running the Teams integration test.",
+            )
+            return
+        if service.auth_mode is not GraphAuthMode.DEPLOYMENT:
+            inform_action_blocked(
+                self,
+                "Teams integration test requires deployment Graph sign-in.",
+            )
+            return
+        dialog = TeamsIntegrationTestDialog(
+            TeamsIntegrationController(service),
+            session,
+            parent=self,
+        )
+        dialog.exec()
+
     def _handle_deployment_reconnect(self) -> None:
         self._handle_graph_sign_out()
         self._graph_controller.connect_graph()
@@ -1023,6 +1081,7 @@ class MainWindow(QMainWindow):
         self._update_graph_connection(self._graph_controller.service.connection)
 
     def _handle_graph_sign_out(self) -> None:
+        self._tap_cleanup_scheduler.stop()
         self._action_flow.clear_ephemeral_credentials()
         self._action_flow.clear_password_reset_configuration()
         self._action_flow.clear_tap_configuration()
@@ -1387,6 +1446,15 @@ class MainWindow(QMainWindow):
         self._refresh_upn_resolver_policy(session)
         self._refresh_device_resolver_policy(session)
         self._refresh_entra_role_compare_policy(session)
+        if (
+            connected
+            and connection.auth_mode is GraphAuthMode.DEPLOYMENT
+            and session is not None
+        ):
+            self._tap_cleanup_scheduler.handle_connection(connection)
+            self._tap_cleanup_management.refresh_records()
+        else:
+            self._tap_cleanup_scheduler.stop()
 
     def _exchange_executable_for_graph_tenant(self) -> bool:
         from mono365.actions.offboarding_exchange import exchange_cleanup_available
@@ -2910,7 +2978,13 @@ class MainWindow(QMainWindow):
             self._tools_view.compare_groups_view.invalidate_after_copy_execution()
         self._mark_workflow_completed(outcome.plan.action_id)
         self._refresh_action_center()
-        self._activity_view.refresh()
+        try:
+            self._activity_view.refresh()
+        except Exception:
+            logger.warning(
+                "Activity history refresh failed after action execution",
+                exc_info=True,
+            )
         if (
             outcome.plan.action_id in STUDIO_EXCHANGE_ACTION_IDS
             and self._studio_owns_operation(outcome.plan.operation_id)
@@ -2943,7 +3017,18 @@ class MainWindow(QMainWindow):
                         for item in credentials
                     ]
                     copy_bulk_to_clipboard(format_credentials_for_clipboard(rows))
-            dialog = CredentialCreatedDialog(credentials, self)
+            dialog = CredentialCreatedDialog(
+                credentials,
+                self,
+                graph_session_service=(
+                    self._graph_controller.service
+                    if self._graph_controller.service.auth_mode is GraphAuthMode.DEPLOYMENT
+                    and self._graph_controller.service.session is not None
+                    else None
+                ),
+                cleanup_store=self._tap_cleanup_store,
+                cleanup_notifier=self._tap_cleanup_registration,
+            )
             dialog.exec()
             dialog.deleteLater()
             self._action_flow.clear_ephemeral_credentials()

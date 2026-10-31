@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import json
-from dataclasses import asdict, dataclass
+import logging
+from dataclasses import MISSING, asdict, dataclass, fields
 from datetime import datetime
 from pathlib import Path
 
@@ -15,6 +16,8 @@ from mono365.actions.definitions import (
     ACTION_MANAGE_SHARED_MAILBOX_PERMISSIONS,
 )
 from mono365.actions.plan import ActionExecutionResult, ActionPlan, ActionTargetResult
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -45,6 +48,13 @@ class AuditRecord:
     exchange_resource_identity: str | None = None
     delegate_identity: str | None = None
     permission_type: str | None = None
+
+
+_REQUIRED_AUDIT_FIELD_NAMES = frozenset(
+    field.name
+    for field in fields(AuditRecord)
+    if field.default is MISSING and field.default_factory is MISSING
+)
 
 
 class ActionAuditStore:
@@ -127,15 +137,104 @@ class ActionAuditStore:
         if not self._path.exists():
             return ()
         rows: list[AuditRecord] = []
-        for line in self._path.read_text(encoding="utf-8").splitlines():
-            if not line.strip():
+        for line_number, line in enumerate(
+            self._path.read_text(encoding="utf-8").splitlines(),
+            start=1,
+        ):
+            stripped = line.strip()
+            if not stripped:
                 continue
-            payload = json.loads(line)
-            rows.append(_audit_record_from_payload(payload))
+            try:
+                payload = json.loads(stripped)
+            except json.JSONDecodeError:
+                logger.warning(
+                    "Skipping audit log line %s: malformed_json",
+                    line_number,
+                )
+                continue
+            if not isinstance(payload, dict):
+                logger.warning(
+                    "Skipping audit log line %s: non_object",
+                    line_number,
+                )
+                continue
+            record = _audit_record_from_payload(payload)
+            if record is None:
+                logger.warning(
+                    "Skipping audit log line %s: invalid_audit_record",
+                    line_number,
+                )
+                continue
+            rows.append(record)
         return tuple(reversed(rows[-limit:]))
 
 
-def _audit_record_from_payload(payload: dict[str, object]) -> AuditRecord:
-    fields = AuditRecord.__dataclass_fields__
-    kwargs = {key: payload[key] for key in fields if key in payload}
-    return AuditRecord(**kwargs)
+def _audit_record_from_payload(payload: dict[str, object]) -> AuditRecord | None:
+    if not _REQUIRED_AUDIT_FIELD_NAMES.issubset(payload.keys()):
+        return None
+
+    kwargs: dict[str, object] = {}
+    for field in fields(AuditRecord):
+        if field.name not in payload:
+            if field.default is not MISSING or field.default_factory is not MISSING:
+                continue
+            return None
+        parsed = _parse_audit_field(field.name, payload[field.name])
+        if parsed is _INVALID:
+            return None
+        kwargs[field.name] = parsed
+
+    try:
+        return AuditRecord(**kwargs)  # type: ignore[arg-type]
+    except TypeError:
+        return None
+
+
+_INVALID = object()
+
+
+def _parse_audit_field(name: str, value: object) -> object:
+    nullable = name in _NULLABLE_AUDIT_STRING_FIELDS
+    if value is None:
+        if nullable or name in _OPTIONAL_AUDIT_STRING_FIELDS:
+            return None
+        return _INVALID
+    if not isinstance(value, str):
+        return _INVALID
+    return value
+
+
+_NULLABLE_AUDIT_STRING_FIELDS = frozenset(
+    {
+        "operator_upn",
+        "target_object_id",
+        "target_upn",
+        "target_display_name",
+        "origin",
+        "pre_state",
+        "requested_change",
+        "safe_error",
+        "request_id",
+        "input_token",
+        "target_type",
+        "target_serial_number",
+        "service",
+        "exchange_resource_type",
+        "exchange_resource_identity",
+        "delegate_identity",
+        "permission_type",
+    }
+)
+
+_OPTIONAL_AUDIT_STRING_FIELDS = frozenset(
+    {
+        "input_token",
+        "target_type",
+        "target_serial_number",
+        "service",
+        "exchange_resource_type",
+        "exchange_resource_identity",
+        "delegate_identity",
+        "permission_type",
+    }
+)

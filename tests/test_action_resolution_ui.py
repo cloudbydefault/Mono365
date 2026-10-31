@@ -12,19 +12,10 @@ from mono365.core.settings import SettingsStore
 from mono365.targets.selection import TargetSelectionStore
 from mono365.ui.action_workflow import ActionTargetChooserDialog
 from mono365.ui.main_window import MainWindow
-from mono365.ui.theme import COLORS, apply_theme
-
-
-@pytest.fixture(scope="module")
-def qapp():
-    app = QApplication.instance()
-    if app is None:
-        app = QApplication([])
-    return app
+from mono365.ui.theme import COLORS
 
 
 def test_action_target_chooser_uses_themed_plain_text_input(qapp) -> None:
-    apply_theme(qapp)
     dialog = ActionTargetChooserDialog("Revoke user sessions", TargetSelectionStore())
     assert isinstance(dialog._paste, QPlainTextEdit)
     sheet = qapp.styleSheet()
@@ -37,7 +28,6 @@ def test_action_target_chooser_uses_themed_plain_text_input(qapp) -> None:
 
 
 def test_action_target_chooser_default_size_and_resizable(qapp) -> None:
-    apply_theme(qapp)
     dialog = ActionTargetChooserDialog("Revoke user sessions", TargetSelectionStore())
     assert dialog.minimumWidth() >= 760
     assert dialog.minimumHeight() >= 400
@@ -48,7 +38,6 @@ def test_action_target_chooser_default_size_and_resizable(qapp) -> None:
 
 
 def test_action_target_chooser_placeholder_examples(qapp) -> None:
-    apply_theme(qapp)
     dialog = ActionTargetChooserDialog("Disable users", TargetSelectionStore())
     placeholder = dialog._paste.placeholderText()
     assert "user@contoso.com" in placeholder
@@ -58,7 +47,6 @@ def test_action_target_chooser_placeholder_examples(qapp) -> None:
 
 
 def test_action_target_chooser_copy_and_controls(qapp) -> None:
-    apply_theme(qapp)
     dialog = ActionTargetChooserDialog("Revoke user sessions", TargetSelectionStore())
     intro = next(
         label.text()

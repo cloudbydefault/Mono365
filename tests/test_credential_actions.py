@@ -338,6 +338,8 @@ def test_tap_creation_extracts_secret() -> None:
             "temporaryAccessPass": SENTINEL,
             "lifetimeInMinutes": 60,
             "isUsableOnce": True,
+            "startDateTime": "2026-10-30T12:00:00Z",
+            "createdDateTime": "2026-10-30T12:00:00Z",
         },
     )
     outcome = execute_create_tap(
@@ -355,6 +357,8 @@ def test_tap_creation_extracts_secret() -> None:
     assert outcome.credential is not None
     assert outcome.credential.kind is EphemeralCredentialKind.TEMPORARY_ACCESS_PASS
     assert outcome.credential.secret_value == SENTINEL
+    assert outcome.credential.expires_at is not None
+    assert outcome.credential.expires_at.tzinfo is not None
 
 
 def test_sentinel_pipeline_through_executor_audit_and_action_center(

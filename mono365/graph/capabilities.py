@@ -29,6 +29,9 @@ class GraphCapability(str, Enum):
     DIRECTORY_ROLE_ASSIGNMENT_READWRITE = "directory_role_assignment_readwrite"
     ROLE_ELIGIBILITY_READ = "role_eligibility_read"
     ROLE_ELIGIBILITY_READWRITE = "role_eligibility_readwrite"
+    TEAMS_CHAT_MESSAGE_SEND = "teams_chat_message_send"
+    TEAMS_CHAT_READ_BASIC = "teams_chat_read_basic"
+    TEAMS_CHAT_READWRITE = "teams_chat_readwrite"
 
 
 _SCOPES: dict[GraphCapability, str] = {
@@ -69,6 +72,9 @@ _SCOPES: dict[GraphCapability, str] = {
     GraphCapability.ROLE_ELIGIBILITY_READWRITE: (
         "RoleEligibilitySchedule.ReadWrite.Directory"
     ),
+    GraphCapability.TEAMS_CHAT_MESSAGE_SEND: "ChatMessage.Send",
+    GraphCapability.TEAMS_CHAT_READ_BASIC: "Chat.ReadBasic",
+    GraphCapability.TEAMS_CHAT_READWRITE: "Chat.ReadWrite",
 }
 
 
@@ -114,6 +120,27 @@ OPTIONAL_ADVANCED_OFFBOARDING_CAPABILITIES = frozenset(
         GraphCapability.ROLE_ELIGIBILITY_READWRITE,
     }
 )
+OPTIONAL_TEAMS_CAPABILITIES = frozenset(
+    {
+        GraphCapability.TEAMS_CHAT_MESSAGE_SEND,
+        GraphCapability.TEAMS_CHAT_READ_BASIC,
+    }
+)
+OPTIONAL_TEAMS_CLEANUP_CAPABILITIES = frozenset(
+    {
+        GraphCapability.TEAMS_CHAT_READWRITE,
+    }
+)
+TEAMS_CHECKPOINT_CAPABILITIES = OPTIONAL_TEAMS_CAPABILITIES
+
+_EXCLUDED_FROM_DEFAULT_DEPLOYMENT = (
+    OPTIONAL_TEAMS_CAPABILITIES | OPTIONAL_TEAMS_CLEANUP_CAPABILITIES
+)
+DEPLOYMENT_CAPABILITIES = frozenset(
+    capability
+    for capability in GraphCapability
+    if capability not in _EXCLUDED_FROM_DEFAULT_DEPLOYMENT
+)
 
 
 def scope_for(capability: GraphCapability) -> str:
@@ -129,7 +156,19 @@ def all_mono365_graph_scopes() -> tuple[str, ...]:
 def deployment_graph_scopes() -> tuple[str, ...]:
     """Desired Mono365 App Registration delegated permission set."""
 
-    return all_mono365_graph_scopes()
+    return scopes_for(DEPLOYMENT_CAPABILITIES)
+
+
+def optional_teams_graph_scopes() -> tuple[str, ...]:
+    """Optional Teams scopes — not part of default deployment registration."""
+
+    return scopes_for(OPTIONAL_TEAMS_CAPABILITIES)
+
+
+def optional_teams_cleanup_graph_scopes() -> tuple[str, ...]:
+    """Optional Teams message cleanup scope — separate admin approval."""
+
+    return scopes_for(OPTIONAL_TEAMS_CLEANUP_CAPABILITIES)
 
 
 def scopes_for(capabilities: set[GraphCapability] | frozenset[GraphCapability]) -> tuple[str, ...]:

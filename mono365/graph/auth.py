@@ -134,6 +134,21 @@ class GraphAuthSession:
             "The Microsoft Graph session expired. Sign in again."
         )
 
+    def request_capabilities_interactive(
+        self,
+        capabilities: Iterable[GraphCapability],
+    ) -> GraphSession:
+        """User-initiated consent for additional delegated permissions."""
+
+        if self._session is None or self._account is None:
+            raise GraphNotConnectedError("Not connected to Microsoft Graph.")
+        requested = BASELINE_CAPABILITIES | frozenset(capabilities)
+        result = self._application().acquire_token_interactive(
+            scopes=list(scopes_for(requested)),
+            account=self._account,
+        )
+        return self._accept_result(result, establish_session=False)
+
     def sign_out(self) -> None:
         if self._app is not None:
             for account in self._app.get_accounts():

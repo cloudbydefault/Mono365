@@ -13,7 +13,7 @@ from mono365.graph.auth_mode import GraphAuthMode
 from mono365.graph.models import GraphConnection, GraphConnectionState
 from mono365.graph.session import GraphSessionService
 from mono365.ui.main_window import MainWindow
-from mono365.ui.theme import COLORS, apply_theme
+from mono365.ui.theme import COLORS
 from mono365.ui.views.settings import SettingsView
 from tests.test_powershell_test_auth import TENANT, _runner
 
@@ -31,7 +31,6 @@ def test_compact_tenant_id_shortens_long_guids() -> None:
 
 
 def test_settings_view_uses_scroll_area(qapp: QApplication, tmp_path: Path) -> None:
-    apply_theme(qapp)
     paths = AppPaths(tmp_path / "app")
     paths.ensure_directories()
     view = SettingsView(paths, AppSettings())

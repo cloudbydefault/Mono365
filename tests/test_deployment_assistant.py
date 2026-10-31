@@ -211,11 +211,14 @@ def _write_from_application(application: InspectedApplication) -> BootstrapWrite
 
 def test_desired_scopes_match_capability_registry() -> None:
     scopes = desired_delegated_scopes()
-    assert scopes == all_mono365_graph_scopes()
     assert scopes == deployment_graph_scopes()
+    assert len(all_mono365_graph_scopes()) == len(scopes) + 3
     assert len(scopes) == 23
     assert "User.Read" in scopes
     assert "RoleEligibilitySchedule.ReadWrite.Directory" in scopes
+    assert "ChatMessage.Send" not in scopes
+    assert "Chat.ReadBasic" not in scopes
+    assert "Chat.ReadWrite" not in scopes
     assert_runtime_excludes_bootstrap_scopes()
     for bootstrap in BOOTSTRAP_MANAGEMENT_SCOPES:
         assert bootstrap not in scopes

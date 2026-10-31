@@ -21,6 +21,9 @@ from PyQt6.QtWidgets import (
 )
 
 from mono365.actions.ephemeral import EphemeralCredential, EphemeralCredentialKind
+from mono365.graph.session import GraphSessionService
+from mono365.teams.tap_cleanup_store import TapMessageCleanupStore
+from mono365.teams.tap_message import shareable_tap_credentials
 
 _CLIPBOARD_CLEAR_MS = 60_000
 
@@ -30,10 +33,18 @@ class CredentialCreatedDialog(QDialog):
         self,
         credentials: tuple[EphemeralCredential, ...],
         parent=None,
+        *,
+        graph_session_service: GraphSessionService | None = None,
+        cleanup_store: TapMessageCleanupStore | None = None,
+        cleanup_notifier: object | None = None,
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Credential created")
         self.resize(960, 460)
+        self._graph_session_service = graph_session_service
+        self._cleanup_store = cleanup_store
+        self._cleanup_notifier = cleanup_notifier
+        self._shareable_taps = shareable_tap_credentials(credentials)
         self._secret_items: list[QTableWidgetItem] = []
         self._copy_connections: list[tuple[QPushButton, Callable[..., None]]] = []
         self._copy_all_button: QPushButton | None = None
@@ -76,10 +87,31 @@ class CredentialCreatedDialog(QDialog):
             self._copy_all_button.clicked.connect(self._copy_all_handler)
             button_row.addWidget(self._copy_all_button)
         button_row.addStretch(1)
+        if self._shareable_taps and graph_session_service is not None:
+            share_button = QPushButton("Share via Teams")
+            share_button.clicked.connect(self._open_teams_share)
+            button_row.addWidget(share_button)
         close_button = QPushButton("Close and discard")
         close_button.clicked.connect(self.accept)
         button_row.addWidget(close_button)
         layout.addLayout(button_row)
+
+    def _open_teams_share(self) -> None:
+        service = self._graph_session_service
+        session = service.session if service is not None else None
+        if service is None or session is None or not self._shareable_taps:
+            return
+        from mono365.ui.teams_tap_share_dialog import TeamsTapShareDialog
+
+        dialog = TeamsTapShareDialog(
+            self._shareable_taps,
+            service,
+            session,
+            parent=self,
+            cleanup_store=self._cleanup_store,
+            cleanup_notifier=self._cleanup_notifier,
+        )
+        dialog.exec()
 
     def accept(self) -> None:
         self._scrub_secrets()

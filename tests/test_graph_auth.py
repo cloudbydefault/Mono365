@@ -240,18 +240,25 @@ def test_capability_registry_contains_only_read_scopes() -> None:
         OPTIONAL_ACTION_CAPABILITIES,
         OPTIONAL_ADVANCED_OFFBOARDING_CAPABILITIES,
         OPTIONAL_OFFBOARDING_CAPABILITIES,
+        OPTIONAL_TEAMS_CAPABILITIES,
+        OPTIONAL_TEAMS_CLEANUP_CAPABILITIES,
     )
 
     all_scopes = scopes_for(frozenset(GraphCapability))
     action_scopes = {scope_for(cap) for cap in OPTIONAL_ACTION_CAPABILITIES}
     offboarding_scopes = {scope_for(cap) for cap in OPTIONAL_OFFBOARDING_CAPABILITIES}
     advanced_scopes = {scope_for(cap) for cap in OPTIONAL_ADVANCED_OFFBOARDING_CAPABILITIES}
+    teams_scopes = {
+        scope_for(cap)
+        for cap in OPTIONAL_TEAMS_CAPABILITIES | OPTIONAL_TEAMS_CLEANUP_CAPABILITIES
+    }
     validation_scopes = tuple(
         scope
         for scope in all_scopes
         if scope not in action_scopes
         and scope not in offboarding_scopes
         and scope not in advanced_scopes
+        and scope not in teams_scopes
     )
 
     assert scope_for(GraphCapability.USERS_READ) == "User.Read.All"
