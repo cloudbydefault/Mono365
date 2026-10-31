@@ -213,6 +213,8 @@ def fetch_access_package_assignment_pages(
 def fetch_directory_role_assignment_pages(
     client: GraphClient,
     path: str,
+    *,
+    strict_collection: bool = False,
 ) -> tuple[tuple[dict[str, object], ...], bool]:
     """List directory role assignments; fall back READ→READWRITE only on token failure."""
     try:
@@ -220,18 +222,22 @@ def fetch_directory_role_assignment_pages(
             client,
             path,
             capability=GraphCapability.DIRECTORY_ROLE_ASSIGNMENT_READ,
+            strict_collection=strict_collection,
         )
     except GraphNotConnectedError:
         return fetch_collection_pages(
             client,
             path,
             capability=GraphCapability.DIRECTORY_ROLE_ASSIGNMENT_READWRITE,
+            strict_collection=strict_collection,
         )
 
 
 def fetch_role_eligibility_schedule_pages(
     client: GraphClient,
     path: str,
+    *,
+    strict_collection: bool = False,
 ) -> tuple[tuple[dict[str, object], ...], bool]:
     """List PIM eligibility schedules; fall back READ→READWRITE only on token failure."""
     try:
@@ -239,18 +245,22 @@ def fetch_role_eligibility_schedule_pages(
             client,
             path,
             capability=GraphCapability.ROLE_ELIGIBILITY_READ,
+            strict_collection=strict_collection,
         )
     except GraphNotConnectedError:
         return fetch_collection_pages(
             client,
             path,
             capability=GraphCapability.ROLE_ELIGIBILITY_READWRITE,
+            strict_collection=strict_collection,
         )
 
 
 def discover_direct_directory_roles(
     client: GraphClient,
     object_id: str,
+    *,
+    strict_collection: bool = False,
 ) -> tuple[tuple[DirectoryRoleAssignmentInventory, ...], bool, str | None]:
     filter_value = f"principalId eq '{object_id}'"
     path = (
@@ -258,7 +268,11 @@ def discover_direct_directory_roles(
         f"?$filter={quote(filter_value, safe='')}"
     )
     try:
-        rows, pages_complete = fetch_directory_role_assignment_pages(client, path)
+        rows, pages_complete = fetch_directory_role_assignment_pages(
+            client,
+            path,
+            strict_collection=strict_collection,
+        )
     except GraphNotConnectedError:
         return (), False, _DIRECT_ROLE_DISCOVERY_NO_TOKEN
     except GraphPermissionError as error:
@@ -306,6 +320,8 @@ def discover_direct_directory_roles(
 def discover_eligible_directory_roles(
     client: GraphClient,
     object_id: str,
+    *,
+    strict_collection: bool = False,
 ) -> tuple[tuple[EligibleRoleAssignmentInventory, ...], bool, str | None]:
     filter_value = f"principalId eq '{object_id}'"
     path = (
@@ -313,7 +329,11 @@ def discover_eligible_directory_roles(
         f"?$filter={quote(filter_value, safe='')}"
     )
     try:
-        rows, pages_complete = fetch_role_eligibility_schedule_pages(client, path)
+        rows, pages_complete = fetch_role_eligibility_schedule_pages(
+            client,
+            path,
+            strict_collection=strict_collection,
+        )
     except GraphNotConnectedError:
         return (), False, _PIM_DISCOVERY_NO_TOKEN
     except GraphPermissionError as error:

@@ -45,6 +45,8 @@ class PimGroupEligibilityScheduleInventory:
 def discover_pim_group_eligibility_schedule_instances(
     client: GraphClient,
     object_id: str,
+    *,
+    strict_collection: bool = False,
 ) -> tuple[tuple[PimGroupEligibilityScheduleInventory, ...], bool, str | None]:
     """List PIM for Groups eligibility schedule instances for a user principal."""
 
@@ -58,6 +60,7 @@ def discover_pim_group_eligibility_schedule_instances(
             client,
             path,
             capability=GraphCapability.PRIVILEGED_GROUP_ELIGIBILITY_READ,
+            strict_collection=strict_collection,
         )
     except GraphNotConnectedError:
         return (), False, _PIM_GROUP_DISCOVERY_NO_TOKEN

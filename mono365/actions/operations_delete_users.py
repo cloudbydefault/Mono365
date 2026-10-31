@@ -25,6 +25,10 @@ _UNCERTAIN_MESSAGE = (
     "automatically retry DELETE. Verify the account in Microsoft Entra admin center."
 )
 _ACCEPTED_DETAIL = "Graph accepted deletion (HTTP 204)."
+_VERIFICATION_UNAVAILABLE = (
+    "Graph accepted deletion (HTTP 204), but follow-up verification against "
+    "active users was unavailable. Confirm the account in Microsoft Entra admin center."
+)
 
 
 def execute_delete_user(
@@ -118,12 +122,12 @@ def _verify_after_accepted(
         )
     return ActionTargetResult(
         target=target,
-        outcome=TargetOutcome.UNCERTAIN,
-        verification=VerificationState.UNCERTAIN,
-        safe_error=_UNCERTAIN_MESSAGE,
+        outcome=TargetOutcome.SUCCEEDED,
+        verification=VerificationState.ACKNOWLEDGED_DELAYED,
         request_id=request_id,
         pre_state=pre_state,
         requested_change=requested_change,
+        safe_error=f"{_VERIFICATION_UNAVAILABLE} {RECOVERY_GUIDANCE}",
     )
 
 

@@ -99,3 +99,11 @@ Regression tests: `tests/test_delete_users_safety_f11.py`.
 Tests: `tests/test_delete_users_safety_f12.py`.
 
 **Do not merge** until re-review and controlled test-tenant UAT.
+
+## F.1.3 verification and strict collections (PR #59)
+
+- After HTTP **204**, verification GET **404** → Succeeded / Verified; user still in active directory → Succeeded / Acknowledged; verification read errors → Succeeded / Acknowledged (verification unavailable), not Uncertain.
+- **Uncertain** remains only when DELETE itself lacks a definitive response (no auto-retry).
+- Delete protection uses `strict_collection=True` via `mono365/graph/user_delete_discovery_read.py` (malformed or missing `value`, bad rows, bad nextLink → fail closed).
+
+Tests: `tests/test_delete_users_safety_f13.py`.

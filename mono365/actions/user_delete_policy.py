@@ -10,16 +10,14 @@ from mono365.actions.offboarding_policy import offboard_self_block_reason
 from mono365.actions.plan import TargetEligibility
 from mono365.graph.capabilities import GraphCapability
 from mono365.graph.client import GraphClient
-from mono365.graph.group_membership_read import read_direct_group_memberships
+from mono365.graph.user_delete_discovery_read import (
+    discover_direct_directory_roles_for_delete as discover_direct_directory_roles,
+    discover_eligible_directory_roles_for_delete as discover_eligible_directory_roles,
+    discover_pim_group_eligibility_for_delete as discover_pim_group_eligibility_schedule_instances,
+    read_direct_group_memberships_for_delete as read_direct_group_memberships,
+)
 from mono365.graph.models import LiveUser
-from mono365.graph.offboarding_advanced_read import (
-    discover_direct_directory_roles,
-    discover_eligible_directory_roles,
-)
-from mono365.graph.user_delete_pim_groups_read import (
-    PimGroupEligibilityScheduleInventory,
-    discover_pim_group_eligibility_schedule_instances,
-)
+from mono365.graph.user_delete_pim_groups_read import PimGroupEligibilityScheduleInventory
 
 _SYNCED_DELETE_BLOCK = (
     "On-premises synchronized accounts cannot be deleted through Mono365."

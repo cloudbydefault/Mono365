@@ -39,6 +39,7 @@ def fetch_collection_pages(
     capability: GraphCapability,
     max_pages: int = MAX_COLLECTION_PAGES,
     consistency_level_eventual: bool = False,
+    strict_collection: bool = False,
 ) -> tuple[tuple[dict[str, object], ...], bool]:
     """Return collected rows and whether pagination completed within the page limit."""
     safe_path = "/" + path.lstrip("/")
@@ -53,12 +54,28 @@ def fetch_collection_pages(
             capability=capability,
             consistency_level_eventual=consistency_level_eventual,
         )
-        values = payload.get("value")
-        if isinstance(values, list):
+        if strict_collection:
+            if not isinstance(payload, dict):
+                return tuple(items), False
+            if "value" not in payload:
+                return tuple(items), False
+            values = payload["value"]
+            if not isinstance(values, list):
+                return tuple(items), False
             for entry in values:
-                if isinstance(entry, dict):
-                    items.append(entry)
-        next_link = payload.get("@odata.nextLink")
+                if not isinstance(entry, dict):
+                    return tuple(items), False
+                items.append(entry)
+        else:
+            values = payload.get("value")
+            if isinstance(values, list):
+                for entry in values:
+                    if isinstance(entry, dict):
+                        items.append(entry)
+        next_link = payload.get("@odata.nextLink") if isinstance(payload, dict) else None
         if not isinstance(next_link, str) or not next_link:
             return tuple(items), True
-        safe_path = graph_path_from_next_link(next_link)
+        try:
+            safe_path = graph_path_from_next_link(next_link)
+        except ValueError:
+            return tuple(items), False
