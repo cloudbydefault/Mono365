@@ -1,62 +1,97 @@
-# Checkpoint F.1 — Delete users (recoverable Entra deletion)
+# Delete users — recoverable Entra deletion
 
-**Branch:** `feature/identity-delete-users` · Draft PR to `main`
+**Branch:** `feature/identity-delete-users` · Draft PR [#59](https://github.com/cloudbydefault/Mono365/pull/59)  
+**Reference commit:** `2346354` (simplified soft-delete workflow)
 
-## Summary
+## What it does
 
-- Enables **Delete users** on the Identity launcher; routes through Action Center like other production identity actions.
-- Registers `identity.delete_users` with **RiskLevel.DESTRUCTIVE**, bulk support, and capabilities:
-  - `User.ReadWrite.All` via distinct `GraphCapability.USER_DELETE`
-  - `User.Read.All` / role read for live resolution and privileged-role protection
-- Executes `DELETE /v1.0/users/{object-id}` only (HTTP **204**). No `/directory/deletedItems` permanent purge.
-- Does **not** run offboarding, license cleanup, or other mutations before delete.
+**Delete users** moves selected accounts into **Microsoft Entra → Users → Deleted users** (recoverable soft delete). Mono365 does not permanently purge deleted items and does not run offboarding or other mutations before delete.
 
-## Safety gates
+### End-to-end workflow
 
-| Gate | Behavior |
-|------|----------|
-| Live resolution | Refresh object ID and profile from Graph; reject missing, duplicate, or ID drift |
-| Tenant / session | Plan tenant must match authenticated deployment session |
-| Self-delete | Block signed-in operator |
-| Synced users | Block `onPremisesSyncEnabled` |
-| Privileged roles | Require `RoleManagement.Read.Directory`; block direct directory role assignments; fail closed if discovery incomplete |
-| Execution TOCTOU | Re-run protection immediately before DELETE |
+1. **Select users** on the Identity screen (same bulk target selection as other identity actions).
+2. **Live resolution** — targets resolve to Microsoft Graph object IDs; display names and UPNs are shown in Action Center.
+3. **Action Center preview** — tenant, operator, target count, and per-user state before you continue.
+4. **Typed confirmation** — destructive dialog; Execute stays disabled until the exact token matches.
+5. **`DELETE /v1.0/users/{id}`** — one request per confirmed, eligible target (HTTP **204** only).
+6. **Per-user result** — Action Center and audit show outcome for each user (success, failure, blocked, or uncertain).
 
-Blocked targets appear in preview with reasons; **no DELETE** is sent for blocked or revalidation-failed targets.
+## Required Microsoft Graph permissions
+
+Delete users needs only these **delegated** scopes (plus baseline sign-in):
+
+| Scope | Purpose |
+|--------|---------|
+| `User.Read.All` | Resolve and refresh users for preview and execution |
+| `User.ReadWrite.All` | Soft delete via `DELETE /users/{id}` |
+
+Mono365’s default deployment app registration lists **23 unique delegated permissions** (Teams optional scopes excluded). Admin consent must include the two scopes above for delete to be available in Action Center.
+
+Sign-in still works with fewer permissions; missing delete scopes block the action with the missing scope names shown in Action Center.
+
+## Mono365 safety checks (before DELETE)
+
+Mono365 blocks DELETE locally for:
+
+| Check | Why |
+|--------|-----|
+| **Self-deletion** | Will not delete the signed-in operator account |
+| **On-premises synced users** | `onPremisesSyncEnabled` accounts are blocked in Mono365 (use your directory sync process) |
+| **Tenant mismatch** | Action plan tenant must match the deployment session |
+| **Identity drift** | Object ID or UPN changed since preview — re-preview and confirm |
+| **Missing permissions** | `User.ReadWrite.All` / `User.Read.All` not granted on the session |
+
+Mono365 does **not** pre-scan directory roles, PIM, or group memberships. **Microsoft Graph enforces administrator and other authorization rules** at delete time. If Graph refuses deletion (for example a privileged administrator), the user receives **HTTP 403** (or another Graph error) and Action Center shows that **per-user failure message**. Mono365 does not request `Directory.AccessAsUser.All`.
+
+Blocked or failed targets never send DELETE; there is **no automatic retry** after an ambiguous DELETE response.
 
 ## Confirmation
 
-Scrollable confirmation dialog (fixed footer), destructive styling, operator and tenant in copy, full target list (display name, UPN, object ID, Member/Guest, eligibility).
+- Scrollable confirmation with destructive styling; operator and tenant in the copy.
+- Target list: display name, UPN, object ID, Member/Guest, eligibility.
+- Typed token (case-sensitive): `DELETE 1 USER` or `DELETE N USERS`.
+- Copy explains recoverable deletion (~30-day restore window) and **Entra admin center → Users → Deleted users**.
 
-Typed token (case-sensitive): `DELETE N USERS` or `DELETE 1 USER`.
+## Outcomes after DELETE
 
-Explains recoverable deletion (~30-day restore window) and points to **Entra admin center → Users → Deleted users**.
+| Result | Meaning |
+|--------|---------|
+| **Succeeded / verified** | HTTP 204; follow-up GET on active users returns 404 |
+| **Succeeded / acknowledged** | HTTP 204; user still visible on immediate GET, or verification read failed — confirm in Entra |
+| **Failed** | Graph error (including **403** authorization), unexpected status, or 404 on DELETE |
+| **Uncertain** | Network or timeout on DELETE with no definitive response — **do not auto-retry**; verify in Entra |
+| **Blocked** | Mono365 guard or execution-time revalidation (self, sync, identity drift, etc.) |
 
-## Execution outcomes
+Recovery guidance is attached to successful deletes where applicable. Audit uses the existing action audit store (no secrets). The identity catalog refreshes after a completed delete operation.
 
-- **Succeeded / verified** — 204 and active-directory GET returns 404
-- **Succeeded / acknowledged** — 204 but user still visible on immediate GET
-- **Failed** — 403, 404 on DELETE, or unexpected status
-- **Uncertain** — network/timeout on DELETE (no automatic DELETE retry) or ambiguous post-204 verification
-- **Blocked** — policy or refresh failure at execution time
+## UAT (controlled test tenant only)
 
-Audit records use existing `ActionAuditStore` (non-secret fields only). Identity catalog refresh runs after a completed delete operation.
+Use a dedicated test tenant and disposable accounts. **Do not run against production without approval.**
 
-## Key modules
+### Single user
 
-| Path | Role |
-|------|------|
-| `mono365/actions/user_delete_policy.py` | Eligibility and privileged-role assessment |
-| `mono365/actions/operations_delete_users.py` | Per-target DELETE executor and verification |
-| `mono365/actions/user_delete_preview.py` | Confirmation copy and typed token |
-| `mono365/graph/mutation.py` | Bounded `delete_user()` |
-| `mono365/actions/engine.py` | Preflight refresh, preview, execute branch |
+- [ ] Deployment sign-in with `User.Read.All` and `User.ReadWrite.All` consented.
+- [ ] Identity → **Delete users** → one resolved user → Action Center preview shows name, UPN, object ID.
+- [ ] Wrong typed token keeps Execute disabled; **Cancel** performs zero Graph mutations.
+- [ ] Correct `DELETE 1 USER` → execute → per-user result; user appears under **Deleted users** in Entra (when Graph allows delete).
+- [ ] Activity / audit shows the operation without secrets.
 
-## Tests
+### Bulk (2–3 users)
 
-Focused: `tests/test_delete_users.py` (mocks only — no live Graph deletes).
+- [ ] Preview shows correct **target count** and each row.
+- [ ] Token must be `DELETE N USERS` matching the count.
+- [ ] Mixed results: eligible users delete; blocked users (self, synced) show block reason and **no DELETE**; Graph **403** on an admin shows Graph’s message for that user only.
+- [ ] Results table distinguishes verified vs acknowledged vs failed vs uncertain; recovery text visible where applicable.
 
-Run:
+### Regression checks
+
+- [ ] Cross-tenant session blocks the plan.
+- [ ] Re-running Execute on a finished plan is prevented.
+- [ ] Identity list refreshes after completion.
+
+## Tests (automated)
+
+Mocked tests only — **no live Graph DELETE** in CI:
 
 ```bash
 QT_QPA_PLATFORM=offscreen python3 -m pytest tests/test_delete_users.py -q
@@ -65,52 +100,17 @@ python3 -m compileall mono365 tests
 python3 -m pip check
 ```
 
-## UAT checklist (controlled test tenant)
+Coverage includes single and bulk flows, confirmation cancel, HTTP 204 and 403, partial bulk failure, ambiguous network on DELETE, permission and self-delete preflight.
 
-Use a dedicated test tenant and non-production accounts only.
+## Key code (orientation)
 
-- [ ] Sign in with deployment auth; grant includes `User.ReadWrite.All` and `RoleManagement.Read.Directory`.
-- [ ] Identity → **Delete users** opens Action Center with selected targets.
-- [ ] Preview shows tenant, operator, each target UPN/object ID, Member vs Guest.
-- [ ] Blocked cases: self, synced user, Global Admin (or other directory role), unresolved UPN.
-- [ ] Typed confirm wrong token keeps Execute disabled; cancel performs zero mutations.
-- [ ] Single eligible test user: confirm `DELETE 1 USER`, execute; Graph 204; user in **Deleted users** in Entra portal.
-- [ ] Bulk (2–3) test users: token `DELETE N USERS`; partial block shows blocked rows without DELETE.
-- [ ] Action Center results distinguish verified vs accepted-only; recovery guidance visible.
-- [ ] Activity / audit shows operation without secrets.
-- [ ] Identity list refreshes after completion; repeat Execute on finished plan is prevented.
+| Path | Role |
+|------|------|
+| `mono365/actions/user_delete_policy.py` | Self, sync, operator checks |
+| `mono365/actions/user_delete_execution.py` | Live refresh and identity match before DELETE |
+| `mono365/actions/operations_delete_users.py` | DELETE executor and post-204 verification |
+| `mono365/actions/user_delete_preview.py` | Confirmation copy and typed token |
+| `mono365/actions/engine.py` | Preflight, preview, execute |
+| `mono365/graph/mutation.py` | Bounded `delete_user()` |
 
-## F.1.1 safety review (PR #59)
-
-- **Execution order:** live GET by confirmed object ID → object ID match → UPN match → full protection on fresh `LiveUser` → DELETE.
-- **Privileged protection (fail closed):** direct directory roles, PIM eligibility schedules, role-assignable group memberships; incomplete Graph discovery blocks deletion.
-- **Required delegated permissions (in addition to delete/read):** `RoleManagement.Read.Directory`, `RoleEligibilitySchedule.Read.Directory`, `GroupMember.Read.All`, `Group.Read.All` (v1.0 Graph only; no beta dependency).
-- **Operator:** verified operator object ID required; empty/missing operator never disables self-protection.
-
-Regression tests: `tests/test_delete_users_safety_f11.py`.
-
-## F.1.2 final safety (PR #59)
-
-- **Role-assignable groups:** block only when Graph returns `isAssignableToRole == true`; ordinary PROTECTED groups (dynamic, Exchange, on-premises) remain eligible after explicit per-group `isAssignableToRole` verification (unknown → fail closed).
-- **PIM for Groups:** `GET /identityGovernance/privilegedAccess/group/eligibilityScheduleInstances` with **`PrivilegedEligibilitySchedule.Read.AzureADGroup`** (v1.0, read-only, paginated). Blocks PIM eligibility on role-assignable groups; permission/pagination failures fail closed.
-- **Deployment:** Mono365 app registration now includes **24** unique delegated permissions; admin consent required for the new scope. Operators typically need an Entra role that can read PIM group schedules (for example Privileged Role Administrator).
-- **Identity:** nonempty confirmed UPN and live UPN required before DELETE.
-
-Tests: `tests/test_delete_users_safety_f12.py`.
-
-**Do not merge** until re-review and controlled test-tenant UAT.
-
-## F.1.3 verification and strict collections (PR #59)
-
-- After HTTP **204**, verification GET **404** → Succeeded / Verified; user still in active directory → Succeeded / Acknowledged; verification read errors → Succeeded / Acknowledged (verification unavailable), not Uncertain.
-- **Uncertain** remains only when DELETE itself lacks a definitive response (no auto-retry).
-- Delete protection uses `strict_collection=True` via `mono365/graph/user_delete_discovery_read.py` (malformed or missing `value`, bad rows, bad nextLink → fail closed).
-
-Tests: `tests/test_delete_users_safety_f13.py`.
-
-## F.1.4 strict nextLink and verification parse guard (PR #59)
-
-- Strict mode rejects present-but-invalid `@odata.nextLink` (null, empty, wrong type, bad URL, loops); absent property still means complete.
-- Post-204 verification `ValueError` / `TypeError` → Succeeded / Acknowledged with parse-failure wording (never verified absent).
-
-Tests: `tests/test_delete_users_safety_f14.py`.
+**Status:** Draft PR — do not merge until review and test-tenant UAT are complete.
