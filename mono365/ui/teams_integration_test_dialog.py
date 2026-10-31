@@ -23,6 +23,7 @@ from mono365.graph.capabilities import (
     scope_for,
 )
 from mono365.graph.models import GraphSession
+from mono365.teams.destination import TeamsDestinationKind
 from mono365.teams.discovery import (
     TeamsDestinationDiscoveryResult,
     TeamsDestinationDiscoveryStatus,
@@ -30,6 +31,8 @@ from mono365.teams.discovery import (
 )
 from mono365.teams.integration import TeamsCheckpointSendResult
 from mono365.teams.messaging import CHECKPOINT_A_TEST_MESSAGE
+from mono365.teams.tap_sharing import TeamsTapShareSendResult
+from mono365.ui.teams_card_test_confirm_dialog import TeamsCardTestConfirmDialog
 from mono365.ui.teams_integration_state import (
     TeamsDiscoveryMode,
     TeamsIntegrationController,
@@ -57,7 +60,8 @@ class TeamsIntegrationTestDialog(QDialog):
         intro = QLabel(
             "Checkpoint A sends a harmless test message to a verified Microsoft "
             "Teams destination (self-chat or an existing one-to-one test user chat). "
-            "No Temporary Access Pass values are included."
+            "For a verified one-to-one test user chat, you can also send a synthetic "
+            "TAP Adaptive Card to validate Teams rendering without generating a real TAP."
         )
         intro.setWordWrap(True)
         layout.addWidget(intro)
@@ -119,11 +123,15 @@ class TeamsIntegrationTestDialog(QDialog):
         buttons_row = QHBoxLayout()
         self._discover_button = QPushButton("Verify destination")
         self._discover_button.clicked.connect(self._start_discovery)
+        self._synthetic_card_test = QPushButton("Send synthetic Adaptive Card test…")
+        self._synthetic_card_test.setEnabled(False)
+        self._synthetic_card_test.clicked.connect(self._start_synthetic_card_test)
         self._send_button = QPushButton("Send test message…")
         self._send_button.setObjectName("PrimaryAction")
         self._send_button.setEnabled(False)
         self._send_button.clicked.connect(self._start_send)
         buttons_row.addWidget(self._discover_button)
+        buttons_row.addWidget(self._synthetic_card_test)
         buttons_row.addWidget(self._send_button)
         buttons_row.addStretch(1)
         layout.addLayout(buttons_row)
@@ -134,6 +142,9 @@ class TeamsIntegrationTestDialog(QDialog):
 
         controller.discovery_completed.connect(self._on_discovery_completed)
         controller.send_completed.connect(self._on_send_completed)
+        controller.synthetic_card_test_completed.connect(
+            self._on_synthetic_card_test_completed
+        )
         controller.operation_failed.connect(self._on_operation_failed)
 
         self._refresh_static_fields()
@@ -176,6 +187,25 @@ class TeamsIntegrationTestDialog(QDialog):
         self._controller.invalidate_verification()
         self._destination.setText("Destination: not verified yet.")
         self._send_button.setEnabled(False)
+        self._synthetic_card_test.setEnabled(False)
+
+    def _synthetic_card_destination_ready(self) -> bool:
+        destination = self._controller.verified_destination
+        return (
+            destination is not None
+            and destination.kind is TeamsDestinationKind.VERIFIED_COWORKER_ONE_TO_ONE
+        )
+
+    def _sync_send_buttons(self) -> None:
+        can_send = (
+            not self._busy
+            and not self._controller.send_in_flight
+            and self._controller.verified_destination is not None
+        )
+        self._send_button.setEnabled(can_send)
+        self._synthetic_card_test.setEnabled(
+            can_send and self._synthetic_card_destination_ready()
+        )
 
     def _start_discovery(self) -> None:
         if self._busy:
@@ -189,6 +219,7 @@ class TeamsIntegrationTestDialog(QDialog):
         context = self._controller.begin_discovery(mode=mode, test_user_upn=upn)
         self._destination.setText("Destination: verifying…")
         self._send_button.setEnabled(False)
+        self._synthetic_card_test.setEnabled(False)
         if mode is TeamsDiscoveryMode.TEST_USER_ONE_TO_ONE:
             self._set_busy(
                 True,
@@ -207,6 +238,28 @@ class TeamsIntegrationTestDialog(QDialog):
             return
         self._set_busy(True, "Discovering a verified self-chat via Microsoft Graph…")
         self._controller.discover_self_chat(context=context)
+
+    def _start_synthetic_card_test(self) -> None:
+        if (
+            self._busy
+            or not self._synthetic_card_destination_ready()
+            or self._controller.send_in_flight
+        ):
+            return
+        destination = self._controller.verified_destination
+        assert destination is not None
+        if not TeamsCardTestConfirmDialog.confirm(
+            parent=self,
+            session=self._session,
+            destination=destination,
+        ):
+            return
+        self._set_busy(True, "Sending synthetic Adaptive Card test message…")
+        try:
+            self._controller.send_synthetic_adaptive_card_test()
+        except ValueError as error:
+            self._set_busy(False)
+            self._status.setText(str(error))
 
     def _start_send(self) -> None:
         if self._busy or self._controller.verified_destination is None:
@@ -261,20 +314,38 @@ class TeamsIntegrationTestDialog(QDialog):
                     "Verification result was ignored because the destination inputs changed."
                 )
                 self._send_button.setEnabled(False)
+                self._synthetic_card_test.setEnabled(False)
                 return
             self._destination.setText(
                 f"Destination: {result.destination.display_label()}\n"
                 f"{result.detail}\n{stats}"
             )
+            extra = ""
+            if self._synthetic_card_destination_ready():
+                extra = (
+                    " You can send the synthetic Adaptive Card test without generating a TAP."
+                )
             self._status.setText(
                 "Destination verified. Click Send test message… to review participants "
-                "and confirm the harmless Checkpoint A message."
+                f"and confirm the harmless Checkpoint A message.{extra}"
             )
-            self._send_button.setEnabled(True)
+            self._sync_send_buttons()
             return
         self._destination.setText("Destination: unavailable.")
         self._status.setText(f"{diagnostic_line}\n{result.detail}\n{stats}")
         self._send_button.setEnabled(False)
+        self._synthetic_card_test.setEnabled(False)
+
+    def _on_synthetic_card_test_completed(self, result: object) -> None:
+        assert isinstance(result, TeamsTapShareSendResult)
+        self._set_busy(False)
+        message_id = result.graph_result.message_id or "—"
+        self._status.setText(
+            f"{result.delivery_note}\n"
+            f"HTTP {result.graph_result.http_status} · message id={message_id}\n"
+            "Inspect the Teams conversation to confirm Adaptive Card rendering."
+        )
+        self._sync_send_buttons()
 
     def _on_send_completed(self, result: object) -> None:
         assert isinstance(result, TeamsCheckpointSendResult)
@@ -287,23 +358,19 @@ class TeamsIntegrationTestDialog(QDialog):
             f"request-id={request_id}\n"
             "Confirm the message appears in your Teams client."
         )
-        self._send_button.setEnabled(self._controller.verified_destination is not None)
+        self._sync_send_buttons()
 
     def _on_operation_failed(self, message: str) -> None:
         self._set_busy(False)
         self._destination.setText("Destination: unavailable.")
         self._status.setText(message)
         self._send_button.setEnabled(False)
+        self._synthetic_card_test.setEnabled(False)
 
     def _set_busy(self, busy: bool, message: str | None = None) -> None:
         self._busy = busy
         self._discover_button.setEnabled(not busy)
-        can_send = (
-            not busy
-            and not self._controller.send_in_flight
-            and self._controller.verified_destination is not None
-        )
-        self._send_button.setEnabled(can_send)
+        self._sync_send_buttons()
         self._self_mode.setEnabled(not busy)
         self._test_user_mode.setEnabled(not busy)
         self._test_user_upn.setEnabled(self._test_user_mode.isChecked() and not busy)

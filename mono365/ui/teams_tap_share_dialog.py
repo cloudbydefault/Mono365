@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
     QCheckBox,
+    QComboBox,
     QDialog,
     QDialogButtonBox,
     QHBoxLayout,
@@ -33,9 +34,11 @@ from mono365.teams.tap_cleanup_models import (
 )
 from mono365.teams.tap_cleanup_schedule import schedule_tap_message_cleanup
 from mono365.teams.tap_cleanup_store import TapMessageCleanupStore, default_tap_cleanup_store
+from mono365.teams.tap_presentation import TapTeamsPresentationFormat
+from mono365.teams.tap_validation import TapShareValidationError, validate_taps_for_teams_send
 from mono365.teams.tap_sharing import TeamsTapShareSendResult
 from mono365.teams.tap_sharing_policy import evaluate_tap_sharing_authorization
-from mono365.teams.tap_validation import TapShareValidationError, validate_taps_for_teams_send
+from mono365.ui.teams_card_test_confirm_dialog import TeamsCardTestConfirmDialog
 from mono365.ui.teams_tap_share_confirm_dialog import TeamsTapShareConfirmDialog
 from mono365.ui.teams_tap_share_state import TapShareSendState, TeamsTapShareController
 from mono365.ui.tap_cleanup_registration import TapCleanupRegistrationNotifier
@@ -83,6 +86,20 @@ class TeamsTapShareDialog(QDialog):
         self._policy.setWordWrap(True)
         self._policy.setObjectName("Muted")
         layout.addWidget(self._policy)
+
+        format_row = QHBoxLayout()
+        format_row.addWidget(QLabel("Teams message format:"))
+        self._format_selector = QComboBox()
+        self._format_selector.addItems(
+            (
+                TapTeamsPresentationFormat.STANDARD_MESSAGE.confirmation_label(),
+                TapTeamsPresentationFormat.RICH_ADAPTIVE_CARD.confirmation_label(),
+            )
+        )
+        self._format_selector.setCurrentIndex(0)
+        self._format_selector.currentIndexChanged.connect(self._on_format_changed)
+        format_row.addWidget(self._format_selector, stretch=1)
+        layout.addLayout(format_row)
 
         upn_row = QHBoxLayout()
         upn_row.addWidget(QLabel("Coworker UPN:"))
@@ -161,12 +178,15 @@ class TeamsTapShareDialog(QDialog):
         layout.addWidget(self._progress)
 
         buttons = QHBoxLayout()
+        self._synthetic_card_test = QPushButton("Send synthetic Adaptive Card test…")
+        self._synthetic_card_test.clicked.connect(self._start_synthetic_card_test)
         self._verify_button = QPushButton("Verify coworker chat")
         self._verify_button.clicked.connect(self._start_verify)
         self._send_button = QPushButton("Send TAPs to Teams…")
         self._send_button.setObjectName("PrimaryAction")
         self._send_button.setEnabled(False)
         self._send_button.clicked.connect(self._start_send)
+        buttons.addWidget(self._synthetic_card_test)
         buttons.addWidget(self._verify_button)
         buttons.addWidget(self._send_button)
         buttons.addStretch(1)
@@ -179,6 +199,7 @@ class TeamsTapShareDialog(QDialog):
         self._coworker_upn.textChanged.connect(self._on_inputs_changed)
         self._controller.discovery_completed.connect(self._on_discovery_completed)
         self._controller.send_completed.connect(self._on_send_completed)
+        self._controller.synthetic_test_completed.connect(self._on_synthetic_test_completed)
         self._controller.operation_failed.connect(self._on_operation_failed)
         self._controller.send_state_changed.connect(self._on_send_state_changed)
         self._controller.cleanup_completed.connect(self._on_cleanup_completed)
@@ -190,6 +211,55 @@ class TeamsTapShareDialog(QDialog):
         notifier = self._cleanup_notifier
         if isinstance(notifier, TapCleanupRegistrationNotifier):
             notifier.notify_schedule_registered()
+
+    def _confirm_synthetic_card_test(self, destination) -> bool:
+        restored_exact = False
+        if self._show_exact:
+            self._show_exact_check.setChecked(False)
+            restored_exact = True
+        try:
+            return TeamsCardTestConfirmDialog.confirm(
+                parent=self,
+                session=self._session,
+                destination=destination,
+            )
+        finally:
+            if restored_exact:
+                self._show_exact_check.setChecked(True)
+
+    def _on_format_changed(self, index: int) -> None:
+        self._controller.set_presentation_format(
+            TapTeamsPresentationFormat.from_combo_index(index)
+        )
+
+    def _start_synthetic_card_test(self) -> None:
+        if (
+            self._busy
+            or self._controller.verified_destination is None
+            or self._controller.send_state is TapShareSendState.SENDING
+        ):
+            return
+        destination = self._controller.verified_destination
+        assert destination is not None
+        if not self._confirm_synthetic_card_test(destination):
+            return
+        self._set_busy(True, "Sending synthetic Adaptive Card test message…")
+        try:
+            self._controller.send_synthetic_adaptive_card_test()
+        except ValueError as error:
+            self._set_busy(False)
+            self._status.setText(str(error))
+
+    def _on_synthetic_test_completed(self, result: object) -> None:
+        assert isinstance(result, TeamsTapShareSendResult)
+        self._set_busy(False)
+        message_id = result.graph_result.message_id or "—"
+        self._status.setText(
+            f"{result.delivery_note}\n"
+            f"HTTP {result.graph_result.http_status} · message ID: {message_id}\n"
+            "Inspect the Teams conversation to confirm card rendering."
+        )
+        self._sync_action_buttons()
 
     def _refresh_policy_text(self) -> None:
         status = evaluate_tap_sharing_authorization(self._session)
@@ -334,6 +404,7 @@ class TeamsTapShareDialog(QDialog):
             participant_summary=participants,
             credentials=self._tap_credentials,
             reveal_exact_taps=self._show_exact,
+            presentation_format=self._controller.presentation_format,
         ):
             return
         self._set_busy(True, "Sending TAPs to the verified Teams conversation…")
@@ -429,8 +500,15 @@ class TeamsTapShareDialog(QDialog):
             and auth
         )
         self._send_button.setEnabled(can_send)
+        self._synthetic_card_test.setEnabled(
+            not self._busy
+            and state is TapShareSendState.READY
+            and self._controller.verified_destination is not None
+            and state is not TapShareSendState.SENDING
+        )
         sending = state is TapShareSendState.SENDING
         self._coworker_upn.setEnabled(not self._busy and not terminal and not sending)
+        self._format_selector.setEnabled(not self._busy and not terminal and not sending)
         self._show_exact_check.setEnabled(not terminal and not sending and not self._scrubbed)
         self._remove_after_expiry.setEnabled(
             not self._busy

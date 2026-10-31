@@ -259,7 +259,7 @@ def test_checkpoint_b_synthetic_acceptance_flow(
 ) -> None:
     captured: dict[str, object] = {}
 
-    def fake_send(client, destination, session, credentials):
+    def fake_send(client, destination, session, credentials, **kwargs):
         captured["content"] = format_tap_teams_message(credentials)
         return TeamsTapShareSendResult(
             destination=destination,

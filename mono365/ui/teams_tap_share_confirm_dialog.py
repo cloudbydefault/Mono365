@@ -12,6 +12,7 @@ from PyQt6.QtWidgets import (
 )
 
 from mono365.teams.tap_message import confirmation_recipient_lines
+from mono365.teams.tap_presentation import TapTeamsPresentationFormat
 
 
 class TeamsTapShareConfirmDialog(QDialog):
@@ -21,6 +22,7 @@ class TeamsTapShareConfirmDialog(QDialog):
         destination_label: str,
         participant_summary: str,
         recipient_lines: tuple[str, ...],
+        presentation_format: TapTeamsPresentationFormat = TapTeamsPresentationFormat.STANDARD_MESSAGE,
         parent=None,
     ) -> None:
         super().__init__(parent)
@@ -35,6 +37,11 @@ class TeamsTapShareConfirmDialog(QDialog):
         destination = QLabel(f"Destination: {destination_label}\n{participant_summary}")
         destination.setWordWrap(True)
         layout.addWidget(destination)
+        format_label = QLabel(
+            f"Message format: {presentation_format.confirmation_label()}"
+        )
+        format_label.setWordWrap(True)
+        layout.addWidget(format_label)
         layout.addWidget(
             QLabel(
                 "Review every recipient below. The Teams message will include exact TAP "
@@ -78,6 +85,7 @@ class TeamsTapShareConfirmDialog(QDialog):
         participant_summary: str,
         credentials,
         reveal_exact_taps: bool,
+        presentation_format: TapTeamsPresentationFormat = TapTeamsPresentationFormat.STANDARD_MESSAGE,
     ) -> bool:
         dialog = TeamsTapShareConfirmDialog(
             destination_label=destination_label,
@@ -86,6 +94,7 @@ class TeamsTapShareConfirmDialog(QDialog):
                 credentials,
                 reveal_exact_taps=reveal_exact_taps,
             ),
+            presentation_format=presentation_format,
             parent=parent,
         )
         try:

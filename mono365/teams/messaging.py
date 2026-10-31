@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import time
@@ -310,6 +311,26 @@ class TeamsGraphClient:
             raise ValueError("Verified chat identifier is required.")
         chat_id = quote(destination.chat_id.strip(), safe="")
         body = {"body": {"contentType": "text", "content": content}}
+        return self._post(
+            f"/chats/{chat_id}/messages",
+            capability=GraphCapability.TEAMS_CHAT_MESSAGE_SEND,
+            json_body=body,
+        )
+
+    def send_teams_chat_message_body(
+        self,
+        destination: TeamsDestination,
+        *,
+        body: Mapping[str, object],
+    ) -> TeamsGraphMessageResult:
+        """POST a pre-built chatMessage body (Adaptive Card attachments, etc.)."""
+
+        serialized = json.dumps(dict(body), separators=(",", ":"), ensure_ascii=False)
+        if len(serialized.encode("utf-8")) > 28_000:
+            raise ValueError("Message body exceeds the Teams size limit.")
+        if not destination.chat_id.strip():
+            raise ValueError("Verified chat identifier is required.")
+        chat_id = quote(destination.chat_id.strip(), safe="")
         return self._post(
             f"/chats/{chat_id}/messages",
             capability=GraphCapability.TEAMS_CHAT_MESSAGE_SEND,

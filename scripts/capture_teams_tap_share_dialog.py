@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
-"""Screenshot Checkpoint B TAP share dialog (synthetic credentials only)."""
+"""Screenshot TAP share dialog (synthetic credentials only). Checkpoint B + D layouts."""
 
 from __future__ import annotations
 
+import json
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import MagicMock
 
 ROOT = Path(__file__).resolve().parents[1]
-OUT = ROOT / "docs" / "feature" / "teams-tap-sharing-checkpoint-b"
+OUT_B = ROOT / "docs" / "feature" / "teams-tap-sharing-checkpoint-b"
+OUT_D = ROOT / "docs" / "feature" / "teams-tap-sharing-checkpoint-d"
 sys.path.insert(0, str(ROOT))
 
 from PyQt6.QtWidgets import QApplication
@@ -19,6 +21,7 @@ from mono365.graph.auth_mode import AuthProvider
 from mono365.graph.capabilities import GraphCapability
 from mono365.graph.models import GraphSession, OperatorIdentity
 from mono365.resources import configure_application_icon
+from mono365.teams.tap_card import build_tap_adaptive_card, synthetic_tap_card_test_credentials
 from mono365.ui.theme import apply_theme
 from mono365.ui.teams_tap_share_state import TapShareSendState
 from mono365.ui.teams_tap_share_dialog import TeamsTapShareDialog
@@ -80,7 +83,7 @@ def _credentials() -> tuple[EphemeralCredential, ...]:
     )
 
 
-def _prepare_dialog(service, session) -> TeamsTapShareDialog:
+def _prepare_dialog(service, session, *, format_index: int = 0) -> TeamsTapShareDialog:
     dialog = TeamsTapShareDialog(_credentials(), service, session)
     dialog._coworker_upn.setText("it.helper@contoso.com")
     dialog._destination.setText(
@@ -88,6 +91,7 @@ def _prepare_dialog(service, session) -> TeamsTapShareDialog:
         "Synthetic screenshot state — TAP values remain masked until deliberately revealed."
     )
     dialog._controller._set_send_state(TapShareSendState.READY)
+    dialog._format_selector.setCurrentIndex(format_index)
     dialog._status.setText(
         "Coworker chat verified. Review every recipient, then send with explicit confirmation."
     )
@@ -95,8 +99,38 @@ def _prepare_dialog(service, session) -> TeamsTapShareDialog:
     return dialog
 
 
+def _grab(dialog: TeamsTapShareDialog, app: QApplication, target: Path) -> None:
+    dialog.show()
+    app.processEvents()
+    pixmap = dialog.grab()
+    pixmap.save(str(target), "PNG")
+    print(f"{target.name} {pixmap.width()}x{pixmap.height()}")
+    dialog.close()
+
+
+def _write_adaptive_card_mockup(out_dir: Path) -> None:
+    card = build_tap_adaptive_card(synthetic_tap_card_test_credentials())
+    mockup = out_dir / "adaptive-card-mockup.json"
+    mockup.write_text(
+        json.dumps(
+            {
+                "_mockup_notice": (
+                    "Local JSON preview only — not proof of Microsoft Teams rendering."
+                ),
+                "adaptiveCard": card,
+            },
+            indent=2,
+            ensure_ascii=False,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    print(mockup.name)
+
+
 def main() -> int:
-    OUT.mkdir(parents=True, exist_ok=True)
+    OUT_B.mkdir(parents=True, exist_ok=True)
+    OUT_D.mkdir(parents=True, exist_ok=True)
     app = QApplication.instance() or QApplication(sys.argv)
     app.setApplicationName("Mono365")
     configure_application_icon(app)
@@ -107,19 +141,31 @@ def main() -> int:
     service.session = session
     service._auth = MagicMock()
 
+    _write_adaptive_card_mockup(OUT_D)
+
     for width, height, suffix in (
         (820, 640, "820x640"),
         (1050, 700, "1050x700"),
     ):
-        dialog = _prepare_dialog(service, session)
+        dialog = _prepare_dialog(service, session, format_index=0)
         dialog.resize(width, height)
-        dialog.show()
-        app.processEvents()
-        pixmap = dialog.grab()
-        target = OUT / f"teams-tap-share-dialog-{suffix}.png"
-        pixmap.save(str(target), "PNG")
-        print(f"{target.name} {pixmap.width()}x{pixmap.height()}")
-        dialog.close()
+        _grab(dialog, app, OUT_B / f"teams-tap-share-dialog-{suffix}.png")
+
+        dialog_d = _prepare_dialog(service, session, format_index=0)
+        dialog_d.resize(width, height)
+        _grab(
+            dialog_d,
+            app,
+            OUT_D / f"teams-tap-share-dialog-standard-{suffix}.png",
+        )
+
+        dialog_rich = _prepare_dialog(service, session, format_index=1)
+        dialog_rich.resize(width, height)
+        _grab(
+            dialog_rich,
+            app,
+            OUT_D / f"teams-tap-share-dialog-rich-card-{suffix}.png",
+        )
     return 0
 
 
