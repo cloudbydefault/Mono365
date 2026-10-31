@@ -1,0 +1,349 @@
+"""Checkpoint D.2: synthetic Teams Adaptive Card confirmation dialog."""
+
+from __future__ import annotations
+
+import os
+from datetime import datetime, timezone
+from unittest.mock import MagicMock
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import pytest
+from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QKeyEvent
+from PyQt6.QtWidgets import QApplication, QDialog, QLabel, QPushButton
+
+from mono365.actions.ephemeral import EphemeralCredential, EphemeralCredentialKind
+from mono365.graph.auth_mode import AuthProvider
+from mono365.graph.capabilities import GraphCapability
+from mono365.graph.models import GraphSession, OperatorIdentity
+from mono365.teams.destination import TeamsDestination, TeamsDestinationKind
+from mono365.ui.teams_card_test_confirm_dialog import TeamsCardTestConfirmDialog
+from mono365.ui.teams_integration_state import TeamsIntegrationController
+from mono365.ui.teams_tap_share_state import TapShareSendState
+
+SECRET_TAP = "REAL-TAP-MUST-NOT-APPEAR-001"
+LONG_UPN = (
+    "coworker.with.a.very.long.user.principal.name@subsidiary.contoso.com"
+)
+TENANT = "11111111-1111-4111-8111-111111111111"
+OPERATOR_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+PEER_ID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+
+
+@pytest.fixture(scope="module")
+def qapp():
+    return QApplication.instance() or QApplication([])
+
+
+def _session() -> GraphSession:
+    return GraphSession(
+        TENANT,
+        "Operator",
+        "operator@contoso.com",
+        "home",
+        frozenset(
+            {
+                GraphCapability.SIGN_IN,
+                GraphCapability.USERS_READ,
+                GraphCapability.TEAMS_CHAT_MESSAGE_SEND,
+                GraphCapability.TEAMS_CHAT_READ_BASIC,
+            }
+        ),
+        datetime(2026, 10, 31, 12, 0, tzinfo=timezone.utc),
+        OperatorIdentity(
+            object_id=OPERATOR_ID,
+            display_name="Operator Display",
+            user_principal_name="operator@contoso.com",
+            mail=None,
+        ),
+        AuthProvider.DEPLOYMENT,
+    )
+
+
+def _destination(*, upn: str = "coworker@contoso.com") -> TeamsDestination:
+    return TeamsDestination(
+        kind=TeamsDestinationKind.VERIFIED_COWORKER_ONE_TO_ONE,
+        chat_id="19:peer@thread.v2",
+        tenant_id=TENANT,
+        operator_object_id=OPERATOR_ID,
+        label="Verified coworker one-to-one chat",
+        verification_summary="verified",
+        peer_object_id=PEER_ID,
+        peer_user_principal_name=upn,
+        peer_display_name="Coworker Display",
+    )
+
+
+def _dialog_text(dialog: TeamsCardTestConfirmDialog) -> str:
+    parts: list[str] = [dialog.windowTitle()]
+    for label in dialog.findChildren(QLabel):
+        parts.append(label.text())
+    for button in dialog.findChildren(QPushButton):
+        parts.append(button.text())
+    return "\n".join(parts)
+
+
+def test_confirm_dialog_shows_operator_and_recipient(qapp) -> None:
+    dialog = TeamsCardTestConfirmDialog(
+        session=_session(),
+        destination=_destination(),
+    )
+    text = _dialog_text(dialog)
+    assert "Operator Display" in text
+    assert "operator@contoso.com" in text
+    assert "Coworker Display" in text
+    assert "coworker@contoso.com" in text
+    assert "Verified 1:1 Teams chat" in text
+    assert "Synthetic test only" in text
+    assert SECRET_TAP not in text
+    assert dialog._cancel_button.isDefault()
+    assert not dialog._send_button.isDefault()
+    dialog.close()
+
+
+def test_confirm_dialog_long_upn_visible(qapp) -> None:
+    dialog = TeamsCardTestConfirmDialog(
+        session=_session(),
+        destination=_destination(upn=LONG_UPN),
+    )
+    assert LONG_UPN in _dialog_text(dialog)
+    dialog.close()
+
+
+def test_confirm_cancel_via_button(qapp) -> None:
+    dialog = TeamsCardTestConfirmDialog(
+        session=_session(),
+        destination=_destination(),
+    )
+    dialog._cancel_button.click()
+    qapp.processEvents()
+    assert dialog.result() == QDialog.DialogCode.Rejected
+
+
+def test_confirm_escape_rejects(qapp) -> None:
+    dialog = TeamsCardTestConfirmDialog(
+        session=_session(),
+        destination=_destination(),
+    )
+    dialog.keyPressEvent(
+        QKeyEvent(
+            QKeyEvent.Type.KeyPress,
+            int(Qt.Key.Key_Escape),
+            Qt.KeyboardModifier.NoModifier,
+        )
+    )
+    assert dialog.result() == QDialog.DialogCode.Rejected
+
+
+def test_confirm_window_close_rejects(qapp) -> None:
+    dialog = TeamsCardTestConfirmDialog(
+        session=_session(),
+        destination=_destination(),
+    )
+    dialog.close()
+    qapp.processEvents()
+    assert dialog.result() == QDialog.DialogCode.Rejected
+
+
+def test_confirm_accept_only_after_send_button(qapp) -> None:
+    dialog = TeamsCardTestConfirmDialog(
+        session=_session(),
+        destination=_destination(),
+    )
+    dialog._confirm_send()
+    assert dialog.result() == QDialog.DialogCode.Accepted
+    assert not dialog._send_button.isEnabled()
+    assert not dialog._cancel_button.isEnabled()
+    dialog._confirm_send()
+    assert dialog.result() == QDialog.DialogCode.Accepted
+
+
+def test_confirm_static_helper(qapp, monkeypatch) -> None:
+    monkeypatch.setattr(
+        TeamsCardTestConfirmDialog,
+        "exec",
+        lambda self: QDialog.DialogCode.Rejected,
+    )
+    assert not TeamsCardTestConfirmDialog.confirm(
+        parent=None,
+        session=_session(),
+        destination=_destination(),
+    )
+
+
+def test_settings_synthetic_send_requires_confirm_accept(qapp, monkeypatch) -> None:
+    from mono365.ui.teams_integration_test_dialog import TeamsIntegrationTestDialog
+
+    service = MagicMock()
+    service.generation = 1
+    service.session = _session()
+    service._auth = MagicMock()
+    controller = TeamsIntegrationController(service)
+    controller._destination = _destination()
+    dialog = TeamsIntegrationTestDialog(controller, _session())
+    calls: list[str] = []
+
+    monkeypatch.setattr(
+        TeamsCardTestConfirmDialog,
+        "confirm",
+        staticmethod(lambda **kwargs: False),
+    )
+    monkeypatch.setattr(
+        controller,
+        "send_synthetic_adaptive_card_test",
+        lambda: calls.append("send"),
+    )
+    dialog._start_synthetic_card_test()
+    assert calls == []
+    dialog.close()
+
+
+def test_settings_synthetic_send_after_confirm(qapp, monkeypatch) -> None:
+    from mono365.ui.teams_integration_test_dialog import TeamsIntegrationTestDialog
+
+    service = MagicMock()
+    service.generation = 1
+    service.session = _session()
+    service._auth = MagicMock()
+    controller = TeamsIntegrationController(service)
+    controller._destination = _destination()
+    dialog = TeamsIntegrationTestDialog(controller, _session())
+    calls: list[str] = []
+
+    monkeypatch.setattr(
+        TeamsCardTestConfirmDialog,
+        "confirm",
+        staticmethod(lambda **kwargs: True),
+    )
+    monkeypatch.setattr(
+        controller,
+        "send_synthetic_adaptive_card_test",
+        lambda: calls.append("send"),
+    )
+    dialog._start_synthetic_card_test()
+    assert calls == ["send"]
+    dialog.close()
+
+
+def test_share_dialog_masks_exact_preview_before_confirm(qapp, monkeypatch) -> None:
+    from mono365.ui.teams_tap_share_dialog import TeamsTapShareDialog
+
+    service = MagicMock()
+    service.generation = 1
+    service.session = _session()
+    service._auth = MagicMock()
+    expires = datetime(2099, 6, 1, tzinfo=timezone.utc)
+    taps = (
+        EphemeralCredential(
+            operation_id="op",
+            target_object_id=PEER_ID,
+            target_upn="user@contoso.com",
+            target_display_name="User",
+            kind=EphemeralCredentialKind.TEMPORARY_ACCESS_PASS,
+            secret_value=SECRET_TAP,
+            expires_at=expires,
+        ),
+    )
+    share = TeamsTapShareDialog(taps, service, _session())
+    share._controller._set_send_state(TapShareSendState.READY)
+    share._controller._destination = _destination()
+    share._show_exact_check.setChecked(True)
+    share._toggle_exact_preview(True)
+    assert SECRET_TAP in share._preview.item(0, 2).text()
+
+    captured: dict[str, bool] = {}
+
+    def fake_confirm(**kwargs) -> bool:
+        captured["during"] = SECRET_TAP not in share._preview.item(0, 2).text()
+        return False
+
+    monkeypatch.setattr(
+        TeamsCardTestConfirmDialog,
+        "confirm",
+        staticmethod(fake_confirm),
+    )
+    share._start_synthetic_card_test()
+    assert captured.get("during") is True
+    assert SECRET_TAP in share._preview.item(0, 2).text()
+    share.close()
+
+
+def test_share_dialog_synthetic_no_send_when_cancelled(qapp, monkeypatch) -> None:
+    from mono365.ui.teams_tap_share_dialog import TeamsTapShareDialog
+
+    service = MagicMock()
+    service.generation = 1
+    service.session = _session()
+    service._auth = MagicMock()
+    expires = datetime(2099, 6, 1, tzinfo=timezone.utc)
+    taps = (
+        EphemeralCredential(
+            operation_id="op",
+            target_object_id=PEER_ID,
+            target_upn="user@contoso.com",
+            target_display_name="User",
+            kind=EphemeralCredentialKind.TEMPORARY_ACCESS_PASS,
+            secret_value=SECRET_TAP,
+            expires_at=expires,
+        ),
+    )
+    share = TeamsTapShareDialog(taps, service, _session())
+    share._controller._set_send_state(TapShareSendState.READY)
+    share._controller._destination = _destination()
+    calls: list[str] = []
+
+    monkeypatch.setattr(
+        TeamsCardTestConfirmDialog,
+        "confirm",
+        staticmethod(lambda **kwargs: False),
+    )
+    monkeypatch.setattr(
+        share._controller,
+        "send_synthetic_adaptive_card_test",
+        lambda: calls.append("send"),
+    )
+    share._start_synthetic_card_test()
+    assert calls == []
+    assert not share._busy
+    share.close()
+
+
+def test_share_dialog_no_duplicate_send_while_busy(qapp, monkeypatch) -> None:
+    from mono365.ui.teams_tap_share_dialog import TeamsTapShareDialog
+
+    service = MagicMock()
+    service.generation = 1
+    service.session = _session()
+    service._auth = MagicMock()
+    expires = datetime(2099, 6, 1, tzinfo=timezone.utc)
+    taps = (
+        EphemeralCredential(
+            operation_id="op",
+            target_object_id=PEER_ID,
+            target_upn="user@contoso.com",
+            target_display_name="User",
+            kind=EphemeralCredentialKind.TEMPORARY_ACCESS_PASS,
+            secret_value=SECRET_TAP,
+            expires_at=expires,
+        ),
+    )
+    share = TeamsTapShareDialog(taps, service, _session())
+    share._controller._set_send_state(TapShareSendState.READY)
+    share._controller._destination = _destination()
+    calls: list[str] = []
+
+    monkeypatch.setattr(
+        TeamsCardTestConfirmDialog,
+        "confirm",
+        staticmethod(lambda **kwargs: True),
+    )
+    monkeypatch.setattr(
+        share._controller,
+        "send_synthetic_adaptive_card_test",
+        lambda: calls.append("send"),
+    )
+    share._set_busy(True, "busy")
+    share._start_synthetic_card_test()
+    assert calls == []
+    share.close()

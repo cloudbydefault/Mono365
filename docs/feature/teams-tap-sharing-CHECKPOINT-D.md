@@ -48,6 +48,14 @@ Output:
 
 `docs/feature/teams-tap-sharing-checkpoint-d/adaptive-card-mockup.json` — JSON built from synthetic credentials for local inspection only.
 
+Synthetic card confirmation screenshot:
+
+```bash
+PYTHONPATH=. QT_QPA_PLATFORM=offscreen python3 scripts/capture_teams_card_test_confirm_dialog.py
+```
+
+Output: `docs/feature/teams-tap-sharing-checkpoint-d/teams-card-test-confirm-dialog-*.png`
+
 ## Tests
 
 `tests/test_teams_tap_adaptive_card.py` — schema, Graph body, pairing, escaping, size limits, synthetic mode, no double POST, cleanup compatibility.

@@ -26,7 +26,6 @@ from mono365.actions.ephemeral import EphemeralCredential
 from mono365.graph.models import GraphSession
 from mono365.graph.session import GraphSessionService
 from mono365.teams.discovery import TeamsDestinationDiscoveryResult, TeamsDestinationDiscoveryStatus
-from mono365.teams.tap_card import format_synthetic_adaptive_card_test_confirmation
 from mono365.teams.tap_message import preview_rows, shareable_tap_credentials
 from mono365.teams.tap_cleanup import cleanup_retry_eligible
 from mono365.teams.tap_cleanup_models import (
@@ -39,6 +38,7 @@ from mono365.teams.tap_presentation import TapTeamsPresentationFormat
 from mono365.teams.tap_validation import TapShareValidationError, validate_taps_for_teams_send
 from mono365.teams.tap_sharing import TeamsTapShareSendResult
 from mono365.teams.tap_sharing_policy import evaluate_tap_sharing_authorization
+from mono365.ui.teams_card_test_confirm_dialog import TeamsCardTestConfirmDialog
 from mono365.ui.teams_tap_share_confirm_dialog import TeamsTapShareConfirmDialog
 from mono365.ui.teams_tap_share_state import TapShareSendState, TeamsTapShareController
 from mono365.ui.tap_cleanup_registration import TapCleanupRegistrationNotifier
@@ -212,6 +212,21 @@ class TeamsTapShareDialog(QDialog):
         if isinstance(notifier, TapCleanupRegistrationNotifier):
             notifier.notify_schedule_registered()
 
+    def _confirm_synthetic_card_test(self, destination) -> bool:
+        restored_exact = False
+        if self._show_exact:
+            self._show_exact_check.setChecked(False)
+            restored_exact = True
+        try:
+            return TeamsCardTestConfirmDialog.confirm(
+                parent=self,
+                session=self._session,
+                destination=destination,
+            )
+        finally:
+            if restored_exact:
+                self._show_exact_check.setChecked(True)
+
     def _on_format_changed(self, index: int) -> None:
         self._controller.set_presentation_format(
             TapTeamsPresentationFormat.from_combo_index(index)
@@ -225,22 +240,8 @@ class TeamsTapShareDialog(QDialog):
         ):
             return
         destination = self._controller.verified_destination
-        operator = self._session.operator
-        participants = destination.participant_summary(
-            operator_display_name=operator.display_name if operator else None,
-            operator_upn=operator.user_principal_name if operator else None,
-        )
-        confirm = QMessageBox.question(
-            self,
-            "Send synthetic Adaptive Card test",
-            format_synthetic_adaptive_card_test_confirmation(
-                destination_label=destination.display_label(),
-                participant_summary=participants,
-            ),
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
-        )
-        if confirm is not QMessageBox.StandardButton.Yes:
+        assert destination is not None
+        if not self._confirm_synthetic_card_test(destination):
             return
         self._set_busy(True, "Sending synthetic Adaptive Card test message…")
         try:

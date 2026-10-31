@@ -31,8 +31,8 @@ from mono365.teams.discovery import (
 )
 from mono365.teams.integration import TeamsCheckpointSendResult
 from mono365.teams.messaging import CHECKPOINT_A_TEST_MESSAGE
-from mono365.teams.tap_card import format_synthetic_adaptive_card_test_confirmation
 from mono365.teams.tap_sharing import TeamsTapShareSendResult
+from mono365.ui.teams_card_test_confirm_dialog import TeamsCardTestConfirmDialog
 from mono365.ui.teams_integration_state import (
     TeamsDiscoveryMode,
     TeamsIntegrationController,
@@ -248,22 +248,11 @@ class TeamsIntegrationTestDialog(QDialog):
             return
         destination = self._controller.verified_destination
         assert destination is not None
-        operator = self._session.operator
-        participant_text = destination.participant_summary(
-            operator_display_name=operator.display_name if operator else None,
-            operator_upn=operator.user_principal_name if operator else None,
-        )
-        confirm = QMessageBox.question(
-            self,
-            "Send synthetic Adaptive Card test",
-            format_synthetic_adaptive_card_test_confirmation(
-                destination_label=destination.display_label(),
-                participant_summary=participant_text,
-            ),
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
-        )
-        if confirm is not QMessageBox.StandardButton.Yes:
+        if not TeamsCardTestConfirmDialog.confirm(
+            parent=self,
+            session=self._session,
+            destination=destination,
+        ):
             return
         self._set_busy(True, "Sending synthetic Adaptive Card test message…")
         try:
