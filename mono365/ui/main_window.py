@@ -2978,7 +2978,13 @@ class MainWindow(QMainWindow):
             self._tools_view.compare_groups_view.invalidate_after_copy_execution()
         self._mark_workflow_completed(outcome.plan.action_id)
         self._refresh_action_center()
-        self._activity_view.refresh()
+        try:
+            self._activity_view.refresh()
+        except Exception:
+            logger.warning(
+                "Activity history refresh failed after action execution",
+                exc_info=True,
+            )
         if (
             outcome.plan.action_id in STUDIO_EXCHANGE_ACTION_IDS
             and self._studio_owns_operation(outcome.plan.operation_id)
