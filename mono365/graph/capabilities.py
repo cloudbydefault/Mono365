@@ -126,6 +126,12 @@ OPTIONAL_ADVANCED_OFFBOARDING_CAPABILITIES = frozenset(
         GraphCapability.ROLE_ELIGIBILITY_READWRITE,
     }
 )
+OPTIONAL_DELETE_USERS_CAPABILITIES = frozenset(
+    {
+        GraphCapability.USER_DELETE,
+        GraphCapability.PRIVILEGED_GROUP_ELIGIBILITY_READ,
+    }
+)
 OPTIONAL_TEAMS_CAPABILITIES = frozenset(
     {
         GraphCapability.TEAMS_CHAT_MESSAGE_SEND,
@@ -193,6 +199,18 @@ def scopes_for(capabilities: set[GraphCapability] | frozenset[GraphCapability]) 
         _SCOPES[capability]
         for capability in GraphCapability
         if capability in capabilities
+    )
+
+
+def missing_delegated_permissions_message(
+    missing: frozenset[GraphCapability],
+) -> str:
+    if not missing:
+        return "Required action permissions are not available."
+    scope_names = sorted({scope_for(capability) for capability in missing})
+    return (
+        "Required action permissions are not available: "
+        + ", ".join(scope_names)
     )
 
 

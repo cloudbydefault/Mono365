@@ -132,7 +132,7 @@ from mono365.actions.tap_config import TapOptions
 from mono365.actions.resolution import resolve_manual_users
 from mono365.actions.user_policy import revoke_sessions_block_reason
 from mono365.actions.targets import ActionTarget, ActionTargetOrigin
-from mono365.graph.capabilities import GraphCapability
+from mono365.graph.capabilities import GraphCapability, missing_delegated_permissions_message
 from mono365.graph.devices import GraphDevices
 from mono365.graph.models import (
     GraphSession,
@@ -554,7 +554,7 @@ class ActionEngine:
         if missing:
             blocked = ActionPreflight(
                 ready_for_preview=False,
-                blocked_reason="Required action permissions are not available.",
+                blocked_reason=missing_delegated_permissions_message(missing),
                 missing_capabilities=missing,
             )
             return plan.with_status(ActionStatus.BLOCKED), blocked
@@ -1207,6 +1207,7 @@ def _preview_targets(
 ) -> tuple[ActionPlanTarget, ...]:
     preview: list[ActionPlanTarget] = []
     operator_id = session.operator.object_id if session.operator else ""
+    permission_block_reason = missing_delegated_permissions_message(missing_capabilities)
     for item in plan.targets:
         target = item.target
         if plan.action_id in {
@@ -1224,7 +1225,7 @@ def _preview_targets(
                         live_state=_live_state(target),
                         current_state=item.current_state,
                         planned_change=item.planned_change,
-                        block_reason="Required action permissions are not available.",
+                        block_reason=permission_block_reason,
                         warnings=item.warnings,
                     )
                 )
@@ -1276,7 +1277,7 @@ def _preview_targets(
                         live_state=_live_state(target),
                         current_state=item.current_state,
                         planned_change=item.planned_change,
-                        block_reason="Required action permissions are not available.",
+                        block_reason=permission_block_reason,
                         warnings=item.warnings,
                     )
                 )
@@ -1288,7 +1289,7 @@ def _preview_targets(
                         live_state=_live_state(target),
                         current_state="—",
                         planned_change=_planned_change(plan.action_id),
-                        block_reason="Required action permissions are not available.",
+                        block_reason=permission_block_reason,
                     )
                 )
             continue
