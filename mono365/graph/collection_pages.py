@@ -44,6 +44,7 @@ def fetch_collection_pages(
     """Return collected rows and whether pagination completed within the page limit."""
     safe_path = "/" + path.lstrip("/")
     items: list[dict[str, object]] = []
+    visited_paths: set[str] = {safe_path}
     pages = 0
     while True:
         pages += 1
@@ -66,12 +67,22 @@ def fetch_collection_pages(
                 if not isinstance(entry, dict):
                     return tuple(items), False
                 items.append(entry)
-        else:
-            values = payload.get("value")
-            if isinstance(values, list):
-                for entry in values:
-                    if isinstance(entry, dict):
-                        items.append(entry)
+            try:
+                next_path = _strict_collection_next_path(payload)
+            except _StrictPaginationError:
+                return tuple(items), False
+            if next_path is None:
+                return tuple(items), True
+            if next_path in visited_paths:
+                return tuple(items), False
+            visited_paths.add(next_path)
+            safe_path = next_path
+            continue
+        values = payload.get("value") if isinstance(payload, dict) else None
+        if isinstance(values, list):
+            for entry in values:
+                if isinstance(entry, dict):
+                    items.append(entry)
         next_link = payload.get("@odata.nextLink") if isinstance(payload, dict) else None
         if not isinstance(next_link, str) or not next_link:
             return tuple(items), True
@@ -79,3 +90,22 @@ def fetch_collection_pages(
             safe_path = graph_path_from_next_link(next_link)
         except ValueError:
             return tuple(items), False
+
+
+def _strict_collection_next_path(payload: dict[str, object]) -> str | None:
+    """Return the next Graph path, or None when pagination is complete."""
+
+    if "@odata.nextLink" not in payload:
+        return None
+    raw = payload["@odata.nextLink"]
+    if not isinstance(raw, str) or not raw.strip():
+        raise _StrictPaginationError()
+    try:
+        return graph_path_from_next_link(raw.strip())
+    except ValueError as error:
+        raise _StrictPaginationError() from error
+
+
+class _StrictPaginationError(Exception):
+    """Strict collection pagination could not continue safely."""
+

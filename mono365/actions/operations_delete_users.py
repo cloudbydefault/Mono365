@@ -29,6 +29,10 @@ _VERIFICATION_UNAVAILABLE = (
     "Graph accepted deletion (HTTP 204), but follow-up verification against "
     "active users was unavailable. Confirm the account in Microsoft Entra admin center."
 )
+_VERIFICATION_PARSE_FAILURE = (
+    "Graph accepted deletion (HTTP 204), but verification could not be completed "
+    "due to an unexpected response. Confirm the account in Microsoft Entra admin center."
+)
 
 
 def execute_delete_user(
@@ -99,7 +103,7 @@ def _verify_after_accepted(
     pre_state: str,
     requested_change: str,
 ) -> ActionTargetResult:
-    verified = _user_absent_from_active_directory(target, users)
+    verified, verification_note = _user_absent_from_active_directory(target, users)
     if verified is True:
         return ActionTargetResult(
             target=target,
@@ -120,6 +124,7 @@ def _verify_after_accepted(
             requested_change=requested_change,
             safe_error=f"{_ACCEPTED_DETAIL} {RECOVERY_GUIDANCE}",
         )
+    message = verification_note or _VERIFICATION_UNAVAILABLE
     return ActionTargetResult(
         target=target,
         outcome=TargetOutcome.SUCCEEDED,
@@ -127,7 +132,7 @@ def _verify_after_accepted(
         request_id=request_id,
         pre_state=pre_state,
         requested_change=requested_change,
-        safe_error=f"{_VERIFICATION_UNAVAILABLE} {RECOVERY_GUIDANCE}",
+        safe_error=f"{message} {RECOVERY_GUIDANCE}",
     )
 
 
@@ -153,17 +158,21 @@ def _uncertain_after_ambiguity(
 def _user_absent_from_active_directory(
     target: ActionTarget,
     users: GraphUsers,
-) -> bool | None:
+) -> tuple[bool | None, str | None]:
     assert target.object_id is not None
     try:
         users.get(target.object_id)
     except GraphNotFoundError:
-        return True
+        return True, None
     except GraphNetworkError:
-        return None
+        return None, _VERIFICATION_UNAVAILABLE
+    except GraphPermissionError:
+        return None, _VERIFICATION_UNAVAILABLE
     except GraphRequestError:
-        return None
-    return False
+        return None, _VERIFICATION_UNAVAILABLE
+    except (ValueError, TypeError):
+        return None, _VERIFICATION_PARSE_FAILURE
+    return False, None
 
 
 def _failed(

@@ -107,3 +107,10 @@ Tests: `tests/test_delete_users_safety_f12.py`.
 - Delete protection uses `strict_collection=True` via `mono365/graph/user_delete_discovery_read.py` (malformed or missing `value`, bad rows, bad nextLink → fail closed).
 
 Tests: `tests/test_delete_users_safety_f13.py`.
+
+## F.1.4 strict nextLink and verification parse guard (PR #59)
+
+- Strict mode rejects present-but-invalid `@odata.nextLink` (null, empty, wrong type, bad URL, loops); absent property still means complete.
+- Post-204 verification `ValueError` / `TypeError` → Succeeded / Acknowledged with parse-failure wording (never verified absent).
+
+Tests: `tests/test_delete_users_safety_f14.py`.
