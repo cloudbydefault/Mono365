@@ -54,7 +54,7 @@ Synthetic card confirmation screenshot:
 PYTHONPATH=. QT_QPA_PLATFORM=offscreen python3 scripts/capture_teams_card_test_confirm_dialog.py
 ```
 
-Output: `docs/feature/teams-tap-sharing-checkpoint-d/teams-card-test-confirm-dialog-*.png`
+Output: `docs/feature/teams-tap-sharing-checkpoint-d/teams-card-test-confirm-dialog-560x320*.png`
 
 ## Tests
 

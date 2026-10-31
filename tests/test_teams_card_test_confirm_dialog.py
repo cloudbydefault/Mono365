@@ -11,7 +11,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pytest
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QKeyEvent
-from PyQt6.QtWidgets import QApplication, QDialog, QLabel, QPushButton
+from PyQt6.QtWidgets import QApplication, QDialog, QLabel, QPlainTextEdit, QPushButton
 
 from mono365.actions.ephemeral import EphemeralCredential, EphemeralCredentialKind
 from mono365.graph.auth_mode import AuthProvider
@@ -79,6 +79,8 @@ def _dialog_text(dialog: TeamsCardTestConfirmDialog) -> str:
     parts: list[str] = [dialog.windowTitle()]
     for label in dialog.findChildren(QLabel):
         parts.append(label.text())
+    for field in dialog.findChildren(QPlainTextEdit):
+        parts.append(field.toPlainText())
     for button in dialog.findChildren(QPushButton):
         parts.append(button.text())
     return "\n".join(parts)
@@ -107,7 +109,41 @@ def test_confirm_dialog_long_upn_visible(qapp) -> None:
         session=_session(),
         destination=_destination(upn=LONG_UPN),
     )
-    assert LONG_UPN in _dialog_text(dialog)
+    assert LONG_UPN in dialog._recipient_identity.toPlainText()
+    dialog.close()
+
+
+EXTREME_UPN = (
+    "first.last.middle.segment.with.many.dots."
+    "aaaaaaaaaaaaaaaaaaaaaaaa@subdomain."
+    "verylongdomainlabel.contoso.com"
+)
+
+
+def test_confirm_dialog_compact_default_size(qapp) -> None:
+    dialog = TeamsCardTestConfirmDialog(
+        session=_session(),
+        destination=_destination(),
+    )
+    dialog.show()
+    qapp.processEvents()
+    assert dialog.height() <= 360
+    assert dialog.sizeHint().height() <= 380
+    dialog.close()
+
+
+def test_confirm_dialog_long_upn_wraps_without_horizontal_scroll(qapp) -> None:
+    dialog = TeamsCardTestConfirmDialog(
+        session=_session(),
+        destination=_destination(upn=EXTREME_UPN),
+    )
+    dialog.resize(560, 320)
+    dialog.show()
+    qapp.processEvents()
+    field = dialog._recipient_identity
+    assert EXTREME_UPN in field.toPlainText()
+    assert field.document().blockCount() >= 2
+    assert field.horizontalScrollBar().maximum() == 0
     dialog.close()
 
 

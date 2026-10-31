@@ -7,9 +7,12 @@ from PyQt6.QtGui import QKeyEvent
 from PyQt6.QtWidgets import (
     QDialog,
     QFormLayout,
+    QFrame,
     QHBoxLayout,
     QLabel,
+    QPlainTextEdit,
     QPushButton,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -18,6 +21,9 @@ from mono365.graph.models import GraphSession
 from mono365.teams.destination import TeamsDestination, TeamsDestinationKind
 from mono365.ui.theme import COLORS
 from mono365.ui.widgets.icons import icon_registry
+
+_IDENTITY_FIELD_MIN_HEIGHT = 36
+_IDENTITY_FIELD_MAX_HEIGHT = 120
 
 
 class TeamsCardTestConfirmDialog(QDialog):
@@ -33,8 +39,8 @@ class TeamsCardTestConfirmDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("Send Teams test card")
         self.setModal(True)
-        self.resize(560, 440)
-        self.setMinimumSize(480, 380)
+        self.resize(560, 320)
+        self.setMinimumSize(480, 280)
         self._submitted = False
 
         operator = session.operator
@@ -45,8 +51,8 @@ class TeamsCardTestConfirmDialog(QDialog):
         destination_type = _destination_type_label(destination.kind)
 
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(20, 20, 20, 16)
-        outer.setSpacing(14)
+        outer.setContentsMargins(20, 18, 20, 14)
+        outer.setSpacing(12)
 
         header_row = QHBoxLayout()
         header_row.setSpacing(12)
@@ -72,16 +78,13 @@ class TeamsCardTestConfirmDialog(QDialog):
         form = QFormLayout(identity)
         form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
         form.setFormAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
-        form.setVerticalSpacing(10)
+        form.setVerticalSpacing(8)
         form.setHorizontalSpacing(12)
-        form.addRow(
-            _field_label("Sending as"),
-            _identity_value(operator_name, operator_upn),
-        )
-        form.addRow(
-            _field_label("Teams recipient"),
-            _identity_value(recipient_name, recipient_upn),
-        )
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        self._operator_identity = _identity_field(operator_name, operator_upn)
+        self._recipient_identity = _identity_field(recipient_name, recipient_upn)
+        form.addRow(_field_label("Sending as"), self._operator_identity)
+        form.addRow(_field_label("Teams recipient"), self._recipient_identity)
         form.addRow(
             _field_label("Destination type"),
             _wrap_label(destination_type),
@@ -95,7 +98,6 @@ class TeamsCardTestConfirmDialog(QDialog):
         security.setObjectName("Muted")
         security.setWordWrap(True)
         outer.addWidget(security)
-        outer.addStretch(1)
 
         footer = QHBoxLayout()
         footer.addStretch(1)
@@ -113,6 +115,16 @@ class TeamsCardTestConfirmDialog(QDialog):
         self._send_button.setDefault(False)
         self._send_button.setAutoDefault(False)
         self._cancel_button.setFocus(Qt.FocusReason.OtherFocusReason)
+        self._fit_identity_field_heights()
+
+    def _fit_identity_field_heights(self) -> None:
+        content_width = max(self.width() - 180, 280)
+        for field in (self._operator_identity, self._recipient_identity):
+            _resize_identity_field(field, width=content_width)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._fit_identity_field_heights()
 
     def _confirm_send(self) -> None:
         if self._submitted:
@@ -164,8 +176,34 @@ def _wrap_label(text: str) -> QLabel:
     return label
 
 
-def _identity_value(display_name: str, upn: str) -> QLabel:
-    label = QLabel(f"{display_name}\n{upn}")
-    label.setWordWrap(True)
-    label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-    return label
+def _identity_field(display_name: str, upn: str) -> QPlainTextEdit:
+    field = QPlainTextEdit()
+    field.setReadOnly(True)
+    field.setPlainText(f"{display_name}\n{upn}")
+    field.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
+    field.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+    field.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+    field.setFrameShape(QFrame.Shape.NoFrame)
+    field.setObjectName("Muted")
+    field.setTabChangesFocus(False)
+    field.setTextInteractionFlags(
+        Qt.TextInteractionFlag.TextSelectableByMouse
+        | Qt.TextInteractionFlag.TextBrowserInteraction
+    )
+    field.setSizePolicy(
+        QSizePolicy.Policy.Expanding,
+        QSizePolicy.Policy.Minimum,
+    )
+    field.document().setDocumentMargin(0)
+    return field
+
+
+def _resize_identity_field(field: QPlainTextEdit, *, width: int) -> None:
+    field.document().setTextWidth(float(width))
+    doc_height = int(field.document().size().height()) + 6
+    field.setFixedHeight(
+        min(
+            max(doc_height, _IDENTITY_FIELD_MIN_HEIGHT),
+            _IDENTITY_FIELD_MAX_HEIGHT,
+        )
+    )

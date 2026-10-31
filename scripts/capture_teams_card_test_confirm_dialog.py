@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Screenshot synthetic Teams Adaptive Card confirmation dialog (Checkpoint D.2)."""
+"""Screenshot synthetic Teams Adaptive Card confirmation dialog (Checkpoint D)."""
 
 from __future__ import annotations
 
@@ -66,6 +66,19 @@ def _destination(*, long_upn: bool = False) -> TeamsDestination:
     )
 
 
+def _capture(dialog: TeamsCardTestConfirmDialog, app: QApplication, target: Path) -> None:
+    dialog.setFixedWidth(560)
+    dialog.adjustSize()
+    height = max(dialog.sizeHint().height(), 280)
+    dialog.setFixedSize(560, min(height, 420))
+    dialog.show()
+    app.processEvents()
+    pixmap = dialog.grab()
+    pixmap.save(str(target), "PNG")
+    print(f"{target.name} {pixmap.width()}x{pixmap.height()}")
+    dialog.close()
+
+
 def main() -> int:
     OUT.mkdir(parents=True, exist_ok=True)
     app = QApplication.instance() or QApplication(sys.argv)
@@ -73,19 +86,22 @@ def main() -> int:
     configure_application_icon(app)
     apply_theme(app)
 
-    for suffix, long_upn in (("560x440", False), ("560x520-long-upn", True)):
-        dialog = TeamsCardTestConfirmDialog(
+    _capture(
+        TeamsCardTestConfirmDialog(
             session=_session(),
-            destination=_destination(long_upn=long_upn),
-        )
-        if long_upn:
-            dialog.resize(560, 520)
-        dialog.show()
-        app.processEvents()
-        target = OUT / f"teams-card-test-confirm-dialog-{suffix}.png"
-        dialog.grab().save(str(target), "PNG")
-        print(target.name)
-        dialog.close()
+            destination=_destination(long_upn=False),
+        ),
+        app,
+        OUT / "teams-card-test-confirm-dialog-560x320.png",
+    )
+    _capture(
+        TeamsCardTestConfirmDialog(
+            session=_session(),
+            destination=_destination(long_upn=True),
+        ),
+        app,
+        OUT / "teams-card-test-confirm-dialog-560x320-long-upn.png",
+    )
     return 0
 
 
