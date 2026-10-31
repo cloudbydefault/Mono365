@@ -144,6 +144,21 @@ def test_normal_recipient_upn_visible_without_scrolling(qapp) -> None:
     dialog.close()
 
 
+SCREENSHOT_LONG_UPN_SUFFIX = ".com"
+
+
+def test_normal_upn_renders_on_single_wrapped_line(qapp) -> None:
+    dialog = TeamsCardTestConfirmDialog(
+        session=_session(),
+        destination=_destination(),
+    )
+    _show_dialog(dialog, qapp)
+    display = dialog._recipient_upn_field
+    assert display.wrapped_line_count() == 1
+    assert display.content_fits_without_vertical_scroll()
+    dialog.close()
+
+
 def test_confirm_dialog_long_upn_visible(qapp) -> None:
     dialog = TeamsCardTestConfirmDialog(
         session=_session(),
@@ -151,8 +166,10 @@ def test_confirm_dialog_long_upn_visible(qapp) -> None:
     )
     _show_dialog(dialog, qapp)
     display = dialog._recipient_upn_field
-    width = _layout_width(dialog)
     assert display.upn_text() == LONG_UPN
+    assert display.wrapped_line_count() >= 2
+    assert display.final_characters_render_after_first_line(char_count=3)
+    assert display.suffix_starts_after_first_line(SCREENSHOT_LONG_UPN_SUFFIX)
     assert display.content_fits_without_vertical_scroll()
     dialog.close()
 
@@ -173,7 +190,9 @@ def test_long_recipient_upn_wraps_and_is_fully_inspectable(qapp) -> None:
     display = dialog._recipient_upn_field
     width = _layout_width(dialog)
     assert display.upn_text() == EXTREME_UPN
-    assert display.content_height_for_width(layout_width=width) > 24
+    assert display.wrapped_line_count() >= 2
+    assert display.final_characters_render_after_first_line(char_count=3)
+    assert display.suffix_starts_after_first_line(".contoso.com")
     assert display.content_fits_without_vertical_scroll()
     bar = display._scroll.verticalScrollBar()
     bar.setValue(bar.maximum())

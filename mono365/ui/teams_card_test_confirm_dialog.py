@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QKeyEvent
+from PyQt6.QtGui import QKeyEvent, QTextOption
 from PyQt6.QtWidgets import (
     QDialog,
     QFormLayout,
+    QFrame,
     QHBoxLayout,
     QLabel,
+    QPlainTextEdit,
     QPushButton,
     QScrollArea,
     QVBoxLayout,
@@ -32,56 +34,119 @@ class UpnReadonlyDisplay(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
-        self._label = QLabel(upn)
-        self._label.setObjectName("Muted")
-        self._label.setWordWrap(True)
-        self._label.setTextInteractionFlags(
-            Qt.TextInteractionFlag.TextSelectableByMouse
+        self._field = QPlainTextEdit()
+        self._field.setReadOnly(True)
+        self._field.setPlainText(upn)
+        self._field.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
+        self._field.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
         )
+        self._field.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._field.setFrameShape(QFrame.Shape.NoFrame)
+        self._field.setObjectName("Muted")
+        self._field.setTabChangesFocus(False)
+        self._field.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+            | Qt.TextInteractionFlag.TextBrowserInteraction
+        )
+        option = QTextOption()
+        option.setWrapMode(QTextOption.WrapMode.WrapAnywhere)
+        self._field.document().setDefaultTextOption(option)
+        self._field.document().setDocumentMargin(0)
         self._scroll = QScrollArea()
-        self._scroll.setWidget(self._label)
-        self._scroll.setWidgetResizable(True)
+        self._scroll.setWidget(self._field)
+        self._scroll.setWidgetResizable(False)
         self._scroll.setFrameShape(QScrollArea.Shape.NoFrame)
         self._scroll.setHorizontalScrollBarPolicy(
             Qt.ScrollBarPolicy.ScrollBarAlwaysOff
         )
         self._scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         layout.addWidget(self._scroll)
+        self._layout_width = 280
 
     def upn_text(self) -> str:
-        return self._label.text()
+        return self._field.toPlainText()
 
-    def _measure(self, *, layout_width: int) -> int:
+    def _apply_layout_width(self, *, layout_width: int) -> None:
         width = max(layout_width, 200)
-        self._label.setMaximumWidth(width)
-        self._label.ensurePolished()
-        metrics = self._label.fontMetrics()
-        wrapped = self._label.heightForWidth(width)
-        if wrapped <= 0:
-            wrapped = metrics.height()
-        text_width = metrics.horizontalAdvance(self._label.text())
-        if text_width > width:
-            line_count = max(2, (text_width + width - 1) // width)
-            wrapped = max(wrapped, line_count * metrics.lineSpacing())
-        return wrapped + _UPN_DISPLAY_PADDING
+        self._layout_width = width
+        self._field.setFixedWidth(width)
+        self._field.document().setTextWidth(float(width))
+
+    def _ensure_block_layout(self) -> None:
+        block = self._field.document().firstBlock()
+        layout = self._field.document().documentLayout()
+        if hasattr(layout, "ensureBlockLayout"):
+            layout.ensureBlockLayout(block)
+
+    def _document_height(self) -> int:
+        self._ensure_block_layout()
+        return int(self._field.document().size().height()) + _UPN_DISPLAY_PADDING
+
+    def wrapped_line_count(self) -> int:
+        block = self._field.document().firstBlock()
+        layout = block.layout()
+        if layout is None:
+            return 1
+        return max(1, layout.lineCount())
+
+    def _line_number_for_position(self, position: int) -> int | None:
+        self._ensure_block_layout()
+        block = self._field.document().firstBlock()
+        layout = block.layout()
+        if layout is None:
+            return None
+        line = layout.lineForTextPosition(position)
+        if not line.isValid():
+            return None
+        return line.lineNumber()
+
+    def suffix_starts_after_first_line(self, suffix: str) -> bool:
+        text = self._field.toPlainText()
+        if suffix not in text:
+            return False
+        position = text.rindex(suffix)
+        line_number = self._line_number_for_position(position)
+        if line_number is None:
+            return False
+        return line_number >= 1
+
+    def final_characters_render_after_first_line(self, *, char_count: int = 1) -> bool:
+        text = self.upn_text()
+        if not text or char_count < 1:
+            return False
+        char_count = min(char_count, len(text))
+        position = len(text) - char_count
+        line_number = self._line_number_for_position(position)
+        if line_number is None:
+            return False
+        return line_number >= 1
 
     def refit(self, *, layout_width: int) -> None:
-        needed = self._measure(layout_width=layout_width)
+        self._apply_layout_width(layout_width=layout_width)
+        needed = self._document_height()
         if needed <= _UPN_SCROLL_VIEWPORT_MAX:
             self._scroll.setVerticalScrollBarPolicy(
                 Qt.ScrollBarPolicy.ScrollBarAlwaysOff
             )
+            self._field.setVerticalScrollBarPolicy(
+                Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+            )
             self._scroll.setFixedHeight(needed)
-            self._label.setMinimumHeight(needed - _UPN_DISPLAY_PADDING)
+            self._field.setFixedHeight(max(needed - _UPN_DISPLAY_PADDING, 1))
             return
         self._scroll.setVerticalScrollBarPolicy(
             Qt.ScrollBarPolicy.ScrollBarAsNeeded
         )
+        self._field.setVerticalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded
+        )
         self._scroll.setFixedHeight(_UPN_SCROLL_VIEWPORT_MAX)
-        self._label.setMinimumHeight(needed - _UPN_DISPLAY_PADDING)
+        self._field.setFixedHeight(max(needed - _UPN_DISPLAY_PADDING, 1))
 
     def content_height_for_width(self, *, layout_width: int) -> int:
-        return self._measure(layout_width=layout_width)
+        self._apply_layout_width(layout_width=layout_width)
+        return self._document_height()
 
     def content_fits_without_vertical_scroll(self) -> bool:
         return self._scroll.verticalScrollBar().maximum() == 0
