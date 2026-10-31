@@ -110,6 +110,7 @@ def _tap(
     )
 
 
+def test_adaptive_card_schema_and_graph_attachment_body() -> None:
     card = build_tap_adaptive_card((_tap(),))
     assert card["type"] == "AdaptiveCard"
     assert card["version"] == ADAPTIVE_CARD_VERSION
@@ -123,6 +124,28 @@ def _tap(
     assert parsed["type"] == "AdaptiveCard"
 
 
+def _recipient_section_json(card: dict, *, recipient_index: int) -> str:
+    body = card["body"]
+    start: int | None = None
+    for index, block in enumerate(body):
+        text = block.get("text")
+        if isinstance(text, str) and text.startswith(f"{recipient_index} · "):
+            start = index
+            break
+    if start is None:
+        raise AssertionError(f"Missing section heading for recipient {recipient_index}")
+    end = len(body)
+    for index in range(start + 1, len(body)):
+        text = body[index].get("text")
+        if text == "Confidential credential — do not forward.":
+            end = index
+            break
+        if isinstance(text, str) and text[:1].isdigit() and " · " in text:
+            end = index
+            break
+    return json.dumps(body[start:end])
+
+
 def test_tap_value_and_upn_preserved_in_card() -> None:
     secret = "X9Y8-Z7W6"
     upn = "adele@contoso.com"
@@ -131,6 +154,44 @@ def test_tap_value_and_upn_preserved_in_card() -> None:
     assert secret in serialized
     assert upn in serialized
     assert " " not in secret
+
+
+def test_recipient_headings_numbered_with_middle_dot() -> None:
+    card = build_tap_adaptive_card(
+        (
+            _tap(secret="TAP-AAA", upn="a@contoso.com", name="Adele Vance"),
+            _tap(secret="TAP-BBB", upn="b@contoso.com", name="Alex Wilber"),
+        )
+    )
+    headings = [
+        block["text"]
+        for block in card["body"]
+        if block.get("type") == "TextBlock"
+        and block.get("weight") == "Bolder"
+        and isinstance(block.get("text"), str)
+        and " · " in block["text"]
+    ]
+    assert headings == ["1 · Adele Vance", "2 · Alex Wilber"]
+
+
+def test_upn_tap_pairing_within_each_card_section() -> None:
+    bundle = (
+        _tap(secret="TAP-AAA", upn="a@contoso.com", name="Adele Vance"),
+        _tap(secret="TAP-BBB", upn="b@contoso.com", name="Alex Wilber"),
+    )
+    card = build_tap_adaptive_card(bundle)
+    for index, item in enumerate(bundle, start=1):
+        section = _recipient_section_json(card, recipient_index=index)
+        assert item.target_upn in section
+        assert item.secret_value in section
+        for other_index, other in enumerate(bundle, start=1):
+            if other_index != index:
+                assert other.secret_value not in section
+
+
+def test_tap_with_surrounding_whitespace_rejected() -> None:
+    with pytest.raises(TapAdaptiveCardError, match="whitespace"):
+        build_tap_adaptive_card((_tap(secret="  TAP-TRIM  "),))
 
 
 def test_ten_taps_single_card_with_pairing() -> None:
@@ -148,8 +209,11 @@ def test_ten_taps_single_card_with_pairing() -> None:
     validate_tap_card_graph_payload_size(payload)
     text = json.dumps(card)
     for index, item in enumerate(bundle):
-        assert item.secret_value.strip() in text
+        assert item.secret_value in text
         assert item.target_upn in text
+        section = _recipient_section_json(card, recipient_index=index + 1)
+        assert item.secret_value in section
+        assert item.target_upn in section
 
 
 def test_user_controlled_fields_escaped_in_card_json() -> None:
@@ -299,6 +363,20 @@ def test_share_dialog_defaults_to_standard_message(qapp) -> None:
         dialog._controller.presentation_format
         is TapTeamsPresentationFormat.STANDARD_MESSAGE
     )
+
+
+def test_teams_integration_dialog_exposes_synthetic_card_test(qapp) -> None:
+    from mono365.ui.teams_integration_test_dialog import TeamsIntegrationTestDialog
+    from mono365.ui.teams_integration_state import TeamsIntegrationController
+
+    service = MagicMock()
+    service.generation = 1
+    service.session = _session()
+    service._auth = MagicMock()
+    dialog = TeamsIntegrationTestDialog(TeamsIntegrationController(service), _session())
+    assert dialog._synthetic_card_test.text() == "Send synthetic Adaptive Card test…"
+    assert not dialog._synthetic_card_test.isEnabled()
+    dialog.close()
 
 
 def test_adaptive_card_build_not_logged(caplog) -> None:

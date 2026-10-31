@@ -9,7 +9,6 @@ from typing import Any
 
 from mono365.actions.ephemeral import EphemeralCredential, EphemeralCredentialKind
 from mono365.teams.tap_message import format_datetime_for_display, shareable_tap_credentials
-from mono365.teams.tap_validation import TapShareValidationError
 
 ADAPTIVE_CARD_SCHEMA = "http://adaptivecards.io/schemas/adaptive-card.json"
 ADAPTIVE_CARD_VERSION = "1.2"
@@ -44,13 +43,29 @@ def synthetic_tap_card_test_credentials() -> tuple[EphemeralCredential, ...]:
     )
 
 
+def format_synthetic_adaptive_card_test_confirmation(
+    *,
+    destination_label: str,
+    participant_summary: str,
+) -> str:
+    """Operator-facing confirmation text (no credential values)."""
+
+    return (
+        "Send a clearly labeled synthetic TAP Adaptive Card to the verified "
+        "Teams conversation?\n\n"
+        f"Destination: {destination_label}\n"
+        f"{participant_summary}\n\n"
+        "No real generated TAP credentials are included."
+    )
+
+
 def is_synthetic_tap_card_test_bundle(
     credentials: tuple[EphemeralCredential, ...],
 ) -> bool:
     taps = shareable_tap_credentials(credentials)
     if len(taps) != 1:
         return False
-    secret = taps[0].secret_value.strip()
+    secret = taps[0].secret_value
     return secret.startswith(_SYNTHETIC_TAP_PREFIX)
 
 
@@ -167,9 +182,7 @@ def _credential_card_blocks(
 ) -> list[dict[str, Any]]:
     display_name = _card_text(item.target_display_name or "—")
     upn = _card_text(item.target_upn or "—")
-    tap = item.secret_value.strip()
-    if not tap:
-        raise TapShareValidationError("Each TAP must include a non-empty credential value.")
+    tap = _exact_tap_secret(item.secret_value)
     valid_from = (
         format_datetime_for_display(item.starts_at)
         if item.starts_at is not None
@@ -187,7 +200,7 @@ def _credential_card_blocks(
         if item.is_usable_once is not None
         else "—"
     )
-    heading = display_name if len(shareable_tap_credentials((item,))) == 1 else f"{index}. {display_name}"
+    heading = f"{index} · {display_name}"
     return [
         {
             "type": "TextBlock",
@@ -228,6 +241,17 @@ def _credential_card_blocks(
             ],
         },
     ]
+
+
+def _exact_tap_secret(value: str) -> str:
+    if not value:
+        raise TapAdaptiveCardError("Each TAP must include a non-empty credential value.")
+    if value != value.strip():
+        raise TapAdaptiveCardError(
+            "Temporary Access Pass values with leading or trailing whitespace "
+            "cannot be shared in an Adaptive Card."
+        )
+    return value
 
 
 def _card_text(value: str) -> str:

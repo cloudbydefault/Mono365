@@ -26,6 +26,7 @@ from mono365.actions.ephemeral import EphemeralCredential
 from mono365.graph.models import GraphSession
 from mono365.graph.session import GraphSessionService
 from mono365.teams.discovery import TeamsDestinationDiscoveryResult, TeamsDestinationDiscoveryStatus
+from mono365.teams.tap_card import format_synthetic_adaptive_card_test_confirmation
 from mono365.teams.tap_message import preview_rows, shareable_tap_credentials
 from mono365.teams.tap_cleanup import cleanup_retry_eligible
 from mono365.teams.tap_cleanup_models import (
@@ -232,12 +233,9 @@ class TeamsTapShareDialog(QDialog):
         confirm = QMessageBox.question(
             self,
             "Send synthetic Adaptive Card test",
-            (
-                "Send a clearly labeled synthetic TAP Adaptive Card to the verified "
-                "Teams conversation?\n\n"
-                f"Destination: {destination.display_label()}\n"
-                f"{participants}\n\n"
-                "No real generated TAP credentials are included."
+            format_synthetic_adaptive_card_test_confirmation(
+                destination_label=destination.display_label(),
+                participant_summary=participants,
             ),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,

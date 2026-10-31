@@ -8,7 +8,7 @@ Branch: `feature/teams-tap-card` (draft PR → `feature/teams-tap-sharing`)
 - Up to **10** TAPs in a **single** Graph `chatMessage` with one attachment ID (`Mono365TapShareCard001`).
 - **Standard message** path unchanged (Checkpoint B verified plain-text format).
 - Share dialog **format selector** (default: Standard message).
-- **Synthetic Adaptive Card test** button — fixed synthetic TAP only; no real transmission opt-in; no cleanup scheduling.
+- **Synthetic Adaptive Card test** — fixed synthetic TAP only; no real transmission opt-in; no cleanup scheduling. Available from **Settings → Teams integration test** (verified 1:1 test user) and Share via Teams.
 - Checkpoint **C** cleanup unchanged: one message ID, same soft-delete schedule.
 
 ## Graph payload
@@ -27,7 +27,7 @@ Branch: `feature/teams-tap-card` (draft PR → `feature/teams-tap-sharing`)
 
 ## Local UAT sequence
 
-1. Run synthetic Adaptive Card test from Share via Teams (verified coworker chat).
+1. Run synthetic Adaptive Card test from **Settings → Teams integration test** (verify one-to-one test user UPN) or Share via Teams.
 2. Confirm rendering in Teams web/desktop.
 3. Optionally send real TAPs using **Rich card** with transmission opt-in (organizational approval required).
 
