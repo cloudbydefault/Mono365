@@ -33,6 +33,7 @@ from mono365.teams.discovery import TeamsDestinationDiscoveryResult, TeamsDestin
 from mono365.teams.tap_message import preview_rows, shareable_tap_credentials
 from mono365.teams.tap_cleanup import cleanup_retry_eligible
 from mono365.teams.tap_cleanup_models import (
+    TapCleanupStatus,
     TapMessageCleanupRecord,
     cleanup_status_display,
 )
@@ -336,10 +337,20 @@ class TeamsTapShareDialog(QDialog):
     def _format_cleanup_compact(record: TapMessageCleanupRecord) -> str:
         local_due = record.cleanup_due_at.astimezone()
         stamp = local_due.strftime("%d %b %H:%M %Z")
-        status = cleanup_status_display(record.status)
-        if record.status.value in {"failed", "uncertain", "pending_authorization"}:
-            return f"Cleanup · {status} · due {stamp}"
-        return f"Cleanup scheduled · {stamp}"
+        status = record.status
+        if status is TapCleanupStatus.COMPLETED:
+            return "Cleanup completed · soft-delete accepted"
+        if status is TapCleanupStatus.SCHEDULED:
+            return f"Cleanup scheduled · {stamp}"
+        if status is TapCleanupStatus.DUE:
+            return f"Cleanup due · {stamp}"
+        if status is TapCleanupStatus.PENDING_AUTHORIZATION:
+            return f"Cleanup pending authorization · {stamp}"
+        if status is TapCleanupStatus.FAILED:
+            return f"Cleanup failed · {stamp}"
+        if status is TapCleanupStatus.UNCERTAIN:
+            return f"Cleanup uncertain · {stamp}"
+        raise ValueError(f"Unsupported cleanup status: {status!r}")
 
     def _cleanup_technical_details(self, record: TapMessageCleanupRecord | None) -> str:
         lines = [_CLEANUP_TECHNICAL_HELP, ""]

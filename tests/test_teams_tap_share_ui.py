@@ -30,6 +30,7 @@ from mono365.teams.tap_sharing_policy import (
     real_tap_teams_transmission_allowed,
     require_real_tap_teams_transmission_allowed,
 )
+from mono365.teams.tap_cleanup_models import TapCleanupStatus
 from mono365.teams.tap_validation import TapShareValidationError, validate_taps_for_teams_send
 from mono365.ui.credential_result import CredentialCreatedDialog
 from mono365.ui.teams_tap_share_dialog import TeamsTapShareDialog
@@ -329,9 +330,77 @@ def test_cleanup_status_section_displays_scheduled_record(qapp, tmp_path) -> Non
     dialog = TeamsTapShareDialog((_tap(),), service, _session(), cleanup_store=store)
     dialog._cleanup_record = record
     dialog._refresh_cleanup_ui()
-    assert "Pending authorization" in dialog._cleanup_status.text()
+    assert dialog._cleanup_status.text().startswith("Cleanup pending authorization ·")
     assert "Attempts: 2" in dialog._cleanup_details.toPlainText()
     assert not dialog._cleanup_retry.isHidden()
+
+
+def _cleanup_record_for_status(status) -> "TapMessageCleanupRecord":
+    from mono365.teams.tap_cleanup_models import TapMessageCleanupRecord
+    from uuid import uuid4
+
+    due = datetime(2026, 10, 31, 14, 51, tzinfo=timezone.utc)
+    return TapMessageCleanupRecord(
+        record_id=str(uuid4()),
+        tenant_id=TENANT,
+        sender_object_id=OPERATOR,
+        chat_id="19:peer@thread.v2",
+        message_id="1700000000000",
+        cleanup_due_at=due,
+        status=status,
+        attempt_count=1,
+    )
+
+
+@pytest.mark.parametrize(
+    "status",
+    list(TapCleanupStatus),
+    ids=lambda status: status.name.lower(),
+)
+def test_format_cleanup_compact_for_every_status(status, qapp) -> None:
+    due = datetime(2026, 10, 31, 14, 51, tzinfo=timezone.utc)
+    stamp = due.astimezone().strftime("%d %b %H:%M %Z")
+    expected_by_status = {
+        TapCleanupStatus.SCHEDULED: f"Cleanup scheduled · {stamp}",
+        TapCleanupStatus.DUE: f"Cleanup due · {stamp}",
+        TapCleanupStatus.COMPLETED: "Cleanup completed · soft-delete accepted",
+        TapCleanupStatus.PENDING_AUTHORIZATION: (
+            f"Cleanup pending authorization · {stamp}"
+        ),
+        TapCleanupStatus.FAILED: f"Cleanup failed · {stamp}",
+        TapCleanupStatus.UNCERTAIN: f"Cleanup uncertain · {stamp}",
+    }
+    record = _cleanup_record_for_status(status)
+    assert TeamsTapShareDialog._format_cleanup_compact(record) == expected_by_status[status]
+
+
+def test_cleanup_compact_label_refreshes_when_cleanup_completes(qapp) -> None:
+    from mono365.teams.tap_cleanup_models import TapCleanupStatus, TapMessageCleanupRecord
+
+    service = MagicMock()
+    service.generation = 1
+    service.session = _session()
+    service._auth = MagicMock()
+    dialog = TeamsTapShareDialog((_tap(),), service, _session())
+    scheduled = _cleanup_record_for_status(TapCleanupStatus.SCHEDULED)
+    dialog._cleanup_record = scheduled
+    dialog._refresh_cleanup_ui()
+    assert dialog._cleanup_status.text().startswith("Cleanup scheduled ·")
+
+    completed = TapMessageCleanupRecord(
+        record_id=scheduled.record_id,
+        tenant_id=scheduled.tenant_id,
+        sender_object_id=scheduled.sender_object_id,
+        chat_id=scheduled.chat_id,
+        message_id=scheduled.message_id,
+        cleanup_due_at=scheduled.cleanup_due_at,
+        status=TapCleanupStatus.COMPLETED,
+        attempt_count=scheduled.attempt_count + 1,
+    )
+    dialog._on_cleanup_completed(completed)
+    assert (
+        dialog._cleanup_status.text() == "Cleanup completed · soft-delete accepted"
+    )
 
 
 def test_successful_send_scrubs_preview_and_disables_send(qapp, monkeypatch) -> None:
