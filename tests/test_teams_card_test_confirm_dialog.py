@@ -11,14 +11,17 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pytest
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QKeyEvent
-from PyQt6.QtWidgets import QApplication, QDialog, QLabel, QPlainTextEdit, QPushButton
+from PyQt6.QtWidgets import QApplication, QDialog, QLabel, QPushButton
 
 from mono365.actions.ephemeral import EphemeralCredential, EphemeralCredentialKind
 from mono365.graph.auth_mode import AuthProvider
 from mono365.graph.capabilities import GraphCapability
 from mono365.graph.models import GraphSession, OperatorIdentity
 from mono365.teams.destination import TeamsDestination, TeamsDestinationKind
-from mono365.ui.teams_card_test_confirm_dialog import TeamsCardTestConfirmDialog
+from mono365.ui.teams_card_test_confirm_dialog import (
+    TeamsCardTestConfirmDialog,
+    UpnReadonlyDisplay,
+)
 from mono365.ui.teams_integration_state import TeamsIntegrationController
 from mono365.ui.teams_tap_share_state import TapShareSendState
 
@@ -79,11 +82,23 @@ def _dialog_text(dialog: TeamsCardTestConfirmDialog) -> str:
     parts: list[str] = [dialog.windowTitle()]
     for label in dialog.findChildren(QLabel):
         parts.append(label.text())
-    for field in dialog.findChildren(QPlainTextEdit):
-        parts.append(field.toPlainText())
+    for display in dialog.findChildren(UpnReadonlyDisplay):
+        parts.append(display.upn_text())
     for button in dialog.findChildren(QPushButton):
         parts.append(button.text())
     return "\n".join(parts)
+
+
+def _show_dialog(dialog: TeamsCardTestConfirmDialog, qapp) -> None:
+    dialog.resize(max(dialog.width(), 560), dialog.sizeHint().height())
+    dialog.show()
+    qapp.processEvents()
+    dialog._fit_upn_displays()
+    qapp.processEvents()
+
+
+def _layout_width(dialog: TeamsCardTestConfirmDialog) -> int:
+    return max(dialog.width() - 180, 280)
 
 
 def test_confirm_dialog_shows_operator_and_recipient(qapp) -> None:
@@ -104,12 +119,41 @@ def test_confirm_dialog_shows_operator_and_recipient(qapp) -> None:
     dialog.close()
 
 
+def test_normal_operator_upn_visible_without_scrolling(qapp) -> None:
+    dialog = TeamsCardTestConfirmDialog(
+        session=_session(),
+        destination=_destination(),
+    )
+    _show_dialog(dialog, qapp)
+    display = dialog._operator_upn_field
+    width = _layout_width(dialog)
+    assert display.upn_text() == "operator@contoso.com"
+    assert display.content_fits_without_vertical_scroll()
+    dialog.close()
+
+
+def test_normal_recipient_upn_visible_without_scrolling(qapp) -> None:
+    dialog = TeamsCardTestConfirmDialog(
+        session=_session(),
+        destination=_destination(),
+    )
+    _show_dialog(dialog, qapp)
+    display = dialog._recipient_upn_field
+    assert display.upn_text() == "coworker@contoso.com"
+    assert display.content_fits_without_vertical_scroll()
+    dialog.close()
+
+
 def test_confirm_dialog_long_upn_visible(qapp) -> None:
     dialog = TeamsCardTestConfirmDialog(
         session=_session(),
         destination=_destination(upn=LONG_UPN),
     )
-    assert LONG_UPN in dialog._recipient_identity.toPlainText()
+    _show_dialog(dialog, qapp)
+    display = dialog._recipient_upn_field
+    width = _layout_width(dialog)
+    assert display.upn_text() == LONG_UPN
+    assert display.content_fits_without_vertical_scroll()
     dialog.close()
 
 
@@ -120,30 +164,58 @@ EXTREME_UPN = (
 )
 
 
-def test_confirm_dialog_compact_default_size(qapp) -> None:
-    dialog = TeamsCardTestConfirmDialog(
-        session=_session(),
-        destination=_destination(),
-    )
-    dialog.show()
-    qapp.processEvents()
-    assert dialog.height() <= 360
-    assert dialog.sizeHint().height() <= 380
-    dialog.close()
-
-
-def test_confirm_dialog_long_upn_wraps_without_horizontal_scroll(qapp) -> None:
+def test_long_recipient_upn_wraps_and_is_fully_inspectable(qapp) -> None:
     dialog = TeamsCardTestConfirmDialog(
         session=_session(),
         destination=_destination(upn=EXTREME_UPN),
     )
-    dialog.resize(560, 320)
-    dialog.show()
+    _show_dialog(dialog, qapp)
+    display = dialog._recipient_upn_field
+    width = _layout_width(dialog)
+    assert display.upn_text() == EXTREME_UPN
+    assert display.content_height_for_width(layout_width=width) > 24
+    assert display.content_fits_without_vertical_scroll()
+    bar = display._scroll.verticalScrollBar()
+    bar.setValue(bar.maximum())
     qapp.processEvents()
-    field = dialog._recipient_identity
-    assert EXTREME_UPN in field.toPlainText()
-    assert field.document().blockCount() >= 2
-    assert field.horizontalScrollBar().maximum() == 0
+    assert bar.maximum() == 0
+    dialog.close()
+
+
+def test_long_upn_dialog_taller_than_normal_layout(qapp) -> None:
+    normal = TeamsCardTestConfirmDialog(
+        session=_session(),
+        destination=_destination(upn="coworker@contoso.com"),
+    )
+    long_upn = TeamsCardTestConfirmDialog(
+        session=_session(),
+        destination=_destination(upn=EXTREME_UPN),
+    )
+    _show_dialog(normal, qapp)
+    _show_dialog(long_upn, qapp)
+    normal_width = _layout_width(normal)
+    long_width = _layout_width(long_upn)
+    assert long_upn._recipient_upn_field.content_height_for_width(
+        layout_width=long_width,
+    ) > normal._recipient_upn_field.content_height_for_width(
+        layout_width=normal_width,
+    )
+    assert not normal._recipient_upn_field.vertical_scroll_available()
+    assert not long_upn._recipient_upn_field.vertical_scroll_available()
+    normal.close()
+    long_upn.close()
+
+
+def test_action_buttons_remain_visible(qapp) -> None:
+    dialog = TeamsCardTestConfirmDialog(
+        session=_session(),
+        destination=_destination(upn=EXTREME_UPN),
+    )
+    _show_dialog(dialog, qapp)
+    assert dialog._send_button.isVisible()
+    assert dialog._cancel_button.isVisible()
+    assert dialog._send_button.geometry().bottom() <= dialog.height()
+    assert dialog._cancel_button.geometry().bottom() <= dialog.height()
     dialog.close()
 
 

@@ -7,12 +7,10 @@ from PyQt6.QtGui import QKeyEvent
 from PyQt6.QtWidgets import (
     QDialog,
     QFormLayout,
-    QFrame,
     QHBoxLayout,
     QLabel,
-    QPlainTextEdit,
     QPushButton,
-    QSizePolicy,
+    QScrollArea,
     QVBoxLayout,
     QWidget,
 )
@@ -22,8 +20,74 @@ from mono365.teams.destination import TeamsDestination, TeamsDestinationKind
 from mono365.ui.theme import COLORS
 from mono365.ui.widgets.icons import icon_registry
 
-_IDENTITY_FIELD_MIN_HEIGHT = 36
-_IDENTITY_FIELD_MAX_HEIGHT = 120
+_UPN_SCROLL_VIEWPORT_MAX = 96
+_UPN_DISPLAY_PADDING = 4
+
+
+class UpnReadonlyDisplay(QWidget):
+    """Read-only, wrapping UPN line with optional vertical scroll for extreme values."""
+
+    def __init__(self, upn: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        self._label = QLabel(upn)
+        self._label.setObjectName("Muted")
+        self._label.setWordWrap(True)
+        self._label.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+        )
+        self._scroll = QScrollArea()
+        self._scroll.setWidget(self._label)
+        self._scroll.setWidgetResizable(True)
+        self._scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        self._scroll.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        self._scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        layout.addWidget(self._scroll)
+
+    def upn_text(self) -> str:
+        return self._label.text()
+
+    def _measure(self, *, layout_width: int) -> int:
+        width = max(layout_width, 200)
+        self._label.setMaximumWidth(width)
+        self._label.ensurePolished()
+        metrics = self._label.fontMetrics()
+        wrapped = self._label.heightForWidth(width)
+        if wrapped <= 0:
+            wrapped = metrics.height()
+        text_width = metrics.horizontalAdvance(self._label.text())
+        if text_width > width:
+            line_count = max(2, (text_width + width - 1) // width)
+            wrapped = max(wrapped, line_count * metrics.lineSpacing())
+        return wrapped + _UPN_DISPLAY_PADDING
+
+    def refit(self, *, layout_width: int) -> None:
+        needed = self._measure(layout_width=layout_width)
+        if needed <= _UPN_SCROLL_VIEWPORT_MAX:
+            self._scroll.setVerticalScrollBarPolicy(
+                Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+            )
+            self._scroll.setFixedHeight(needed)
+            self._label.setMinimumHeight(needed - _UPN_DISPLAY_PADDING)
+            return
+        self._scroll.setVerticalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded
+        )
+        self._scroll.setFixedHeight(_UPN_SCROLL_VIEWPORT_MAX)
+        self._label.setMinimumHeight(needed - _UPN_DISPLAY_PADDING)
+
+    def content_height_for_width(self, *, layout_width: int) -> int:
+        return self._measure(layout_width=layout_width)
+
+    def content_fits_without_vertical_scroll(self) -> bool:
+        return self._scroll.verticalScrollBar().maximum() == 0
+
+    def vertical_scroll_available(self) -> bool:
+        return self._scroll.verticalScrollBar().maximum() > 0
 
 
 class TeamsCardTestConfirmDialog(QDialog):
@@ -39,8 +103,7 @@ class TeamsCardTestConfirmDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("Send Teams test card")
         self.setModal(True)
-        self.resize(560, 320)
-        self.setMinimumSize(480, 280)
+        self.setMinimumWidth(480)
         self._submitted = False
 
         operator = session.operator
@@ -81,10 +144,13 @@ class TeamsCardTestConfirmDialog(QDialog):
         form.setVerticalSpacing(8)
         form.setHorizontalSpacing(12)
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
-        self._operator_identity = _identity_field(operator_name, operator_upn)
-        self._recipient_identity = _identity_field(recipient_name, recipient_upn)
-        form.addRow(_field_label("Sending as"), self._operator_identity)
-        form.addRow(_field_label("Teams recipient"), self._recipient_identity)
+        operator_block, self._operator_upn_field = _identity_block(operator_name, operator_upn)
+        recipient_block, self._recipient_upn_field = _identity_block(
+            recipient_name,
+            recipient_upn,
+        )
+        form.addRow(_field_label("Sending as"), operator_block)
+        form.addRow(_field_label("Teams recipient"), recipient_block)
         form.addRow(
             _field_label("Destination type"),
             _wrap_label(destination_type),
@@ -115,16 +181,22 @@ class TeamsCardTestConfirmDialog(QDialog):
         self._send_button.setDefault(False)
         self._send_button.setAutoDefault(False)
         self._cancel_button.setFocus(Qt.FocusReason.OtherFocusReason)
-        self._fit_identity_field_heights()
 
-    def _fit_identity_field_heights(self) -> None:
-        content_width = max(self.width() - 180, 280)
-        for field in (self._operator_identity, self._recipient_identity):
-            _resize_identity_field(field, width=content_width)
+        self.adjustSize()
+        self.resize(max(self.width(), 560), self.sizeHint().height())
+        self._fit_upn_displays()
+
+    def _content_width(self) -> int:
+        return max(self.width() - 180, 280)
+
+    def _fit_upn_displays(self) -> None:
+        width = self._content_width()
+        for display in (self._operator_upn_field, self._recipient_upn_field):
+            display.refit(layout_width=width)
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
-        self._fit_identity_field_heights()
+        self._fit_upn_displays()
 
     def _confirm_send(self) -> None:
         if self._submitted:
@@ -176,34 +248,15 @@ def _wrap_label(text: str) -> QLabel:
     return label
 
 
-def _identity_field(display_name: str, upn: str) -> QPlainTextEdit:
-    field = QPlainTextEdit()
-    field.setReadOnly(True)
-    field.setPlainText(f"{display_name}\n{upn}")
-    field.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
-    field.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-    field.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-    field.setFrameShape(QFrame.Shape.NoFrame)
-    field.setObjectName("Muted")
-    field.setTabChangesFocus(False)
-    field.setTextInteractionFlags(
-        Qt.TextInteractionFlag.TextSelectableByMouse
-        | Qt.TextInteractionFlag.TextBrowserInteraction
-    )
-    field.setSizePolicy(
-        QSizePolicy.Policy.Expanding,
-        QSizePolicy.Policy.Minimum,
-    )
-    field.document().setDocumentMargin(0)
-    return field
-
-
-def _resize_identity_field(field: QPlainTextEdit, *, width: int) -> None:
-    field.document().setTextWidth(float(width))
-    doc_height = int(field.document().size().height()) + 6
-    field.setFixedHeight(
-        min(
-            max(doc_height, _IDENTITY_FIELD_MIN_HEIGHT),
-            _IDENTITY_FIELD_MAX_HEIGHT,
-        )
-    )
+def _identity_block(display_name: str, upn: str) -> tuple[QWidget, UpnReadonlyDisplay]:
+    container = QWidget()
+    layout = QVBoxLayout(container)
+    layout.setContentsMargins(0, 0, 0, 0)
+    layout.setSpacing(2)
+    name_label = QLabel(display_name)
+    name_label.setWordWrap(True)
+    name_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+    upn_display = UpnReadonlyDisplay(upn)
+    layout.addWidget(name_label)
+    layout.addWidget(upn_display)
+    return container, upn_display

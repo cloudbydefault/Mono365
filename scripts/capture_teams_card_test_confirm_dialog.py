@@ -67,11 +67,15 @@ def _destination(*, long_upn: bool = False) -> TeamsDestination:
 
 
 def _capture(dialog: TeamsCardTestConfirmDialog, app: QApplication, target: Path) -> None:
-    dialog.setFixedWidth(560)
+    dialog.setMinimumWidth(560)
     dialog.adjustSize()
-    height = max(dialog.sizeHint().height(), 280)
-    dialog.setFixedSize(560, min(height, 420))
+    dialog.resize(560, dialog.sizeHint().height())
     dialog.show()
+    app.processEvents()
+    dialog._fit_upn_displays()
+    app.processEvents()
+    dialog.adjustSize()
+    dialog.resize(560, dialog.sizeHint().height())
     app.processEvents()
     pixmap = dialog.grab()
     pixmap.save(str(target), "PNG")
