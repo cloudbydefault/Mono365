@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from PyQt6.QtCore import QPointF, Qt, QRectF
+from PyQt6.QtCore import QPointF, Qt, QRectF, QSize
 from PyQt6.QtGui import (
     QAbstractTextDocumentLayout,
     QColor,
+    QImage,
     QKeyEvent,
     QMouseEvent,
     QPainter,
@@ -34,6 +35,8 @@ from mono365.ui.widgets.icons import icon_registry
 
 _UPN_WIDGET_MAX_HEIGHT = 120
 _UPN_VIEWPORT_EXTRA = 8
+_VISUAL_PIXEL_DIFF_THRESHOLD = 22
+_MIN_TEXT_PIXEL_DIFF = 24
 
 
 class UpnReadonlyDisplay(QFrame):
@@ -188,22 +191,89 @@ class UpnReadonlyDisplay(QFrame):
             return True
         return self.cursor_rect_in_viewport(len(text) - 1)
 
-    def muted_text_pixel_count(self, image) -> int:
-        target = QColor(COLORS["muted"])
-        return sum(
-            1
-            for y in range(image.height())
-            for x in range(image.width())
-            if image.pixelColor(x, y) == target
+    @staticmethod
+    def _color_channel_distance(left: QColor, right: QColor) -> int:
+        return max(
+            abs(left.red() - right.red()),
+            abs(left.green() - right.green()),
+            abs(left.blue() - right.blue()),
         )
+
+    def _minimum_text_pixel_difference(self) -> int:
+        text_length = len(self.upn_text())
+        if text_length == 0:
+            return _MIN_TEXT_PIXEL_DIFF
+        return max(_MIN_TEXT_PIXEL_DIFF, min(text_length * 2, 500))
+
+    @staticmethod
+    def _render_widget_to_image(widget: QWidget) -> QImage:
+        ratio = widget.devicePixelRatioF()
+        size = widget.size()
+        if size.width() < 1 or size.height() < 1:
+            return QImage()
+        image = QImage(
+            QSize(int(size.width() * ratio), int(size.height() * ratio)),
+            QImage.Format.Format_ARGB32_Premultiplied,
+        )
+        image.setDevicePixelRatio(ratio)
+        image.fill(QColor(COLORS["background"]))
+        painter = QPainter(image)
+        widget.render(painter)
+        painter.end()
+        return image
+
+    def _blank_baseline_image(self) -> QImage:
+        baseline = UpnReadonlyDisplay("")
+        baseline.refit(layout_width=max(self.width(), 200))
+        baseline.setFixedSize(self.size())
+        return self._render_widget_to_image(baseline)
+
+    def _foreground_difference_pixel_count(
+        self,
+        rendered: QImage,
+        baseline: QImage,
+    ) -> int:
+        if rendered.isNull() or baseline.isNull():
+            return 0
+        if rendered.size() != baseline.size():
+            baseline = baseline.scaled(
+                rendered.size(),
+                Qt.AspectRatioMode.IgnoreAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+        different = 0
+        for y in range(rendered.height()):
+            for x in range(rendered.width()):
+                if self._color_channel_distance(
+                    rendered.pixelColor(x, y),
+                    baseline.pixelColor(x, y),
+                ) >= _VISUAL_PIXEL_DIFF_THRESHOLD:
+                    different += 1
+        return different
+
+    def foreground_text_pixel_difference(self, image: QImage | None = None) -> int:
+        if image is None:
+            image = self.grab().toImage()
+        return self._foreground_difference_pixel_count(image, self._blank_baseline_image())
 
     def renders_readable_upn(self) -> bool:
         if self.height() < self.minimum_usable_viewport_height():
             return False
-        return self.muted_text_pixel_count(self.grab().toImage()) >= 24
+        if not self.upn_text():
+            return False
+        rendered = self.grab().toImage()
+        if rendered.isNull():
+            return False
+        difference = self._foreground_difference_pixel_count(
+            rendered,
+            self._blank_baseline_image(),
+        )
+        return difference >= self._minimum_text_pixel_difference()
 
     def upn_visible_in_dialog_grab(self, dialog: QWidget) -> bool:
-        if not self.renders_readable_upn():
+        if self.height() < self.minimum_usable_viewport_height():
+            return False
+        if not self.upn_text():
             return False
         snapshot = dialog.grab().toImage()
         if snapshot.isNull():
@@ -218,7 +288,11 @@ class UpnReadonlyDisplay(QFrame):
         )
         if region.isNull() or region.width() < 1 or region.height() < 1:
             return False
-        return self.muted_text_pixel_count(region) >= 24
+        difference = self._foreground_difference_pixel_count(
+            region,
+            self._blank_baseline_image(),
+        )
+        return difference >= self._minimum_text_pixel_difference()
 
     def paintEvent(self, event) -> None:
         painter = QPainter(self)

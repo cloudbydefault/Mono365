@@ -170,6 +170,16 @@ def test_dialog_grab_shows_both_upn_fields(qapp) -> None:
     dialog.close()
 
 
+def test_blank_upn_baseline_is_not_readable(qapp) -> None:
+    field = UpnReadonlyDisplay("")
+    field.refit(layout_width=380)
+    field.show()
+    qapp.processEvents()
+    assert field.foreground_text_pixel_difference() < field._minimum_text_pixel_difference()
+    assert not field.renders_readable_upn()
+    field.close()
+
+
 def test_normal_upn_renders_on_single_visible_line(qapp) -> None:
     dialog = TeamsCardTestConfirmDialog(
         session=_session(),
