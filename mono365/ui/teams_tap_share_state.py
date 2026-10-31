@@ -16,7 +16,12 @@ from mono365.teams.destination import TeamsDestination
 from mono365.teams.discovery import discover_test_user_one_to_one_chat
 from mono365.teams.integration import destination_matches_session, graph_error_message
 from mono365.teams.messaging import TeamsGraphClient
-from mono365.teams.tap_sharing import TeamsTapShareSendResult, send_tap_share_message
+from mono365.teams.tap_sharing import (
+    TeamsTapShareSendResult,
+    send_synthetic_tap_adaptive_card_test_message,
+    send_tap_share_message,
+)
+from mono365.teams.tap_presentation import TapTeamsPresentationFormat
 from mono365.teams.tap_sharing_policy import TeamsTapSharingPolicyError
 from mono365.teams.tap_cleanup import attempt_tap_message_cleanup
 from mono365.teams.tap_cleanup_models import TapMessageCleanupRecord
@@ -52,6 +57,7 @@ class TapShareDiscoveryContext:
 class TeamsTapShareController(QObject):
     discovery_completed = pyqtSignal(object)
     send_completed = pyqtSignal(object)
+    synthetic_test_completed = pyqtSignal(object)
     operation_failed = pyqtSignal(str)
     send_state_changed = pyqtSignal(object)
     cleanup_completed = pyqtSignal(object)
@@ -63,12 +69,14 @@ class TeamsTapShareController(QObject):
         *,
         cleanup_store: TapMessageCleanupStore | None = None,
         thread_pool: QThreadPool | None = None,
+        presentation_format: TapTeamsPresentationFormat = TapTeamsPresentationFormat.STANDARD_MESSAGE,
     ) -> None:
         super().__init__()
         self._service = service
         self._credentials = credentials
         self._cleanup_store = cleanup_store
         self._pool = thread_pool or QThreadPool.globalInstance()
+        self._presentation_format = presentation_format
         self._workers: set[_TeamsWorker] = set()
         self._destination: TeamsDestination | None = None
         self._discovery_token = 0
@@ -103,6 +111,13 @@ class TeamsTapShareController(QObject):
         self._active_discovery_context = None
         self._destination = None
         self._set_send_state(TapShareSendState.NOT_VERIFIED)
+
+    def set_presentation_format(self, presentation_format: TapTeamsPresentationFormat) -> None:
+        self._presentation_format = presentation_format
+
+    @property
+    def presentation_format(self) -> TapTeamsPresentationFormat:
+        return self._presentation_format
 
     def begin_discovery(self, *, coworker_upn: str) -> TapShareDiscoveryContext:
         if self._send_state is TapShareSendState.SENT:
@@ -183,6 +198,7 @@ class TeamsTapShareController(QObject):
                     destination,
                     session,
                     self._credentials,
+                    presentation_format=self._presentation_format,
                 )
             except TeamsTapSharingPolicyError as error:
                 raise ValueError(str(error)) from error
@@ -192,6 +208,69 @@ class TeamsTapShareController(QObject):
         worker.signals.failed.connect(self._send_failed)
         self._workers.add(worker)
         self._pool.start(worker)
+
+    def send_synthetic_adaptive_card_test(self) -> None:
+        if not self._ui_open:
+            raise ValueError("The share dialog is no longer active.")
+        if self._send_state is TapShareSendState.SENDING:
+            raise ValueError("A Teams send is already in progress.")
+        destination = self._destination
+        if destination is None:
+            raise ValueError("Verify the coworker destination before testing.")
+        session = self._require_session()
+        destination_matches_session(destination, session)
+        auth = self._require_auth()
+        generation = self._service.generation
+        self._set_send_state(TapShareSendState.SENDING)
+
+        def run() -> TeamsTapShareSendResult:
+            return send_synthetic_tap_adaptive_card_test_message(
+                TeamsGraphClient(auth),
+                destination,
+                session,
+            )
+
+        worker = _TeamsWorker(run, session_generation=generation)
+        worker.signals.completed.connect(self._synthetic_test_done)
+        worker.signals.failed.connect(self._synthetic_test_failed)
+        self._workers.add(worker)
+        self._pool.start(worker)
+
+    @pyqtSlot(object, object, int)
+    def _synthetic_test_done(
+        self,
+        worker: _TeamsWorker,
+        value: object,
+        generation: int,
+    ) -> None:
+        self._workers.discard(worker)
+        if generation != self._service.generation:
+            self._resolve_stale_send()
+            return
+        if not self._ui_open:
+            if self._send_state is TapShareSendState.SENDING:
+                self._set_send_state(TapShareSendState.DELIVERY_UNCERTAIN)
+            return
+        self._set_send_state(TapShareSendState.READY)
+        self.synthetic_test_completed.emit(value)
+
+    @pyqtSlot(object, str, int)
+    def _synthetic_test_failed(
+        self,
+        worker: _TeamsWorker,
+        message: str,
+        generation: int,
+    ) -> None:
+        self._workers.discard(worker)
+        if generation != self._service.generation:
+            self._resolve_stale_send()
+            return
+        if not self._ui_open:
+            if self._send_state is TapShareSendState.SENDING:
+                self._set_send_state(TapShareSendState.DELIVERY_UNCERTAIN)
+            return
+        self._set_send_state(TapShareSendState.READY)
+        self.operation_failed.emit(message)
 
     def retry_message_cleanup(self, record: TapMessageCleanupRecord) -> None:
         session = self._require_session()

@@ -1,7 +1,8 @@
-"""Checkpoint B: send verified TAP bundles to Teams."""
+"""Checkpoint B/D: send verified TAP bundles to Teams."""
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from mono365.actions.ephemeral import EphemeralCredential
@@ -18,7 +19,15 @@ from mono365.teams.operator_identity import (
     TeamsOperatorIdentityError,
     operator_object_id_from_me_profile,
 )
+from mono365.teams.tap_card import (
+    TapAdaptiveCardError,
+    build_tap_adaptive_card,
+    build_teams_graph_adaptive_message_body,
+    synthetic_tap_card_test_credentials,
+    validate_tap_card_graph_payload_size,
+)
 from mono365.teams.tap_message import format_tap_teams_message
+from mono365.teams.tap_presentation import TapTeamsPresentationFormat
 from mono365.teams.tap_sharing_policy import require_real_tap_teams_transmission_allowed
 from mono365.teams.tap_validation import validate_taps_for_teams_send
 
@@ -75,6 +84,8 @@ def send_tap_share_message(
     destination: TeamsDestination,
     session: GraphSession,
     credentials: tuple[EphemeralCredential, ...],
+    *,
+    presentation_format: TapTeamsPresentationFormat = TapTeamsPresentationFormat.STANDARD_MESSAGE,
 ) -> TeamsTapShareSendResult:
     if destination.kind is not TeamsDestinationKind.VERIFIED_COWORKER_ONE_TO_ONE:
         raise TeamsDestinationSessionError(
@@ -82,6 +93,60 @@ def send_tap_share_message(
         )
     require_real_tap_teams_transmission_allowed(session)
     taps = validate_taps_for_teams_send(credentials)
+    _prepare_verified_destination(client, destination, session)
+
+    def deliver() -> TeamsGraphMessageResult:
+        if presentation_format is TapTeamsPresentationFormat.RICH_ADAPTIVE_CARD:
+            return _send_adaptive_card_message(client, destination, taps)
+        content = format_tap_teams_message(taps)
+        return client.send_teams_chat_text_message(destination, content=content)
+
+    graph_result = _post_with_delivery_safety(deliver)
+    return TeamsTapShareSendResult(
+        destination=destination,
+        graph_result=graph_result,
+        delivery_note=(
+            "Microsoft Graph accepted the message (HTTP 201). Delivery to Teams "
+            "is not the same as recipients having read it."
+        ),
+        tap_count=len(taps),
+    )
+
+
+def send_synthetic_tap_adaptive_card_test_message(
+    client: TeamsGraphClient,
+    destination: TeamsDestination,
+    session: GraphSession,
+) -> TeamsTapShareSendResult:
+    """Send a labeled synthetic Adaptive Card for Teams rendering validation only."""
+
+    if destination.kind is not TeamsDestinationKind.VERIFIED_COWORKER_ONE_TO_ONE:
+        raise TeamsDestinationSessionError(
+            "Synthetic Adaptive Card tests require a verified one-to-one coworker chat."
+        )
+    _prepare_verified_destination(client, destination, session)
+    synthetic = synthetic_tap_card_test_credentials()
+
+    def deliver() -> TeamsGraphMessageResult:
+        return _send_adaptive_card_message(client, destination, synthetic)
+
+    graph_result = _post_with_delivery_safety(deliver)
+    return TeamsTapShareSendResult(
+        destination=destination,
+        graph_result=graph_result,
+        delivery_note=(
+            "Synthetic Adaptive Card test accepted by Microsoft Graph (HTTP 201). "
+            "No real TAP credentials were transmitted."
+        ),
+        tap_count=0,
+    )
+
+
+def _prepare_verified_destination(
+    client: TeamsGraphClient,
+    destination: TeamsDestination,
+    session: GraphSession,
+) -> None:
     destination_matches_session(destination, session)
     profile = client.get_me_profile()
     try:
@@ -93,9 +158,27 @@ def send_tap_share_message(
         destination,
         operator_object_id=operator_id,
     )
-    content = format_tap_teams_message(taps)
+
+
+def _send_adaptive_card_message(
+    client: TeamsGraphClient,
+    destination: TeamsDestination,
+    credentials: tuple[EphemeralCredential, ...],
+) -> TeamsGraphMessageResult:
     try:
-        graph_result = client.send_teams_chat_text_message(destination, content=content)
+        card = build_tap_adaptive_card(credentials)
+        body = build_teams_graph_adaptive_message_body(card)
+        validate_tap_card_graph_payload_size(body)
+    except (TapAdaptiveCardError, ValueError) as error:
+        raise TeamsDestinationSessionError(str(error)) from error
+    return client.send_teams_chat_message_body(destination, body=body)
+
+
+def _post_with_delivery_safety(
+    deliver: Callable[[], TeamsGraphMessageResult],
+) -> TeamsGraphMessageResult:
+    try:
+        graph_result = deliver()
     except GraphNetworkError as error:
         _raise_delivery_uncertain(
             request_id=error.details.request_id,
@@ -120,18 +203,11 @@ def send_tap_share_message(
                 "Inspect the Teams conversation before attempting anything else."
             ),
         )
-    return TeamsTapShareSendResult(
-        destination=destination,
-        graph_result=graph_result,
-        delivery_note=(
-            "Microsoft Graph accepted the message (HTTP 201). Delivery to Teams "
-            "is not the same as recipients having read it."
-        ),
-        tap_count=len(taps),
-    )
+    return graph_result
 
 
 __all__ = [
     "TeamsTapShareSendResult",
+    "send_synthetic_tap_adaptive_card_test_message",
     "send_tap_share_message",
 ]
