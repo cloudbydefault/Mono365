@@ -2,14 +2,25 @@
 
 from __future__ import annotations
 
-from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QKeyEvent, QTextOption
+from PyQt6.QtCore import QPointF, Qt, QRectF
+from PyQt6.QtGui import (
+    QAbstractTextDocumentLayout,
+    QColor,
+    QKeyEvent,
+    QMouseEvent,
+    QPainter,
+    QPalette,
+    QTextCharFormat,
+    QTextCursor,
+    QTextDocument,
+    QTextOption,
+)
 from PyQt6.QtWidgets import (
     QDialog,
     QFormLayout,
+    QFrame,
     QHBoxLayout,
     QLabel,
-    QPlainTextEdit,
     QPushButton,
     QSizePolicy,
     QVBoxLayout,
@@ -21,151 +32,243 @@ from mono365.teams.destination import TeamsDestination, TeamsDestinationKind
 from mono365.ui.theme import COLORS
 from mono365.ui.widgets.icons import icon_registry
 
-_UPN_WIDGET_MAX_HEIGHT = 96
+_UPN_WIDGET_MAX_HEIGHT = 120
+_UPN_VIEWPORT_EXTRA = 8
 
 
-class UpnReadonlyDisplay(QPlainTextEdit):
-    """Read-only UPN line: character wrap, grows with content, scrolls when very long."""
+class UpnReadonlyDisplay(QFrame):
+    """Read-only UPN: paints a QTextDocument with WrapAnywhere (composites reliably)."""
 
     def __init__(self, upn: str, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setReadOnly(True)
-        self.setPlainText(upn)
-        self.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
-        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.setTabChangesFocus(False)
-        self.setTextInteractionFlags(
-            Qt.TextInteractionFlag.TextSelectableByMouse
-            | Qt.TextInteractionFlag.TextBrowserInteraction
-        )
+        self.setObjectName("UpnReadonlyField")
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setAutoFillBackground(True)
+        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, True)
+        self._configure_palette()
+        self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+        self._document = QTextDocument()
+        self._document.setPlainText(upn)
+        text_format = QTextCharFormat()
+        text_format.setForeground(QColor(COLORS["muted"]))
+        cursor = QTextCursor(self._document)
+        cursor.select(QTextCursor.SelectionType.Document)
+        cursor.mergeCharFormat(text_format)
         option = QTextOption()
         option.setWrapMode(QTextOption.WrapMode.WrapAnywhere)
-        self.document().setDefaultTextOption(option)
-        self.document().setDocumentMargin(0)
-        self.setStyleSheet(
-            "QPlainTextEdit {"
-            f" background: transparent; border: none; padding: 0; color: {COLORS['muted']};"
-            " }"
-        )
+        self._document.setDefaultTextOption(option)
+        self._document.setDocumentMargin(2)
+        self._cursor = QTextCursor(self._document)
+        self._select_anchor = 0
+        self._scroll_offset = 0
         self.setSizePolicy(
             QSizePolicy.Policy.Expanding,
             QSizePolicy.Policy.Fixed,
         )
 
+    def _configure_palette(self) -> None:
+        background = QColor(COLORS["background"])
+        foreground = QColor(COLORS["muted"])
+        palette = self.palette()
+        palette.setColor(QPalette.ColorRole.Window, background)
+        palette.setColor(QPalette.ColorRole.Base, background)
+        palette.setColor(QPalette.ColorRole.Text, foreground)
+        self.setPalette(palette)
+
     def upn_text(self) -> str:
-        return self.toPlainText()
+        return self._document.toPlainText()
 
-    def _ensure_block_layout(self) -> None:
-        block = self.document().firstBlock()
-        layout = self.document().documentLayout()
-        if hasattr(layout, "ensureBlockLayout"):
-            layout.ensureBlockLayout(block)
+    def document(self) -> QTextDocument:
+        return self._document
 
-    def _sync_document_width(self) -> None:
-        self.document().setTextWidth(float(max(self.viewport().width(), 1)))
+    def minimum_usable_viewport_height(self) -> int:
+        metrics = self.fontMetrics()
+        document_margin = int(self._document.documentMargin()) * 2
+        return metrics.lineSpacing() + document_margin + _UPN_VIEWPORT_EXTRA
 
-    def _layout_content_height(self) -> int:
-        self._sync_document_width()
-        self._ensure_block_layout()
-        block = self.document().firstBlock()
-        layout = block.layout()
-        if layout is None or layout.lineCount() < 1:
-            return self.fontMetrics().lineSpacing()
-        last_line = layout.lineAt(layout.lineCount() - 1)
-        return int(last_line.y() + last_line.height())
+    def _layout_content_height(self, *, layout_width: int) -> int:
+        self._document.setTextWidth(float(max(layout_width, 200)))
+        layout = self._document.documentLayout()
+        content = int(layout.documentSize().height()) + 2
+        return max(content, self.minimum_usable_viewport_height())
 
-    def _lines_fit_horizontally_in_viewport(self) -> bool:
-        self._sync_document_width()
-        self._ensure_block_layout()
-        block = self.document().firstBlock()
-        layout = block.layout()
-        if layout is None:
+    def _lines_fit_horizontally(self, *, layout_width: int) -> bool:
+        self._document.setTextWidth(float(max(layout_width, 200)))
+        block = self._document.firstBlock()
+        text_layout = block.layout()
+        if text_layout is None:
             return True
-        viewport_width = self.viewport().width()
-        for index in range(layout.lineCount()):
-            line = layout.lineAt(index)
-            if line.naturalTextWidth() > viewport_width + 1:
+        for index in range(text_layout.lineCount()):
+            line = text_layout.lineAt(index)
+            if line.naturalTextWidth() > self.width() + 1:
                 return False
         return True
-
-    def _minimum_widget_height(self) -> int:
-        return self._frame_and_margins_height() + self.fontMetrics().lineSpacing() + 2
-
-    def _frame_and_margins_height(self) -> int:
-        margins = self.contentsMargins()
-        return self.frameWidth() * 2 + margins.top() + margins.bottom()
-
-    def _widget_height_for_content(self, *, content_height: int) -> int:
-        return self._frame_and_margins_height() + content_height + 2
 
     def refit(self, *, layout_width: int) -> None:
         width = max(layout_width, 200)
         self.setFixedWidth(width)
-        self._sync_document_width()
-        content_height = self._layout_content_height()
-        needed = self._widget_height_for_content(content_height=content_height)
-        min_height = self._minimum_widget_height()
-        if needed <= _UPN_WIDGET_MAX_HEIGHT:
-            self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-            self.setFixedHeight(max(needed, min_height))
+        content_height = self._layout_content_height(layout_width=width)
+        if content_height <= _UPN_WIDGET_MAX_HEIGHT:
+            self._scroll_offset = 0
+            self.setFixedHeight(content_height)
             return
-        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.setFixedHeight(_UPN_WIDGET_MAX_HEIGHT)
+        overflow = content_height - self.height()
+        self._scroll_offset = min(self._scroll_offset, max(0, overflow))
 
     def content_height_for_width(self, *, layout_width: int) -> int:
         self.refit(layout_width=layout_width)
         return self.height()
 
     def content_fits_without_vertical_scroll(self) -> bool:
-        return self._layout_content_height() <= self.viewport().height()
+        return self._layout_content_height(layout_width=self.width()) <= self.height()
 
     def vertical_scroll_available(self) -> bool:
-        return self._layout_content_height() > self.viewport().height()
+        return self._layout_content_height(layout_width=self.width()) > self.height()
+
+    def _line_number_for_position(self, position: int) -> int | None:
+        block = self._document.firstBlock()
+        text_layout = block.layout()
+        if text_layout is None:
+            return None
+        line = text_layout.lineForTextPosition(position)
+        if not line.isValid():
+            return None
+        return line.lineNumber()
+
+    def _lines_fit_horizontally_in_viewport(self, *, layout_width: int) -> bool:
+        return self._lines_fit_horizontally(layout_width=layout_width)
+
+    def _cursor_rectangle(self, position: int) -> QRectF:
+        block = self._document.firstBlock()
+        text_layout = block.layout()
+        if text_layout is None:
+            return QRectF()
+        position = max(0, min(position, len(self.upn_text()) - 1))
+        line = text_layout.lineForTextPosition(position)
+        if not line.isValid():
+            return QRectF()
+        block_rect = self._document.documentLayout().blockBoundingRect(block)
+        line_rect = line.rect().translated(block_rect.topLeft())
+        return line_rect.translated(0, -self._scroll_offset)
 
     def cursor_rect_in_viewport(self, position: int) -> bool:
-        text = self.toPlainText()
+        text = self.upn_text()
         if not text:
             return True
-        position = max(0, min(position, len(text) - 1))
-        cursor = self.textCursor()
-        cursor.setPosition(position)
-        rect = self.cursorRect(cursor)
+        rect = self._cursor_rectangle(position)
         if rect.isEmpty():
             return False
-        viewport_rect = self.viewport().rect()
-        return viewport_rect.intersects(rect)
+        visible = QRectF(0, 0, float(self.width()), float(self.height()))
+        return visible.intersects(rect)
 
-    def full_upn_visible_without_scrolling(self) -> bool:
-        text = self.toPlainText()
+    def full_upn_visible_without_scrolling(self, *, layout_width: int | None = None) -> bool:
+        text = self.upn_text()
         if not text:
             return True
-        if not self._lines_fit_horizontally_in_viewport():
+        width = layout_width if layout_width is not None else self.width()
+        if not self._lines_fit_horizontally(layout_width=width):
             return False
         if not self.content_fits_without_vertical_scroll():
             return False
         return self.cursor_rect_in_viewport(0) and self.cursor_rect_in_viewport(len(text) - 1)
 
     def scroll_to_text_end(self) -> None:
-        bar = self.verticalScrollBar()
-        bar.setValue(bar.maximum())
+        overflow = self._layout_content_height(layout_width=self.width()) - self.height()
+        self._scroll_offset = max(0, overflow)
+        self.update()
+
+    def scroll_to_text_start(self) -> None:
+        self._scroll_offset = 0
+        self.update()
 
     def end_of_text_visible_in_viewport(self) -> bool:
-        text = self.toPlainText()
+        text = self.upn_text()
         if not text:
             return True
         return self.cursor_rect_in_viewport(len(text) - 1)
 
-    def viewport_shows_non_uniform_pixels(self) -> bool:
-        image = self.viewport().grab().toImage()
-        if image.isNull() or image.width() < 1 or image.height() < 1:
+    def muted_text_pixel_count(self, image) -> int:
+        target = QColor(COLORS["muted"])
+        return sum(
+            1
+            for y in range(image.height())
+            for x in range(image.width())
+            if image.pixelColor(x, y) == target
+        )
+
+    def renders_readable_upn(self) -> bool:
+        if self.height() < self.minimum_usable_viewport_height():
             return False
-        reference = image.pixelColor(0, 0)
-        for y in range(image.height()):
-            for x in range(image.width()):
-                if image.pixelColor(x, y) != reference:
-                    return True
-        return False
+        return self.muted_text_pixel_count(self.grab().toImage()) >= 24
+
+    def upn_visible_in_dialog_grab(self, dialog: QWidget) -> bool:
+        if not self.renders_readable_upn():
+            return False
+        snapshot = dialog.grab().toImage()
+        if snapshot.isNull():
+            return False
+        ratio = snapshot.devicePixelRatioF()
+        origin = self.mapTo(dialog, self.rect().topLeft())
+        region = snapshot.copy(
+            int(origin.x() * ratio),
+            int(origin.y() * ratio),
+            int(self.width() * ratio),
+            int(self.height() * ratio),
+        )
+        if region.isNull() or region.width() < 1 or region.height() < 1:
+            return False
+        return self.muted_text_pixel_count(region) >= 24
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), self.palette().color(QPalette.ColorRole.Window))
+        painter.translate(0, -self._scroll_offset)
+        context = QAbstractTextDocumentLayout.PaintContext()
+        self._document.documentLayout().draw(painter, context)
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        if event.button() != Qt.MouseButton.LeftButton:
+            return super().mousePressEvent(event)
+        self._cursor = self._cursor_at(event.position())
+        self._select_anchor = self._cursor.position()
+        self._cursor.clearSelection()
+        self.update()
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        if not event.buttons() & Qt.MouseButton.LeftButton:
+            return super().mouseMoveEvent(event)
+        self._cursor = self._cursor_at(event.position())
+        self._cursor.setPosition(self._select_anchor, QTextCursor.MoveMode.KeepAnchor)
+        self.update()
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        super().mouseReleaseEvent(event)
+
+    def wheelEvent(self, event) -> None:
+        if not self.vertical_scroll_available():
+            event.ignore()
+            return
+        delta = event.angleDelta().y()
+        overflow = self._layout_content_height(layout_width=self.width()) - self.height()
+        step = self.fontMetrics().lineSpacing()
+        if delta > 0:
+            self._scroll_offset = max(0, self._scroll_offset - step)
+        elif delta < 0:
+            self._scroll_offset = min(max(0, overflow), self._scroll_offset + step)
+        self.update()
+        event.accept()
+
+    def _cursor_at(self, point: QPointF) -> QTextCursor:
+        layout = self._document.documentLayout()
+        position = layout.hitTest(
+            QPointF(point.x(), point.y() + self._scroll_offset),
+            Qt.HitTestAccuracy.TextCursorUnderMouse,
+        )
+        cursor = QTextCursor(self._document)
+        if position >= 0:
+            cursor.setPosition(position)
+        return cursor
 
 
 class TeamsCardTestConfirmDialog(QDialog):
@@ -262,6 +365,9 @@ class TeamsCardTestConfirmDialog(QDialog):
 
         self.adjustSize()
         self.resize(max(self.width(), 560), self.sizeHint().height())
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
         self._fit_upn_displays()
 
     def _content_width(self) -> int:
@@ -271,11 +377,11 @@ class TeamsCardTestConfirmDialog(QDialog):
         width = self._content_width()
         for display in (self._operator_upn_field, self._recipient_upn_field):
             display.refit(layout_width=width)
-            display._sync_document_width()
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
-        self._fit_upn_displays()
+        if self.isVisible():
+            self._fit_upn_displays()
 
     def _confirm_send(self) -> None:
         if self._submitted:

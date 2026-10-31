@@ -382,6 +382,26 @@ def apply_theme(application: QApplication) -> None:
             background: {COLORS["surface"]};
             color: {COLORS["text"]};
         }}
+        QPlainTextEdit#UpnReadonlyField {{
+            padding: 0px;
+            border: none;
+            border-radius: 0px;
+            background: {COLORS["background"]};
+            color: {COLORS["muted"]};
+        }}
+        QPlainTextEdit#UpnReadonlyField:focus {{
+            border: none;
+        }}
+        QPlainTextEdit#UpnReadonlyField QAbstractScrollArea::viewport {{
+            background: {COLORS["background"]};
+            color: {COLORS["muted"]};
+        }}
+        QFrame#UpnReadonlyField {{
+            padding: 0px;
+            border: none;
+            background: {COLORS["background"]};
+            color: {COLORS["muted"]};
+        }}
         QHeaderView::section {{
             background: {COLORS["surface_raised"]};
             color: {COLORS["muted"]};

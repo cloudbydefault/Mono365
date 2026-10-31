@@ -42,13 +42,17 @@ def qapp():
     return app
 
 
-def _assert_upn_viewport_visible(display: UpnReadonlyDisplay) -> None:
-    assert display.viewport().height() > 0
-    assert display.viewport_shows_non_uniform_pixels()
-    assert display.full_upn_visible_without_scrolling()
+def _assert_upn_viewport_visible(
+    display: UpnReadonlyDisplay,
+    dialog: TeamsCardTestConfirmDialog,
+) -> None:
+    assert display.height() >= display.minimum_usable_viewport_height()
+    assert display.renders_readable_upn()
+    assert display.full_upn_visible_without_scrolling(layout_width=_layout_width(dialog))
     assert display.cursor_rect_in_viewport(0)
     text = display.upn_text()
     assert display.cursor_rect_in_viewport(len(text) - 1)
+    assert display.upn_visible_in_dialog_grab(dialog)
 
 
 def _session() -> GraphSession:
@@ -139,7 +143,7 @@ def test_normal_operator_upn_visible_without_scrolling(qapp) -> None:
     _show_dialog(dialog, qapp)
     display = dialog._operator_upn_field
     assert display.upn_text() == "operator@contoso.com"
-    _assert_upn_viewport_visible(display)
+    _assert_upn_viewport_visible(display, dialog)
     dialog.close()
 
 
@@ -151,7 +155,18 @@ def test_normal_recipient_upn_visible_without_scrolling(qapp) -> None:
     _show_dialog(dialog, qapp)
     display = dialog._recipient_upn_field
     assert display.upn_text() == "coworker@contoso.com"
-    _assert_upn_viewport_visible(display)
+    _assert_upn_viewport_visible(display, dialog)
+    dialog.close()
+
+
+def test_dialog_grab_shows_both_upn_fields(qapp) -> None:
+    dialog = TeamsCardTestConfirmDialog(
+        session=_session(),
+        destination=_destination(),
+    )
+    _show_dialog(dialog, qapp)
+    assert dialog._operator_upn_field.upn_visible_in_dialog_grab(dialog)
+    assert dialog._recipient_upn_field.upn_visible_in_dialog_grab(dialog)
     dialog.close()
 
 
@@ -162,7 +177,7 @@ def test_normal_upn_renders_on_single_visible_line(qapp) -> None:
     )
     _show_dialog(dialog, qapp)
     display = dialog._recipient_upn_field
-    _assert_upn_viewport_visible(display)
+    _assert_upn_viewport_visible(display, dialog)
     assert display.content_fits_without_vertical_scroll()
     dialog.close()
 
@@ -177,10 +192,14 @@ def test_confirm_dialog_long_upn_visible(qapp) -> None:
     assert display.upn_text() == LONG_UPN
     layout = display.document().firstBlock().layout()
     assert layout is not None and layout.lineCount() >= 2
-    assert display.viewport_shows_non_uniform_pixels()
-    assert display._lines_fit_horizontally_in_viewport()
+    width = _layout_width(dialog)
+    assert display.height() >= display.minimum_usable_viewport_height()
+    assert display.renders_readable_upn()
+    assert display._lines_fit_horizontally_in_viewport(layout_width=width)
     assert display.content_fits_without_vertical_scroll()
-    assert display.full_upn_visible_without_scrolling()
+    assert display.full_upn_visible_without_scrolling(layout_width=width)
+    assert display.upn_visible_in_dialog_grab(dialog)
+    assert ".com" in display.upn_text()
     display.scroll_to_text_end()
     qapp.processEvents()
     assert display.end_of_text_visible_in_viewport()
@@ -201,23 +220,26 @@ def test_long_recipient_upn_wraps_and_is_fully_inspectable(qapp) -> None:
     )
     _show_dialog(dialog, qapp)
     display = dialog._recipient_upn_field
+    width = _layout_width(dialog)
     assert display.upn_text() == EXTREME_UPN
-    assert display.viewport_shows_non_uniform_pixels()
-    assert display._lines_fit_horizontally_in_viewport()
+    assert display.height() >= display.minimum_usable_viewport_height()
+    assert display.renders_readable_upn()
+    assert display._lines_fit_horizontally_in_viewport(layout_width=width)
+    assert display.upn_visible_in_dialog_grab(dialog)
     assert display.cursor_rect_in_viewport(0)
+    assert display.upn_text().endswith(".com")
     display.scroll_to_text_end()
     qapp.processEvents()
     assert display.end_of_text_visible_in_viewport()
     if display.vertical_scroll_available():
-        bar = display.verticalScrollBar()
-        bar.setValue(0)
+        display.scroll_to_text_start()
         qapp.processEvents()
         assert not display.end_of_text_visible_in_viewport()
-        bar.setValue(bar.maximum())
+        display.scroll_to_text_end()
         qapp.processEvents()
         assert display.end_of_text_visible_in_viewport()
     else:
-        assert display.full_upn_visible_without_scrolling()
+        assert display.full_upn_visible_without_scrolling(layout_width=width)
     dialog.close()
 
 

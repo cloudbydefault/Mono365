@@ -53,6 +53,7 @@ def test_stylesheet_includes_operator_console_selectors(qapp) -> None:
     assert "QDialog {" in sheet
     assert "QScrollBar:vertical" in sheet
     assert "QScrollBar:horizontal" in sheet
+    assert "QFrame#UpnReadonlyField" in sheet
 
 
 def test_stylesheet_includes_dark_combobox_selectors(qapp) -> None:

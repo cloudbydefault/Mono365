@@ -68,15 +68,24 @@ def _destination(*, long_upn: bool = False) -> TeamsDestination:
 
 def _capture(dialog: TeamsCardTestConfirmDialog, app: QApplication, target: Path) -> None:
     dialog.setMinimumWidth(560)
-    dialog.adjustSize()
-    dialog.resize(560, dialog.sizeHint().height())
     dialog.show()
     app.processEvents()
     dialog._fit_upn_displays()
     app.processEvents()
     dialog.adjustSize()
-    dialog.resize(560, dialog.sizeHint().height())
+    dialog.resize(560, max(dialog.sizeHint().height(), dialog.height()))
     app.processEvents()
+    dialog._fit_upn_displays()
+    app.processEvents()
+    for field in (dialog._operator_upn_field, dialog._recipient_upn_field):
+        if not field.renders_readable_upn():
+            raise RuntimeError(
+                f"UPN field does not render readable text: {field.upn_text()!r}"
+            )
+        if not field.upn_visible_in_dialog_grab(dialog):
+            raise RuntimeError(
+                f"UPN not visible in dialog snapshot: {field.upn_text()!r}"
+            )
     pixmap = dialog.grab()
     pixmap.save(str(target), "PNG")
     print(f"{target.name} {pixmap.width()}x{pixmap.height()}")
