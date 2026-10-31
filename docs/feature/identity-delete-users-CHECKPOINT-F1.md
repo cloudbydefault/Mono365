@@ -80,4 +80,11 @@ Use a dedicated test tenant and non-production accounts only.
 - [ ] Activity / audit shows operation without secrets.
 - [ ] Identity list refreshes after completion; repeat Execute on finished plan is prevented.
 
-**Do not merge** until code review and this UAT pass on a controlled tenant.
+## F.1.1 safety review (PR #59)
+
+- **Execution order:** live GET by confirmed object ID → object ID match → UPN match → full protection on fresh `LiveUser` → DELETE.
+- **Privileged protection (fail closed):** direct directory roles, PIM eligibility schedules, role-assignable group memberships; incomplete Graph discovery blocks deletion.
+- **Required delegated permissions (in addition to delete/read):** `RoleManagement.Read.Directory`, `RoleEligibilitySchedule.Read.Directory`, `GroupMember.Read.All`, `Group.Read.All` (v1.0 Graph only; no beta dependency).
+- **Operator:** verified operator object ID required; empty/missing operator never disables self-protection.
+
+Regression tests: `tests/test_delete_users_safety_f11.py`.

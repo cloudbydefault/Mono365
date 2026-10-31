@@ -98,9 +98,11 @@ from mono365.actions.offboarding_policy import (
     is_external_user,
     offboard_self_block_reason,
 )
+from mono365.actions.user_delete_execution import prepare_delete_user_for_execution
 from mono365.actions.user_delete_policy import (
-    delete_user_block_reason,
+    assess_user_delete_protection,
     delete_user_pre_state,
+    eligibility_for_delete_block,
     user_type_label,
 )
 from mono365.exchange.session import ExchangeSessionService
@@ -935,35 +937,22 @@ class ActionEngine:
                 elif running.action_id == ACTION_DELETE_USERS:
                     if graph_client is None:
                         raise ValueError("Graph client is required for delete users.")
-                    block_reason = delete_user_block_reason(
-                        item.target.live_user,
-                        operator_object_id=(
-                            session.operator.object_id if session.operator else ""
-                        ),
-                        target_object_id=item.target.object_id,
-                        client=graph_client,
-                        granted_capabilities=session.granted_capabilities,
+                    operator_object_id = (
+                        session.operator.object_id if session.operator else None
                     )
-                    if block_reason:
-                        results.append(
-                            ActionTargetResult(
-                                target=item.target,
-                                outcome=TargetOutcome.BLOCKED,
-                                verification=VerificationState.NOT_APPLICABLE,
-                                safe_error=block_reason,
-                                requested_change=item.planned_change,
-                            )
-                        )
-                        continue
-                    execution_target = _refreshed_delete_target(
+                    prepared = prepare_delete_user_for_execution(
                         item.target,
-                        users,
+                        users=users,
+                        client=graph_client,
+                        operator_object_id=operator_object_id,
+                        granted_capabilities=session.granted_capabilities,
+                        requested_change=item.planned_change,
                     )
-                    if isinstance(execution_target, ActionTargetResult):
-                        results.append(execution_target)
+                    if isinstance(prepared, ActionTargetResult):
+                        results.append(prepared)
                         continue
                     results.append(
-                        execute_delete_user(execution_target, mutation, users)
+                        execute_delete_user(prepared, mutation, users)
                     )
                 elif running.action_id == ACTION_RESET_PASSWORD:
                     object_id = item.target.object_id
@@ -1640,15 +1629,6 @@ def _delete_live_state(target: ActionTarget) -> str:
     return f"Resolved · {user_type_label(target.live_user)}"
 
 
-def _delete_block_eligibility(block_reason: str) -> TargetEligibility:
-    lowered = block_reason.casefold()
-    if "signed-in operator" in lowered:
-        return TargetEligibility.BLOCKED_SELF_DISABLE
-    if "synchronized" in lowered:
-        return TargetEligibility.BLOCKED_EXTERNAL
-    return TargetEligibility.BLOCKED_AUTH
-
-
 def _refresh_delete_user_state(
     plan: ActionPlan,
     users: GraphUsers,
@@ -1742,14 +1722,14 @@ def _refresh_delete_user_state(
             live_user=live,
             input_token=target.input_token,
         )
-        block_reason = delete_user_block_reason(
+        assessment = assess_user_delete_protection(
+            graph_client,
             live,
-            operator_object_id=operator_object_id,
+            operator_object_id=operator_object_id or None,
             target_object_id=live.id,
-            client=graph_client,
             granted_capabilities=granted_capabilities,
         )
-        if block_reason:
+        if not assessment.allows_delete:
             blocked_item = ActionPlanTarget(
                 target=updated,
                 eligibility=item.eligibility,
@@ -1762,8 +1742,8 @@ def _refresh_delete_user_state(
             refreshed.append(
                 _blocked_delete_refresh_target(
                     blocked_item,
-                    block_reason,
-                    _delete_block_eligibility(block_reason),
+                    assessment.block_reason or "Deletion blocked.",
+                    eligibility_for_delete_block(assessment.code),
                 )
             )
             continue

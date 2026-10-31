@@ -30,6 +30,7 @@ from mono365.graph.capabilities import GraphCapability
 from mono365.graph.errors import GraphNetworkError, GraphNotFoundError, GraphPermissionError
 from mono365.graph.models import GraphSession, LiveUser, OperatorIdentity
 from mono365.graph.mutation import GraphMutationClient, GraphMutationResult
+from mono365.graph.group_membership_read import DirectGroupMembershipReadResult
 from mono365.ui.action_workflow import ActionConfirmDialog
 
 OPERATOR_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
@@ -103,7 +104,8 @@ def test_action_registered_as_destructive() -> None:
     assert definition.risk_level is RiskLevel.DESTRUCTIVE
     assert definition.supports_bulk is True
     assert GraphCapability.USER_DELETE in capabilities_for_action(ACTION_DELETE_USERS)
-    assert GraphCapability.DIRECTORY_ROLE_ASSIGNMENT_READ in capabilities_for_action(
+    assert GraphCapability.GROUP_MEMBERS_READ in capabilities_for_action(ACTION_DELETE_USERS)
+    assert GraphCapability.ROLE_ELIGIBILITY_READ in capabilities_for_action(
         ACTION_DELETE_USERS
     )
 
@@ -127,18 +129,17 @@ def test_delete_user_block_reason_self_sync_and_role_permission() -> None:
         == "On-premises synchronized accounts cannot be deleted through Mono365."
     )
     missing_role_read = capabilities_for_action(ACTION_DELETE_USERS) - {
-        GraphCapability.DIRECTORY_ROLE_ASSIGNMENT_READ
+        GraphCapability.DIRECTORY_ROLE_ASSIGNMENT_READ,
     }
-    assert "RoleManagement.Read.Directory" in (
-        delete_user_block_reason(
-            _live_user(),
-            operator_object_id=OPERATOR_ID,
-            target_object_id=TARGET_ID,
-            client=None,
-            granted_capabilities=missing_role_read,
-        )
-        or ""
+    reason = delete_user_block_reason(
+        _live_user(),
+        operator_object_id=OPERATOR_ID,
+        target_object_id=TARGET_ID,
+        client=None,
+        granted_capabilities=missing_role_read,
     )
+    assert reason is not None
+    assert "RoleManagement.Read.Directory" in reason
 
 
 def test_privileged_role_assignment_blocks_delete(monkeypatch) -> None:
@@ -331,7 +332,19 @@ def test_execute_delete_user_http_204_verified(qapp) -> None:
     assert execute.isEnabled()
 
 
-def test_engine_blocks_self_delete_in_preflight(qapp) -> None:
+def test_engine_blocks_self_delete_in_preflight(qapp, monkeypatch) -> None:
+    monkeypatch.setattr(
+        "mono365.actions.user_delete_policy.discover_direct_directory_roles",
+        lambda *_a, **_k: ((), True, None),
+    )
+    monkeypatch.setattr(
+        "mono365.actions.user_delete_policy.discover_eligible_directory_roles",
+        lambda *_a, **_k: ((), True, None),
+    )
+    monkeypatch.setattr(
+        "mono365.actions.user_delete_policy.read_direct_group_memberships",
+        lambda *_a, **_k: DirectGroupMembershipReadResult((), True, True),
+    )
     engine = ActionEngine(build_default_registry())
     session = _session()
     plan = engine.create_plan(ACTION_DELETE_USERS, session)
@@ -395,9 +408,17 @@ def test_engine_preflight_blocks_cross_tenant_session(qapp) -> None:
 
 
 def test_engine_execute_revalidation_blocks_without_delete(qapp, monkeypatch) -> None:
+    from mono365.actions.user_delete_policy import (
+        UserDeleteBlockCode,
+        UserDeleteProtectionAssessment,
+    )
+
     monkeypatch.setattr(
-        "mono365.actions.engine.delete_user_block_reason",
-        lambda *_args, **_kwargs: "Privileged administrator protection",
+        "mono365.actions.user_delete_execution.assess_user_delete_protection",
+        lambda *_a, **_k: UserDeleteProtectionAssessment(
+            code=UserDeleteBlockCode.DIRECT_DIRECTORY_ROLE,
+            block_reason="Privileged administrator protection",
+        ),
     )
     engine = ActionEngine(build_default_registry())
     session = _session()
