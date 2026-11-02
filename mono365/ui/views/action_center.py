@@ -4,12 +4,14 @@ from __future__ import annotations
 
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import (
+    QFrame,
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
     QLabel,
     QPlainTextEdit,
     QPushButton,
+    QScrollArea,
     QSizePolicy,
     QTableWidget,
     QTableWidgetItem,
@@ -67,8 +69,25 @@ class ActionCenterView(QWidget):
         )
         self._panel = QWidget()
         panel_layout = QVBoxLayout(self._panel)
-        panel_layout.setContentsMargins(24, 22, 24, 24)
-        panel_layout.setSpacing(10)
+        panel_layout.setContentsMargins(0, 0, 0, 0)
+        panel_layout.setSpacing(0)
+
+        # Keep the tables at usable row heights. If there isn't enough space,
+        # scroll the content rather than shrinking both tables to their headers.
+        # The action footer remains outside the scrolling area.
+        self._content_scroll = QScrollArea()
+        self._content_scroll.setObjectName("ActionCenterContentScroll")
+        self._content_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._content_scroll.setWidgetResizable(True)
+        self._content_scroll.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        content = QWidget()
+        content_layout = QVBoxLayout(content)
+        content_layout.setContentsMargins(24, 22, 24, 12)
+        content_layout.setSpacing(10)
+        self._content_scroll.setWidget(content)
+        panel_layout.addWidget(self._content_scroll, 1)
         self._summary = QLabel("No action staged")
         self._summary.setObjectName("PageTitle")
         self._meta = QLabel()
@@ -109,6 +128,7 @@ class ActionCenterView(QWidget):
         )
         table_policy.setVerticalStretch(1)
         self._table.setSizePolicy(table_policy)
+        self._table.setMinimumHeight(_two_row_table_minimum_height(self._table))
         self._results = QTableWidget(0, 6)
         self._results.setHorizontalHeaderLabels(
             ("User", "UPN", "Outcome", "Verification", "Detail", "Request ID")
@@ -123,6 +143,7 @@ class ActionCenterView(QWidget):
         )
         results_policy.setVerticalStretch(1)
         self._results.setSizePolicy(results_policy)
+        self._results.setMinimumHeight(_two_row_table_minimum_height(self._results))
         self._results.hide()
         self._result_details_box = QGroupBox("Result details")
         details_layout = QVBoxLayout(self._result_details_box)
@@ -160,21 +181,27 @@ class ActionCenterView(QWidget):
         self._new_action.hide()
         self._new_action.clicked.connect(self.new_action_requested.emit)
         self._busy = False
-        panel_layout.addWidget(self._summary)
-        panel_layout.addWidget(self._meta)
-        panel_layout.addWidget(self._outcome_banner)
-        panel_layout.addWidget(self._scope_box)
-        panel_layout.addWidget(self._note)
-        panel_layout.addWidget(self._status)
-        panel_layout.addWidget(self._table, 1)
-        panel_layout.addWidget(self._results, 1)
-        panel_layout.addWidget(self._result_details_box)
-        panel_layout.addWidget(self._resolve_unresolved)
+        content_layout.addWidget(self._summary)
+        content_layout.addWidget(self._meta)
+        content_layout.addWidget(self._outcome_banner)
+        content_layout.addWidget(self._scope_box)
+        content_layout.addWidget(self._note)
+        content_layout.addWidget(self._status)
+        content_layout.addWidget(self._table, 1)
+        content_layout.addWidget(self._results, 1)
+        content_layout.addWidget(self._result_details_box)
+
+        footer = QWidget()
+        footer_layout = QVBoxLayout(footer)
+        footer_layout.setContentsMargins(24, 0, 24, 24)
+        footer_layout.setSpacing(10)
+        footer_layout.addWidget(self._resolve_unresolved)
         action_row = QHBoxLayout()
         action_row.addStretch()
         action_row.addWidget(self._execute)
         action_row.addWidget(self._new_action)
-        panel_layout.addLayout(action_row)
+        footer_layout.addLayout(action_row)
+        panel_layout.addWidget(footer)
         self._layout = QVBoxLayout(self)
         self._layout.setContentsMargins(0, 0, 0, 0)
         self._layout.addWidget(self._empty)
@@ -718,6 +745,18 @@ class ActionCenterView(QWidget):
         )
         self._outcome_banner.set_message(title, detail, tone=tone)
         self._outcome_banner.show()
+
+
+def _two_row_table_minimum_height(table: QTableWidget) -> int:
+    """Reserve room for headers, two data rows, and horizontal scrolling."""
+
+    return (
+        table.horizontalHeader().sizeHint().height()
+        + 2 * table.verticalHeader().defaultSectionSize()
+        + table.horizontalScrollBar().sizeHint().height()
+        + 2 * table.frameWidth()
+        + 8
+    )
 
 
 def _stretch_last_column(table: QTableWidget) -> None:
