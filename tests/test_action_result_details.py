@@ -3,11 +3,14 @@
 from mono365.actions.definitions import ACTION_DELETE_USERS
 from mono365.actions.plan import ActionTargetResult, TargetOutcome, VerificationState
 from mono365.actions.targets import ActionTarget, ActionTargetOrigin
+from mono365.actions.user_delete_policy import RECOVERY_GUIDANCE
 from mono365.ui.action_result_details import (
     compact_result_table_detail,
+    compact_result_table_step,
     default_result_row_index,
     format_result_details_panel,
     result_explanation,
+    result_table_step_full_label,
 )
 
 TARGET = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
@@ -81,6 +84,62 @@ def test_compact_detail_uses_step_label_and_truncates() -> None:
     compact = compact_result_table_detail(long, max_length=20)
     assert compact.endswith("…")
     assert len(compact) == 20
+
+
+def test_compact_step_keeps_short_labels_and_shortens_recovery_guidance() -> None:
+    denied = _delete_403_result()
+    assert compact_result_table_step(denied) == "Deletion denied · HTTP 403"
+    recovery = ActionTargetResult(
+        target=_target(),
+        outcome=TargetOutcome.SUCCEEDED,
+        verification=VerificationState.VERIFIED_SUCCESS,
+        step_label=RECOVERY_GUIDANCE,
+    )
+    assert compact_result_table_step(recovery) == "Recovery guidance"
+    assert result_table_step_full_label(recovery) == RECOVERY_GUIDANCE
+    panel = format_result_details_panel(recovery, action_id=ACTION_DELETE_USERS)
+    assert RECOVERY_GUIDANCE in panel
+
+
+def test_details_panel_uses_device_and_exchange_headers() -> None:
+    device = ActionTargetResult(
+        target=ActionTarget(
+            target_type="device",
+            object_id="dev-1",
+            display_name="Laptop",
+            user_principal_name=None,
+            origin=ActionTargetOrigin.MANUAL_LIVE,
+            serial_number="SN123",
+        ),
+        outcome=TargetOutcome.SUCCEEDED,
+        verification=VerificationState.VERIFIED_SUCCESS,
+    )
+    device_panel = format_result_details_panel(device, device_plan=True)
+    assert device_panel.startswith("Device: Laptop")
+    assert "Serial: SN123" in device_panel
+    assert "User:" not in device_panel
+
+    exchange = ActionTargetResult(
+        target=ActionTarget(
+            target_type="exchange_permission",
+            object_id=None,
+            display_name="Support",
+            user_principal_name="alex@example.test",
+            origin=ActionTargetOrigin.MANUAL_LIVE,
+            exchange_delegate_display_name="Alex Wilber",
+            exchange_permission_kind="full_access",
+        ),
+        outcome=TargetOutcome.SUCCEEDED,
+        verification=VerificationState.VERIFIED_SUCCESS,
+    )
+    exchange_panel = format_result_details_panel(
+        exchange,
+        exchange_permission_plan=True,
+    )
+    assert "Shared mailbox: Support" in exchange_panel
+    assert "Delegate: Alex Wilber" in exchange_panel
+    assert "Permission: Full Access" in exchange_panel
+    assert "UPN:" not in exchange_panel
 
 
 def test_delete_403_panel_emphasizes_authorization_without_role_claim() -> None:

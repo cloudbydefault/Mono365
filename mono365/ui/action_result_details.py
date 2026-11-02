@@ -12,6 +12,8 @@ _DELETE_USERS_403_PANEL_EXPLANATION = (
 )
 _DELETE_DENIED_403_STEP = "Deletion denied · HTTP 403"
 _DEFAULT_COMPACT_DETAIL_LENGTH = 48
+_DEFAULT_COMPACT_STEP_LENGTH = 36
+_COMPACT_STEP_RECOVERY_LABEL = "Recovery guidance"
 
 
 def default_result_row_index(results: tuple[ActionTargetResult, ...]) -> int:
@@ -45,17 +47,41 @@ def compact_result_table_detail(
     return text[: max_length - 1].rstrip() + "…"
 
 
+def result_table_step_full_label(result: ActionTargetResult) -> str | None:
+    raw = result.step_label or result.requested_change
+    if not raw or raw == "—":
+        return None
+    return raw
+
+
+def compact_result_table_step(
+    result: ActionTargetResult,
+    *,
+    max_length: int = _DEFAULT_COMPACT_STEP_LENGTH,
+) -> str:
+    raw = result.step_label or result.requested_change or "—"
+    if raw == "—" or len(raw) <= max_length:
+        return raw
+    if _looks_like_guidance(raw):
+        return _COMPACT_STEP_RECOVERY_LABEL
+    return raw[: max_length - 1].rstrip() + "…"
+
+
 def format_result_details_panel(
     result: ActionTargetResult,
     *,
     action_id: str | None = None,
+    device_plan: bool = False,
+    exchange_permission_plan: bool = False,
 ) -> str:
     target = result.target
-    name = target.display_name or target.input_token or "—"
-    upn = target.user_principal_name or target.serial_number or "—"
+    header_lines = _result_details_header_lines(
+        result,
+        device_plan=device_plan,
+        exchange_permission_plan=exchange_permission_plan,
+    )
     lines = [
-        f"User: {name}",
-        f"UPN: {upn}",
+        *header_lines,
         "",
         f"Outcome: {result.outcome.value}",
         f"Verification: {verification_display(result)}",
@@ -146,6 +172,44 @@ def verification_display(result: ActionTargetResult) -> str:
     if result.outcome is TargetOutcome.BLOCKED:
         return "Blocked"
     return result.verification.value
+
+
+def _result_details_header_lines(
+    result: ActionTargetResult,
+    *,
+    device_plan: bool,
+    exchange_permission_plan: bool,
+) -> list[str]:
+    target = result.target
+    if exchange_permission_plan or target.target_type == "exchange_permission":
+        from mono365.actions.shared_mailbox_delegation import (
+            ExchangePermissionKind,
+            permission_label,
+        )
+
+        mailbox = target.display_name or target.input_token or "—"
+        delegate = (
+            target.exchange_delegate_display_name
+            or target.user_principal_name
+            or "—"
+        )
+        permission_key = target.exchange_permission_kind or ""
+        try:
+            permission = permission_label(ExchangePermissionKind(permission_key))
+        except ValueError:
+            permission = permission_key or "—"
+        return [
+            f"Shared mailbox: {mailbox}",
+            f"Delegate: {delegate}",
+            f"Permission: {permission}",
+        ]
+    if device_plan or target.target_type == "device":
+        device_name = target.display_name or target.device_name or target.input_token or "—"
+        serial = target.serial_number or "—"
+        return [f"Device: {device_name}", f"Serial: {serial}"]
+    name = target.display_name or target.input_token or "—"
+    upn = target.user_principal_name or "—"
+    return [f"User: {name}", f"UPN: {upn}"]
 
 
 def _is_delete_users_403(

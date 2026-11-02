@@ -43,8 +43,10 @@ from mono365.actions.plan import (
 )
 from mono365.ui.action_result_details import (
     compact_result_table_detail,
+    compact_result_table_step,
     default_result_row_index,
     format_result_details_panel,
+    result_table_step_full_label,
 )
 from mono365.ui.widgets import EmptyStateView, ResultBanner
 
@@ -136,6 +138,8 @@ class ActionCenterView(QWidget):
         self._result_details_box.hide()
         self._execution_results: tuple[ActionTargetResult, ...] = ()
         self._results_action_id: str | None = None
+        self._results_device_plan = False
+        self._results_exchange_permission_plan = False
         self._results.itemSelectionChanged.connect(self._on_result_row_selected)
         self._resolve_unresolved = QPushButton("Resolve unresolved users…")
         self._resolve_unresolved.setEnabled(False)
@@ -426,6 +430,8 @@ class ActionCenterView(QWidget):
             self._result_details_box.hide()
             self._execution_results = ()
             self._results_action_id = None
+            self._results_device_plan = False
+            self._results_exchange_permission_plan = False
 
         if exchange_permission_plan:
             self._resolve_unresolved.hide()
@@ -500,6 +506,8 @@ class ActionCenterView(QWidget):
     ) -> None:
         self._execution_results = results
         self._results_action_id = action_id
+        self._results_device_plan = device_plan
+        self._results_exchange_permission_plan = exchange_permission_plan
         if exchange_permission_plan:
             self._results.setColumnCount(7)
             self._results.setHorizontalHeaderLabels(
@@ -542,7 +550,8 @@ class ActionCenterView(QWidget):
             name = target.display_name or target.input_token or "—"
             full_detail = result.safe_error or "—"
             detail = compact_result_table_detail(result)
-            step = result.step_label or result.requested_change or "—"
+            full_step_label = result_table_step_full_label(result)
+            step = compact_result_table_step(result)
             if exchange_permission_plan:
                 permission_key = target.exchange_permission_kind or ""
                 try:
@@ -594,6 +603,13 @@ class ActionCenterView(QWidget):
                 detail_column = 5 if len(values) >= 7 else 4
                 if column == detail_column and full_detail not in {"—", detail}:
                     cell.setToolTip(full_detail)
+                if (
+                    (device_plan or show_step_column)
+                    and column == 2
+                    and full_step_label
+                    and full_step_label != step
+                ):
+                    cell.setToolTip(full_step_label)
                 self._results.setItem(row, column, cell)
         self._select_default_result_row()
 
@@ -621,7 +637,12 @@ class ActionCenterView(QWidget):
             return
         result = self._execution_results[row]
         self._result_details.setPlainText(
-            format_result_details_panel(result, action_id=self._results_action_id)
+            format_result_details_panel(
+                result,
+                action_id=self._results_action_id,
+                device_plan=self._results_device_plan,
+                exchange_permission_plan=self._results_exchange_permission_plan,
+            )
         )
 
     def _configure_plan_table_header(self) -> None:

@@ -20,6 +20,11 @@ from mono365.actions.plan import (
     VerificationState,
 )
 from mono365.actions.targets import ActionTarget, ActionTargetOrigin
+from mono365.actions.user_delete_policy import RECOVERY_GUIDANCE
+from mono365.actions.definitions import (
+    ACTION_DELETE_INTUNE_DEVICES,
+    ACTION_MANAGE_SHARED_MAILBOX_PERMISSIONS,
+)
 from mono365.graph.models import OperatorIdentity
 from mono365.ui.views.action_center import ActionCenterView
 from tests.test_offboarding_preview_ux import _plan as _offboard_plan
@@ -140,6 +145,9 @@ def test_partial_delete_auto_selects_failed_row_and_shows_403_guidance(qapp) -> 
     detail_cell = view._results.item(1, 5)
     assert detail_cell is not None
     assert detail_cell.text() == "Deletion denied · HTTP 403"
+    step_cell = view._results.item(1, 2)
+    assert step_cell is not None
+    assert step_cell.text() == "Deletion denied · HTTP 403"
     assert "Insufficient privileges" in (detail_cell.toolTip() or "")
 
 
@@ -211,3 +219,142 @@ def test_offboarding_results_layout_still_works(qapp) -> None:
     assert not view._result_details_box.isHidden()
     assert "Outcome: succeeded" in view._result_details.toPlainText()
     assert view._results.horizontalHeaderItem(2).text() == "Step"
+
+
+def test_delete_success_compact_step_and_full_recovery_in_panel(qapp) -> None:
+    view = ActionCenterView()
+    plan, execution = _delete_plan_partial_execution()
+    success = ActionTargetResult(
+        target=plan.targets[0].target,
+        outcome=TargetOutcome.SUCCEEDED,
+        verification=VerificationState.VERIFIED_SUCCESS,
+        step_label=RECOVERY_GUIDANCE,
+        requested_change="Delete user (recoverable)",
+    )
+    failed = execution.target_results[1]
+    execution = ActionExecutionResult(
+        operation_id=execution.operation_id,
+        action_id=execution.action_id,
+        status=execution.status,
+        target_results=(success, failed),
+        completed_at=execution.completed_at,
+    )
+    view.show_plan(plan, ActionPreflight(True, None, frozenset()), execution=execution)
+    step_cell = view._results.item(0, 2)
+    assert step_cell is not None
+    assert step_cell.text() == "Recovery guidance"
+    assert step_cell.toolTip() == RECOVERY_GUIDANCE
+    view._results.selectRow(0)
+    assert RECOVERY_GUIDANCE in view._result_details.toPlainText()
+
+
+def test_intune_device_result_details_use_device_labels(qapp) -> None:
+    from tests.intune_device_delete_fakes import live_managed
+
+    view = ActionCenterView()
+    live = live_managed()
+    target = ActionTarget(
+        target_type="device",
+        object_id=live.id,
+        display_name=live.device_name,
+        user_principal_name=None,
+        origin=ActionTargetOrigin.TOOL_LIVE,
+        serial_number=live.serial_number,
+        device_name=live.device_name,
+        live_device=live,
+    )
+    plan = ActionPlan(
+        operation_id="op-intune",
+        action_id=ACTION_DELETE_INTUNE_DEVICES,
+        action_label="Delete Intune managed devices",
+        tenant_id=TENANT,
+        operator=OperatorIdentity(
+            object_id=OPERATOR,
+            display_name="Admin",
+            user_principal_name="admin@example.test",
+            mail=None,
+        ),
+        created_at=NOW,
+        targets=(),
+        risk_level=RiskLevel.DESTRUCTIVE,
+        status=ActionStatus.SUCCEEDED,
+        required_capabilities=frozenset(),
+    )
+    execution = ActionExecutionResult(
+        operation_id="op-intune",
+        action_id=ACTION_DELETE_INTUNE_DEVICES,
+        status=ActionStatus.SUCCEEDED,
+        target_results=(
+            ActionTargetResult(
+                target=target,
+                outcome=TargetOutcome.SUCCEEDED,
+                verification=VerificationState.VERIFIED_SUCCESS,
+                step_label="Delete Intune record",
+            ),
+        ),
+        completed_at=NOW,
+    )
+    view.show_plan(plan, ActionPreflight(True, None, frozenset()), execution=execution)
+    panel = view._result_details.toPlainText()
+    assert panel.startswith(f"Device: {live.device_name}")
+    assert f"Serial: {live.serial_number}" in panel
+    assert "User:" not in panel
+
+
+def test_exchange_permission_result_details_labels(qapp) -> None:
+    view = ActionCenterView()
+    target = ActionTarget(
+        target_type="exchange_permission",
+        object_id=None,
+        display_name="Support",
+        user_principal_name="alex@example.test",
+        origin=ActionTargetOrigin.MANUAL_LIVE,
+        exchange_delegate_display_name="Alex Wilber",
+        exchange_permission_kind="full_access",
+    )
+    plan = ActionPlan(
+        operation_id="op-ex",
+        action_id=ACTION_MANAGE_SHARED_MAILBOX_PERMISSIONS,
+        action_label="Manage shared mailbox permissions",
+        tenant_id=TENANT,
+        operator=OperatorIdentity(
+            object_id=OPERATOR,
+            display_name="Admin",
+            user_principal_name="admin@example.test",
+            mail=None,
+        ),
+        created_at=NOW,
+        targets=(),
+        risk_level=RiskLevel.SENSITIVE,
+        status=ActionStatus.SUCCEEDED,
+        required_capabilities=frozenset(),
+    )
+    execution = ActionExecutionResult(
+        operation_id="op-ex",
+        action_id=ACTION_MANAGE_SHARED_MAILBOX_PERMISSIONS,
+        status=ActionStatus.SUCCEEDED,
+        target_results=(
+            ActionTargetResult(
+                target=target,
+                outcome=TargetOutcome.SUCCEEDED,
+                verification=VerificationState.VERIFIED_SUCCESS,
+            ),
+        ),
+        completed_at=NOW,
+    )
+    view.show_plan(plan, ActionPreflight(True, None, frozenset()), execution=execution)
+    panel = view._result_details.toPlainText()
+    assert "Shared mailbox: Support" in panel
+    assert "Delegate: Alex Wilber" in panel
+    assert "Permission: Full Access" in panel
+
+
+def test_switching_result_rows_updates_details_panel(qapp) -> None:
+    view = ActionCenterView()
+    plan, execution = _delete_plan_partial_execution()
+    view.show_plan(plan, ActionPreflight(True, None, frozenset()), execution=execution)
+    assert "Microsoft Graph denied deletion" in view._result_details.toPlainText()
+    view._results.selectRow(0)
+    assert "deleted@contoso.com" in view._result_details.toPlainText()
+    view._results.selectRow(1)
+    assert "Microsoft Graph denied deletion" in view._result_details.toPlainText()
