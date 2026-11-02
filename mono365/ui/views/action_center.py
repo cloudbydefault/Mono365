@@ -20,6 +20,7 @@ from PyQt6.QtWidgets import (
 from mono365.actions.definitions import (
     ACTION_COPY_GROUP_MEMBERSHIPS,
     ACTION_DELETE_INTUNE_DEVICES,
+    ACTION_DELETE_USERS,
     ACTION_DEREGISTER_AUTOPILOT_DEVICES,
     ACTION_MANAGE_ACCESS_PACKAGES,
     ACTION_MANAGE_DISTRIBUTION_LIST_MEMBERS,
@@ -380,6 +381,7 @@ class ActionCenterView(QWidget):
                 show_step_column=plan.action_id
                 in {
                     ACTION_OFFBOARD_USERS,
+                    ACTION_DELETE_USERS,
                     ACTION_COPY_GROUP_MEMBERSHIPS,
                     ACTION_MANAGE_GROUP_MEMBERSHIPS,
                     ACTION_MANAGE_ACCESS_PACKAGES,

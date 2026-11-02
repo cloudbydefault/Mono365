@@ -33,6 +33,13 @@ _VERIFICATION_PARSE_FAILURE = (
     "Graph accepted deletion (HTTP 204), but verification could not be completed "
     "due to an unexpected response. Confirm the account in Microsoft Entra admin center."
 )
+_DELETE_DENIED_403_GUIDANCE = (
+    "Deletion denied by Microsoft Graph (HTTP 403). This account may have a "
+    "privileged administrator role, or your signed-in account may lack the "
+    "permissions required to delete it. Check the target account under "
+    "Microsoft Entra → Users → Assigned roles. This user was not deleted."
+)
+_DELETE_DENIED_403_STEP = "Deletion denied · HTTP 403"
 
 
 def execute_delete_user(
@@ -47,6 +54,18 @@ def execute_delete_user(
     try:
         result = mutation.delete_user(target.object_id)
     except GraphPermissionError as error:
+        if error.details.status == 403:
+            return _failed(
+                target,
+                _delete_denied_403_message(
+                    error.details.message,
+                    error.details.request_id,
+                ),
+                error.details.request_id,
+                pre_state=pre_state,
+                requested_change=requested_change,
+                step_label=_DELETE_DENIED_403_STEP,
+            )
         return _failed(
             target,
             error.details.message,
@@ -175,6 +194,18 @@ def _user_absent_from_active_directory(
     return False, None
 
 
+def _delete_denied_403_message(
+    graph_message: str | None,
+    request_id: str | None,
+) -> str:
+    parts = [_DELETE_DENIED_403_GUIDANCE]
+    if graph_message and graph_message.strip():
+        parts.append(f"Graph: {graph_message.strip()}")
+    if request_id:
+        parts.append(f"Request ID: {request_id}")
+    return "\n".join(parts)
+
+
 def _failed(
     target: ActionTarget,
     message: str,
@@ -182,6 +213,7 @@ def _failed(
     *,
     pre_state: str,
     requested_change: str,
+    step_label: str | None = None,
 ) -> ActionTargetResult:
     return ActionTargetResult(
         target=target,
@@ -191,4 +223,5 @@ def _failed(
         request_id=request_id,
         pre_state=pre_state,
         requested_change=requested_change,
+        step_label=step_label,
     )

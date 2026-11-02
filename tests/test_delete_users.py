@@ -191,7 +191,7 @@ def test_single_user_delete_http_204_verified() -> None:
     mutation.delete_user.assert_called_once_with(TARGET_ID)
 
 
-def test_execute_delete_user_http_403_shows_graph_message() -> None:
+def test_execute_delete_user_http_403_shows_helpful_guidance() -> None:
     target = _action_target()
     mutation = MagicMock(spec=GraphMutationClient)
     mutation.delete_user.side_effect = GraphPermissionError(
@@ -205,7 +205,49 @@ def test_execute_delete_user_http_403_shows_graph_message() -> None:
     users = MagicMock()
     result = execute_delete_user(target, mutation, users)
     assert result.outcome.name == "FAILED"
-    assert "Insufficient privileges" in (result.safe_error or "")
+    assert result.request_id == "req-403"
+    assert result.step_label == "Deletion denied · HTTP 403"
+    detail = result.safe_error or ""
+    assert detail.startswith(
+        "Deletion denied by Microsoft Graph (HTTP 403)."
+    )
+    assert "may have a privileged administrator role" in detail
+    assert "Assigned roles" in detail
+    assert "Graph: Insufficient privileges to complete the operation." in detail
+    assert "Request ID: req-403" in detail
+    assert "Global Administrator" not in detail
+    assert "has a privileged administrator role" not in detail
+    users.get.assert_not_called()
+
+
+def test_execute_delete_user_non_403_permission_error_unchanged() -> None:
+    target = _action_target()
+    mutation = MagicMock(spec=GraphMutationClient)
+    mutation.delete_user.side_effect = GraphPermissionError(
+        MagicMock(
+            status=401,
+            code="InvalidAuthenticationToken",
+            message="Access token expired.",
+            request_id="req-401",
+        )
+    )
+    result = execute_delete_user(target, mutation, MagicMock())
+    assert result.outcome.name == "FAILED"
+    assert result.safe_error == "Access token expired."
+    assert result.step_label is None
+
+
+def test_execute_delete_user_http_404_on_delete_failed_unchanged() -> None:
+    target = _action_target()
+    mutation = MagicMock(spec=GraphMutationClient)
+    mutation.delete_user.side_effect = GraphRequestError(
+        MagicMock(status=404, code="Request_ResourceNotFound", message="gone", request_id="r")
+    )
+    users = MagicMock()
+    result = execute_delete_user(target, mutation, users)
+    assert result.outcome.name == "FAILED"
+    assert result.safe_error == "gone"
+    assert result.step_label is None
     users.get.assert_not_called()
 
 
@@ -325,8 +367,8 @@ def test_engine_bulk_execute_partial_failure(qapp) -> None:
         raise GraphPermissionError(
             MagicMock(
                 status=403,
-                code="Forbidden",
-                message="Cannot delete a privileged administrator.",
+                code="Authorization_RequestDenied",
+                message="Insufficient privileges to complete the operation.",
                 request_id="deny",
             )
         )
@@ -340,11 +382,22 @@ def test_engine_bulk_execute_partial_failure(qapp) -> None:
         users,
         auth_ops=MagicMock(),
     )
+    assert _finished.status is ActionStatus.PARTIAL
     assert len(execution.target_results) == 2
     outcomes = {item.target.object_id: item.outcome.name for item in execution.target_results}
     assert outcomes[TARGET_ID] == "SUCCEEDED"
     assert outcomes[OTHER_ID] == "FAILED"
     assert mutation.delete_user.call_count == 2
+    failed = next(
+        item for item in execution.target_results if item.target.object_id == OTHER_ID
+    )
+    assert failed.step_label == "Deletion denied · HTTP 403"
+    assert failed.request_id == "deny"
+    assert "Deletion denied by Microsoft Graph (HTTP 403)" in (failed.safe_error or "")
+    succeeded = next(
+        item for item in execution.target_results if item.target.object_id == TARGET_ID
+    )
+    assert succeeded.verification.name == "VERIFIED_SUCCESS"
 
 
 def test_engine_preflight_ready_without_role_permissions(qapp) -> None:
