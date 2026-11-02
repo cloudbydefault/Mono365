@@ -135,7 +135,11 @@ def test_intune_action_center_uses_device_serial(qapp) -> None:
     assert results[:3] == ["Device", "Serial", "Step"]
     assert view._execute.text() == "Delete Intune devices"
     assert BITLOCKER_WARNING in view._table.item(0, 6).text()
-    assert "client completion is not verified" in view._results.item(0, 5).text()
+    detail_cell = view._results.item(0, 5)
+    assert detail_cell is not None
+    assert detail_cell.text() == "Delete Intune record"
+    assert "client completion is not verified" in (detail_cell.toolTip() or "")
+    assert "client completion is not verified" in view._result_details.toPlainText()
 
 
 def test_wipe_execute_button_label(qapp) -> None:

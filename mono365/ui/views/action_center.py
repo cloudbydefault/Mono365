@@ -41,6 +41,11 @@ from mono365.actions.plan import (
     TargetOutcome,
     VerificationState,
 )
+from mono365.ui.action_result_details import (
+    compact_result_table_detail,
+    default_result_row_index,
+    format_result_details_panel,
+)
 from mono365.ui.widgets import EmptyStateView, ResultBanner
 
 _SCOPE_MIN_HEIGHT = 120
@@ -116,6 +121,22 @@ class ActionCenterView(QWidget):
         results_policy.setVerticalStretch(1)
         self._results.setSizePolicy(results_policy)
         self._results.hide()
+        self._result_details_box = QGroupBox("Result details")
+        details_layout = QVBoxLayout(self._result_details_box)
+        details_layout.setContentsMargins(12, 16, 12, 12)
+        self._result_details = QPlainTextEdit()
+        self._result_details.setReadOnly(True)
+        self._result_details.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
+        self._result_details.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        self._result_details.setMinimumHeight(96)
+        self._result_details.setMaximumHeight(220)
+        details_layout.addWidget(self._result_details)
+        self._result_details_box.hide()
+        self._execution_results: tuple[ActionTargetResult, ...] = ()
+        self._results_action_id: str | None = None
+        self._results.itemSelectionChanged.connect(self._on_result_row_selected)
         self._resolve_unresolved = QPushButton("Resolve unresolved users…")
         self._resolve_unresolved.setEnabled(False)
         self._resolve_handler = None
@@ -137,6 +158,7 @@ class ActionCenterView(QWidget):
         panel_layout.addWidget(self._status)
         panel_layout.addWidget(self._table, 1)
         panel_layout.addWidget(self._results, 1)
+        panel_layout.addWidget(self._result_details_box)
         panel_layout.addWidget(self._resolve_unresolved)
         action_row = QHBoxLayout()
         action_row.addStretch()
@@ -397,9 +419,13 @@ class ActionCenterView(QWidget):
             )
             self._configure_results_table_header()
             self._results.show()
+            self._result_details_box.show()
         else:
             self._results.setRowCount(0)
             self._results.hide()
+            self._result_details_box.hide()
+            self._execution_results = ()
+            self._results_action_id = None
 
         if exchange_permission_plan:
             self._resolve_unresolved.hide()
@@ -472,6 +498,8 @@ class ActionCenterView(QWidget):
         exchange_permission_plan: bool = False,
         action_id: str | None = None,
     ) -> None:
+        self._execution_results = results
+        self._results_action_id = action_id
         if exchange_permission_plan:
             self._results.setColumnCount(7)
             self._results.setHorizontalHeaderLabels(
@@ -512,7 +540,8 @@ class ActionCenterView(QWidget):
         for row, result in enumerate(results):
             target = result.target
             name = target.display_name or target.input_token or "—"
-            detail = result.safe_error or "—"
+            full_detail = result.safe_error or "—"
+            detail = compact_result_table_detail(result)
             step = result.step_label or result.requested_change or "—"
             if exchange_permission_plan:
                 permission_key = target.exchange_permission_kind or ""
@@ -562,13 +591,63 @@ class ActionCenterView(QWidget):
                 cell = QTableWidgetItem(str(value))
                 if device_plan and target.object_id:
                     cell.setToolTip(_device_id_tooltip(action_id, target.object_id))
+                detail_column = 5 if len(values) >= 7 else 4
+                if column == detail_column and full_detail not in {"—", detail}:
+                    cell.setToolTip(full_detail)
                 self._results.setItem(row, column, cell)
+        self._select_default_result_row()
+
+    def _select_default_result_row(self) -> None:
+        index = default_result_row_index(self._execution_results)
+        if index < 0:
+            self._result_details.clear()
+            return
+        self._results.blockSignals(True)
+        try:
+            self._results.selectRow(index)
+        finally:
+            self._results.blockSignals(False)
+        self._show_result_details(index)
+
+    def _on_result_row_selected(self) -> None:
+        selected = self._results.selectedItems()
+        if not selected:
+            return
+        self._show_result_details(selected[0].row())
+
+    def _show_result_details(self, row: int) -> None:
+        if row < 0 or row >= len(self._execution_results):
+            self._result_details.clear()
+            return
+        result = self._execution_results[row]
+        self._result_details.setPlainText(
+            format_result_details_panel(result, action_id=self._results_action_id)
+        )
 
     def _configure_plan_table_header(self) -> None:
         _stretch_last_column(self._table)
 
     def _configure_results_table_header(self) -> None:
-        _stretch_last_column(self._results)
+        header = self._results.horizontalHeader()
+        last = max(0, self._results.columnCount() - 1)
+        detail_column = 5 if self._results.columnCount() >= 7 else 4
+        for column in range(last + 1):
+            if column == detail_column:
+                header.setSectionResizeMode(
+                    column,
+                    QHeaderView.ResizeMode.ResizeToContents,
+                )
+            elif column == last:
+                header.setSectionResizeMode(
+                    column,
+                    QHeaderView.ResizeMode.Stretch,
+                )
+            else:
+                header.setSectionResizeMode(
+                    column,
+                    QHeaderView.ResizeMode.ResizeToContents,
+                )
+        header.setStretchLastSection(True)
 
     def _show_outcome_banner(self, status: ActionStatus) -> None:
         messages = {
