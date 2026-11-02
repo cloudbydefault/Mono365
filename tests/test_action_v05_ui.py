@@ -54,7 +54,7 @@ def test_identity_action_launcher_has_only_v05_active(qapp, tmp_path: Path) -> N
     assert buttons["Reset passwords"].isEnabled()
     assert buttons["Temporary Access Pass"].isEnabled()
     assert buttons["Offboard users"].isEnabled()
-    assert not buttons["Delete users"].isEnabled()
+    assert buttons["Delete users"].isEnabled()
 
 
 def test_command_palette_registers_actions(qapp, tmp_path: Path) -> None:

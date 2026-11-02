@@ -20,6 +20,7 @@ from PyQt6.QtWidgets import (
 
 from mono365.actions.definitions import (
     ACTION_CREATE_TAP,
+    ACTION_DELETE_USERS,
     ACTION_DISABLE_USERS,
     ACTION_OFFBOARD_USERS,
     ACTION_RESET_PASSWORD,
@@ -85,7 +86,11 @@ class IdentitiesView(QWidget):
             0,
             2,
         )
-        actions.addWidget(self._action_button("Delete users", enabled=False), 1, 0)
+        actions.addWidget(
+            self._action_button("Delete users", action_id=ACTION_DELETE_USERS),
+            1,
+            0,
+        )
         actions.addWidget(
             self._action_button(
                 "Reset passwords",
@@ -299,7 +304,7 @@ class IdentitiesView(QWidget):
         enabled: bool = True,
     ) -> QPushButton:
         button = QPushButton(label)
-        if action_id is ACTION_OFFBOARD_USERS:
+        if action_id in {ACTION_OFFBOARD_USERS, ACTION_DELETE_USERS}:
             button.setObjectName("DestructiveAction")
         if action_id is None:
             button.setEnabled(False)

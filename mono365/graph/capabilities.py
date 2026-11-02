@@ -15,6 +15,7 @@ class GraphCapability(str, Enum):
     MANAGED_DEVICES_READWRITE = "managed_devices_readwrite"
     USER_REVOKE_SESSIONS = "user_revoke_sessions"
     USER_ENABLE_DISABLE_ACCOUNT = "user_enable_disable_account"
+    USER_DELETE = "user_delete"
     USER_RESET_PASSWORD = "user_reset_password"
     USER_TAP_READWRITE = "user_tap_readwrite"
     GROUP_MEMBERS_READ = "group_members_read"
@@ -52,6 +53,7 @@ _SCOPES: dict[GraphCapability, str] = {
     ),
     GraphCapability.USER_REVOKE_SESSIONS: "User.RevokeSessions.All",
     GraphCapability.USER_ENABLE_DISABLE_ACCOUNT: "User.EnableDisableAccount.All",
+    GraphCapability.USER_DELETE: "User.ReadWrite.All",
     GraphCapability.USER_RESET_PASSWORD: "UserAuthenticationMethod.ReadWrite.All",
     GraphCapability.USER_TAP_READWRITE: "UserAuthMethod-TAP.ReadWrite.All",
     GraphCapability.GROUP_MEMBERS_READ: "GroupMember.Read.All",
@@ -94,6 +96,7 @@ OPTIONAL_ACTION_CAPABILITIES = frozenset(
     {
         GraphCapability.USER_REVOKE_SESSIONS,
         GraphCapability.USER_ENABLE_DISABLE_ACCOUNT,
+        GraphCapability.USER_DELETE,
         GraphCapability.USER_RESET_PASSWORD,
         GraphCapability.USER_TAP_READWRITE,
         GraphCapability.AUTOPILOT_DEVICES_READWRITE,
@@ -156,7 +159,18 @@ def all_mono365_graph_scopes() -> tuple[str, ...]:
 def deployment_graph_scopes() -> tuple[str, ...]:
     """Desired Mono365 App Registration delegated permission set."""
 
-    return scopes_for(DEPLOYMENT_CAPABILITIES)
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for capability in GraphCapability:
+        if capability not in DEPLOYMENT_CAPABILITIES:
+            continue
+        scope = _SCOPES[capability]
+        key = scope.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        ordered.append(scope)
+    return tuple(ordered)
 
 
 def optional_teams_graph_scopes() -> tuple[str, ...]:
@@ -176,6 +190,18 @@ def scopes_for(capabilities: set[GraphCapability] | frozenset[GraphCapability]) 
         _SCOPES[capability]
         for capability in GraphCapability
         if capability in capabilities
+    )
+
+
+def missing_delegated_permissions_message(
+    missing: frozenset[GraphCapability],
+) -> str:
+    if not missing:
+        return "Required action permissions are not available."
+    scope_names = sorted({scope_for(capability) for capability in missing})
+    return (
+        "Required action permissions are not available: "
+        + ", ".join(scope_names)
     )
 
 

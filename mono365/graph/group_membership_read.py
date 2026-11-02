@@ -57,6 +57,8 @@ def read_direct_group_membership_ids(
 def read_direct_group_memberships(
     client: GraphClient,
     object_id: str,
+    *,
+    strict_collection: bool = False,
 ) -> DirectGroupMembershipReadResult:
     """Enumerate direct group memberships via memberOf (not transitive)."""
     path = (
@@ -68,6 +70,7 @@ def read_direct_group_memberships(
             client,
             path,
             capability=GraphCapability.GROUP_MEMBERS_READ,
+            strict_collection=strict_collection,
         )
     except Exception:
         return DirectGroupMembershipReadResult((), False, False)

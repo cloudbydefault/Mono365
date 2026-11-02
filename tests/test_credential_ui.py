@@ -267,7 +267,7 @@ def test_identity_launcher_and_home(qapp, tmp_path) -> None:
     assert buttons["Reset passwords"].isEnabled()
     assert buttons["Temporary Access Pass"].isEnabled()
     assert buttons["Offboard users"].isEnabled()
-    assert not buttons["Delete users"].isEnabled()
+    assert buttons["Delete users"].isEnabled()
 
 
 def _plan(action_id: str, label: str) -> ActionPlan:

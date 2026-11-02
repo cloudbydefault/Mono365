@@ -24,6 +24,7 @@ from mono365.actions.definitions import (
     ACTION_COPY_GROUP_MEMBERSHIPS,
     ACTION_CREATE_TAP,
     ACTION_DELETE_INTUNE_DEVICES,
+    ACTION_DELETE_USERS,
     ACTION_DEREGISTER_AUTOPILOT_DEVICES,
     ACTION_DISABLE_USERS,
     ACTION_MANAGE_ACCESS_PACKAGES,
@@ -35,6 +36,7 @@ from mono365.actions.definitions import (
     ACTION_REVOKE_SESSIONS,
 )
 from mono365.actions.plan import ActionPlan, TargetEligibility
+from mono365.actions.user_delete_preview import delete_users_confirm_token
 from mono365.targets.models import TargetType
 from mono365.targets.selection import TargetSelectionStore
 
@@ -133,6 +135,7 @@ def _confirm_detail_paragraphs(
     intune_device_delete_confirmation: str | None = None,
     intune_device_delete_wipe: bool = False,
     intune_device_delete_lines: tuple[str, ...] = (),
+    delete_users_confirmation_lines: tuple[str, ...] = (),
     shared_mailbox_delegation_confirmation: str | None = None,
 ) -> list[tuple[str, str | None]]:
     """Return (text, object_name) detail blocks for the scroll area."""
@@ -172,6 +175,10 @@ def _confirm_detail_paragraphs(
             blocks.append((line, object_name))
         if intune_device_delete_confirmation:
             blocks.append((intune_device_delete_confirmation, None))
+    elif plan.action_id == ACTION_DELETE_USERS:
+        for line in delete_users_confirmation_lines:
+            object_name = "DestructiveWarning" if line.startswith("RECOVERABLE") else None
+            blocks.append((line, object_name))
     elif plan.action_id == ACTION_MANAGE_SHARED_MAILBOX_PERMISSIONS:
         if shared_mailbox_delegation_confirmation:
             blocks.append((shared_mailbox_delegation_confirmation, None))
@@ -218,6 +225,7 @@ class ActionConfirmDialog(QDialog):
         intune_device_delete_confirmation: str | None = None,
         intune_device_delete_wipe: bool = False,
         intune_device_delete_lines: tuple[str, ...] = (),
+        delete_users_confirmation_lines: tuple[str, ...] = (),
         shared_mailbox_delegation_confirmation: str | None = None,
     ) -> None:
         super().__init__(parent)
@@ -235,6 +243,12 @@ class ActionConfirmDialog(QDialog):
         header_layout.addWidget(QLabel(f"Action: {plan.action_label}"))
         header_layout.addWidget(QLabel(f"Targets: {plan.eligible_target_count}"))
         header_layout.addWidget(QLabel(f"Tenant: {plan.tenant_id}"))
+        header_layout.addWidget(
+            QLabel(
+                f"Operator: {plan.operator.display_name} "
+                f"({plan.operator.user_principal_name})"
+            )
+        )
         outer.addWidget(header)
 
         self._details_scroll = QScrollArea()
@@ -262,6 +276,7 @@ class ActionConfirmDialog(QDialog):
             intune_device_delete_confirmation=intune_device_delete_confirmation,
             intune_device_delete_wipe=intune_device_delete_wipe,
             intune_device_delete_lines=intune_device_delete_lines,
+            delete_users_confirmation_lines=delete_users_confirmation_lines,
             shared_mailbox_delegation_confirmation=shared_mailbox_delegation_confirmation,
         ):
             label = QLabel(text)
@@ -308,6 +323,9 @@ class ActionConfirmDialog(QDialog):
         elif plan.action_id == ACTION_MANAGE_DISTRIBUTION_LIST_MEMBERS:
             confirm_token = "APPLY MEMBERSHIP"
             case_sensitive = True
+        elif plan.action_id == ACTION_DELETE_USERS:
+            confirm_token = delete_users_confirm_token(plan)
+            case_sensitive = True
         if confirm_token is not None:
             footer_layout.addWidget(QLabel(f"Type {confirm_token} to confirm:"))
             self._typed = QLineEdit()
@@ -340,6 +358,7 @@ class ActionConfirmDialog(QDialog):
             ACTION_OFFBOARD_USERS,
             ACTION_DELETE_INTUNE_DEVICES,
             ACTION_DEREGISTER_AUTOPILOT_DEVICES,
+            ACTION_DELETE_USERS,
         }:
             execute.setObjectName("DestructiveAction")
         else:
