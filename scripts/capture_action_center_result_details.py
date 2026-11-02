@@ -125,6 +125,10 @@ def _partial_delete_view() -> ActionCenterView:
 
 def _grab(view: ActionCenterView, app: QApplication, name: str) -> None:
     app.processEvents()
+    if not view._table.isHidden():
+        raise RuntimeError("capture expects original targets collapsed by default")
+    if view._original_targets_toggle.isHidden():
+        raise RuntimeError("original targets toggle must be visible")
     summary = view.findChild(type(view._result_details_summary), "ResultDetailsSummary")
     if summary is None or summary.isHidden():
         raise RuntimeError("ResultDetailsSummary must be visible before capture")
@@ -146,6 +150,14 @@ def main() -> int:
         view.resize(width, height)
         view.show()
         _grab(view, app, f"action-center-partial-delete-{suffix}.png")
+    view._original_targets_toggle.click()
+    app.processEvents()
+    view.resize(820, 640)
+    view.show()
+    OUT.mkdir(parents=True, exist_ok=True)
+    expanded = OUT / "action-center-partial-delete-original-targets-expanded-820x640.png"
+    view.grab().save(str(expanded), "PNG")
+    print(f"wrote {expanded}")
     return 0
 
 

@@ -383,3 +383,131 @@ def test_failed_result_reason_in_always_visible_summary_widget(qapp) -> None:
     assert "HTTP 403" in summary.text()
     scroll = view._result_details
     assert summary.text() not in scroll.toPlainText().splitlines()[:4]
+
+
+def test_action_center_tables_keep_two_rows_visible(qapp) -> None:
+    """Completed actions must keep execution-result rows visible when preview is collapsed."""
+    view = ActionCenterView()
+    plan, execution = _delete_plan_partial_execution()
+    view.show_plan(plan, ActionPreflight(True, None, frozenset()), execution=execution)
+    assert view._table.isHidden()
+
+    for width, height in ((1024, 800), (820, 640), (680, 520)):
+        view.resize(width, height)
+        view.show()
+        qapp.processEvents()
+        table = view._results
+        assert table.rowCount() == 2
+        row_pixels = table.rowHeight(0) + table.rowHeight(1)
+        assert table.viewport().height() >= row_pixels, (
+            f"{width}x{height}: results table collapsed below two data rows"
+        )
+        assert "HTTP 403" in view._result_details_summary.text()
+    view.close()
+
+
+def test_action_center_footer_stays_visible_when_content_scrolls(qapp) -> None:
+    """At 680×520 the partial-delete failure reason is visible without content scrolling."""
+    from PyQt6.QtCore import QPoint
+
+    view = ActionCenterView()
+    plan, execution = _delete_plan_partial_execution()
+    view.show_plan(plan, ActionPreflight(True, None, frozenset()), execution=execution)
+    view.resize(680, 520)
+    view.show()
+    for _ in range(3):
+        qapp.processEvents()
+    view._content_scroll.verticalScrollBar().setValue(0)
+
+    summary = view._result_details_summary
+    summary_top = summary.mapTo(view._content_scroll.viewport(), QPoint(0, 0)).y()
+    viewport_height = view._content_scroll.viewport().height()
+    assert summary_top >= 0
+    assert summary_top + summary.height() <= viewport_height + 2
+
+    assert view._new_action.isVisible()
+    footer_bottom = view._new_action.mapTo(view, QPoint(0, 0)).y() + view._new_action.height()
+    assert footer_bottom <= view.height()
+    assert not view._original_targets_toggle.isHidden()
+    assert "Show details" in view._original_targets_toggle.text()
+    assert "HTTP 403" in summary.text()
+    view.close()
+
+
+def test_pre_execution_shows_full_preview_table(qapp) -> None:
+    view = ActionCenterView()
+    plan, _ = _delete_plan_partial_execution()
+    preview_plan = plan.with_status(ActionStatus.PREVIEW_READY)
+    view.show_plan(preview_plan, ActionPreflight(True, None, frozenset()))
+    assert view._original_targets_toggle.isHidden()
+    assert not view._table.isHidden()
+    assert view._table.rowCount() == 2
+    assert view._table.item(0, 0).text() == "Deleted User"
+    assert view._results.isHidden()
+
+
+def test_completed_operation_collapses_original_targets_by_default(qapp) -> None:
+    view = ActionCenterView()
+    plan, execution = _delete_plan_partial_execution()
+    view.show_plan(plan, ActionPreflight(True, None, frozenset()), execution=execution)
+    assert not view._original_targets_toggle.isHidden()
+    assert view._original_targets_toggle.text() == "Original targets (2) — Show details"
+    assert view._table.isHidden()
+
+
+def test_original_targets_toggle_preserves_preview_data(qapp) -> None:
+    view = ActionCenterView()
+    plan, execution = _delete_plan_partial_execution()
+    view.show_plan(plan, ActionPreflight(True, None, frozenset()), execution=execution)
+    view._original_targets_toggle.click()
+    qapp.processEvents()
+    assert not view._table.isHidden()
+    assert view._original_targets_toggle.text() == "Original targets (2) — Hide details"
+    assert view._table.item(1, 5).text() == "eligible"
+    assert "Delete user (recoverable)" in view._table.item(0, 4).text()
+    view._original_targets_toggle.click()
+    qapp.processEvents()
+    assert view._table.isHidden()
+
+
+def test_show_plan_refresh_preserves_original_targets_toggle(qapp) -> None:
+    view = ActionCenterView()
+    plan, execution = _delete_plan_partial_execution()
+    view.show_plan(plan, ActionPreflight(True, None, frozenset()), execution=execution)
+    view._original_targets_toggle.click()
+    qapp.processEvents()
+    view.show_plan(plan, ActionPreflight(True, None, frozenset()), execution=execution)
+    assert view._original_targets_toggle.text() == "Original targets (2) — Hide details"
+    assert not view._table.isHidden()
+
+
+def test_new_operation_resets_original_targets_collapsed(qapp) -> None:
+    view = ActionCenterView()
+    plan, execution = _delete_plan_partial_execution()
+    view.show_plan(plan, ActionPreflight(True, None, frozenset()), execution=execution)
+    view._original_targets_toggle.click()
+    qapp.processEvents()
+    other_plan = ActionPlan(
+        operation_id="op-del-other",
+        action_id=plan.action_id,
+        action_label=plan.action_label,
+        tenant_id=plan.tenant_id,
+        operator=plan.operator,
+        created_at=plan.created_at,
+        targets=plan.targets,
+        risk_level=plan.risk_level,
+        status=plan.status,
+        required_capabilities=plan.required_capabilities,
+    )
+    view.show_plan(other_plan, ActionPreflight(True, None, frozenset()), execution=execution)
+    assert view._original_targets_toggle.text() == "Original targets (2) — Show details"
+    assert view._table.isHidden()
+
+
+def test_executing_keeps_preview_table_expanded(qapp) -> None:
+    view = ActionCenterView()
+    plan, _ = _delete_plan_partial_execution()
+    running = plan.with_status(ActionStatus.EXECUTING)
+    view.show_plan(running, ActionPreflight(True, None, frozenset()), busy=True)
+    assert view._original_targets_toggle.isHidden()
+    assert not view._table.isHidden()
