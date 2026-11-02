@@ -55,6 +55,8 @@ from mono365.ui.widgets import EmptyStateView, ResultBanner
 
 _SCOPE_MIN_HEIGHT = 120
 _SCOPE_MAX_HEIGHT = 260
+_RESULTS_MAX_VISIBLE_ROWS = 6
+_PREVIEW_MAX_VISIBLE_ROWS = 12
 
 
 class ActionCenterView(QWidget):
@@ -118,6 +120,14 @@ class ActionCenterView(QWidget):
         self._note.setWordWrap(True)
         self._status = QLabel()
         self._status.setObjectName("Muted")
+        self._completed_preview_operation_id: str | None = None
+        self._original_targets_expanded = False
+        self._original_targets_toggle = QPushButton()
+        self._original_targets_toggle.setObjectName("OriginalTargetsToggle")
+        self._original_targets_toggle.setFlat(True)
+        self._original_targets_toggle.setStyleSheet("text-align: left;")
+        self._original_targets_toggle.hide()
+        self._original_targets_toggle.clicked.connect(self._toggle_original_targets)
         self._table = QTableWidget(0, 7)
         self._table.setHorizontalHeaderLabels(
             ("User", "UPN", "Live", "Current", "Planned", "Eligibility", "Warnings")
@@ -148,6 +158,7 @@ class ActionCenterView(QWidget):
         self._result_details_box = QGroupBox("Result details")
         details_layout = QVBoxLayout(self._result_details_box)
         details_layout.setContentsMargins(12, 16, 12, 12)
+        self._details_layout = details_layout
         self._result_details_summary = QLabel()
         self._result_details_summary.setObjectName("ResultDetailsSummary")
         self._result_details_summary.setWordWrap(True)
@@ -187,9 +198,11 @@ class ActionCenterView(QWidget):
         content_layout.addWidget(self._scope_box)
         content_layout.addWidget(self._note)
         content_layout.addWidget(self._status)
-        content_layout.addWidget(self._table, 1)
-        content_layout.addWidget(self._results, 1)
+        content_layout.addWidget(self._original_targets_toggle)
+        content_layout.addWidget(self._table, 0)
+        content_layout.addWidget(self._results, 0)
         content_layout.addWidget(self._result_details_box)
+        self._content_layout = content_layout
 
         footer = QWidget()
         footer_layout = QVBoxLayout(footer)
@@ -528,6 +541,110 @@ class ActionCenterView(QWidget):
                 )
             )
 
+        self._apply_target_preview_layout(
+            plan,
+            execution=execution,
+            finished=finished,
+            executing=executing,
+        )
+        self._content_scroll.verticalScrollBar().setValue(0)
+
+    def _toggle_original_targets(self) -> None:
+        self._original_targets_expanded = not self._original_targets_expanded
+        target_count = self._table.rowCount()
+        self._original_targets_toggle.setText(
+            _original_targets_heading(target_count, self._original_targets_expanded)
+        )
+        if self._original_targets_expanded:
+            self._table.show()
+            _apply_preview_table_height(self._table, target_count)
+        else:
+            self._table.hide()
+        self._content_layout.setStretchFactor(self._table, 0)
+        self._content_layout.setStretchFactor(self._results, 0)
+
+    def _apply_target_preview_layout(
+        self,
+        plan: ActionPlan,
+        *,
+        execution: ActionExecutionResult | None,
+        finished: bool,
+        executing: bool,
+    ) -> None:
+        target_count = len(plan.targets)
+        completed_with_results = execution is not None and finished and not executing
+
+        if completed_with_results:
+            if plan.operation_id != self._completed_preview_operation_id:
+                self._completed_preview_operation_id = plan.operation_id
+                self._original_targets_expanded = False
+            self._original_targets_toggle.setText(
+                _original_targets_heading(
+                    target_count,
+                    self._original_targets_expanded,
+                )
+            )
+            self._original_targets_toggle.show()
+            if self._original_targets_expanded:
+                self._table.show()
+                _apply_preview_table_height(self._table, target_count)
+            else:
+                self._table.hide()
+            result_count = len(execution.target_results)
+            _apply_results_table_height(
+                self._results,
+                result_count,
+                completed=True,
+            )
+            self._result_details.setMinimumHeight(36)
+            self._result_details.setMaximumHeight(40)
+            self._details_layout.setContentsMargins(8, 12, 8, 8)
+            self._content_layout.setSpacing(6)
+            self._content_layout.setContentsMargins(24, 14, 24, 8)
+            if not self._note.text().strip():
+                self._note.hide()
+            else:
+                self._note.show()
+            if not self._status.text().strip():
+                self._status.hide()
+            else:
+                self._status.show()
+        else:
+            if execution is None:
+                self._completed_preview_operation_id = None
+                self._original_targets_expanded = False
+            self._original_targets_toggle.hide()
+            self._table.show()
+            _apply_preview_table_height(self._table, target_count)
+            self._note.show()
+            self._status.show()
+            self._result_details.setMinimumHeight(72)
+            self._result_details.setMaximumHeight(160)
+            self._details_layout.setContentsMargins(12, 16, 12, 12)
+            self._content_layout.setSpacing(10)
+            self._content_layout.setContentsMargins(24, 22, 24, 12)
+            if execution is not None:
+                _apply_results_table_height(
+                    self._results,
+                    len(execution.target_results),
+                    completed=False,
+                )
+            else:
+                self._results.setMinimumHeight(
+                    _two_row_table_minimum_height(self._results)
+                )
+                self._results.setMaximumHeight(16777215)
+                self._results.setVerticalScrollBarPolicy(
+                    Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+                )
+
+        for table in (self._table, self._results):
+            policy = table.sizePolicy()
+            policy.setVerticalStretch(0)
+            table.setSizePolicy(policy)
+        self._content_layout.setStretchFactor(self._table, 0)
+        self._content_layout.setStretchFactor(self._results, 0)
+
     def _populate_results(
         self,
         results: tuple[ActionTargetResult, ...],
@@ -747,16 +864,64 @@ class ActionCenterView(QWidget):
         self._outcome_banner.show()
 
 
-def _two_row_table_minimum_height(table: QTableWidget) -> int:
-    """Reserve room for headers, two data rows, and horizontal scrolling."""
+def _original_targets_heading(target_count: int, expanded: bool) -> str:
+    action = "Hide details" if expanded else "Show details"
+    return f"Original targets ({target_count}) — {action}"
 
+
+def _table_height_for_visible_rows(table: QTableWidget, visible_rows: int) -> int:
+    if visible_rows <= 0:
+        return 0
     return (
         table.horizontalHeader().sizeHint().height()
-        + 2 * table.verticalHeader().defaultSectionSize()
+        + visible_rows * table.verticalHeader().defaultSectionSize()
         + table.horizontalScrollBar().sizeHint().height()
         + 2 * table.frameWidth()
         + 8
     )
+
+
+def _two_row_table_minimum_height(table: QTableWidget) -> int:
+    """Reserve room for headers, two data rows, and horizontal scrolling."""
+
+    return _table_height_for_visible_rows(table, 2)
+
+
+def _apply_preview_table_height(table: QTableWidget, row_count: int) -> None:
+    if row_count <= 0:
+        table.setMinimumHeight(_two_row_table_minimum_height(table))
+        table.setMaximumHeight(16777215)
+        return
+    min_visible = min(2, row_count)
+    max_visible = min(row_count, _PREVIEW_MAX_VISIBLE_ROWS)
+    table.setMinimumHeight(_table_height_for_visible_rows(table, min_visible))
+    table.setMaximumHeight(_table_height_for_visible_rows(table, max_visible))
+    if row_count > max_visible:
+        table.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+    else:
+        table.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+
+
+def _apply_results_table_height(
+    table: QTableWidget,
+    row_count: int,
+    *,
+    completed: bool,
+) -> None:
+    if row_count <= 0:
+        return
+    min_visible = min(2, row_count)
+    max_visible = min(row_count, _RESULTS_MAX_VISIBLE_ROWS)
+    if completed and row_count <= _RESULTS_MAX_VISIBLE_ROWS:
+        max_visible = row_count
+    min_height = _table_height_for_visible_rows(table, min_visible)
+    max_height = _table_height_for_visible_rows(table, max_visible)
+    table.setMinimumHeight(min_height)
+    table.setMaximumHeight(max_height)
+    if row_count > max_visible:
+        table.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+    else:
+        table.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
 
 
 def _stretch_last_column(table: QTableWidget) -> None:

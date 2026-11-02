@@ -206,6 +206,48 @@ def test_results_hidden_before_execution(qapp) -> None:
     assert view._results.rowCount() == 0
 
 
+def test_pre_execution_preview_table_visible(qapp) -> None:
+    from mono365.actions.definitions import ACTION_DELETE_USERS
+    from mono365.actions.models import RiskLevel
+
+    view = ActionCenterView()
+    plan = ActionPlan(
+        operation_id="op-del-pre",
+        action_id=ACTION_DELETE_USERS,
+        action_label="Delete users",
+        tenant_id=TENANT,
+        operator=OperatorIdentity(
+            object_id=OPERATOR,
+            display_name="Admin",
+            user_principal_name="admin@example.test",
+            mail=None,
+        ),
+        created_at=NOW,
+        targets=(
+            ActionPlanTarget(
+                target=ActionTarget(
+                    target_type="user",
+                    object_id=TARGET,
+                    display_name="User",
+                    user_principal_name="user@example.test",
+                    origin=ActionTargetOrigin.MANUAL_LIVE,
+                ),
+                eligibility=TargetEligibility.ELIGIBLE,
+                live_state="Resolved",
+                current_state="Enabled",
+                planned_change="Delete user (recoverable)",
+            ),
+        ),
+        risk_level=RiskLevel.DESTRUCTIVE,
+        status=ActionStatus.PREVIEW_READY,
+        required_capabilities=frozenset(),
+    )
+    view.show_plan(plan, ActionPreflight(True, None, frozenset()))
+    assert view._original_targets_toggle.isHidden()
+    assert not view._table.isHidden()
+    assert view._table.rowCount() == 1
+
+
 def test_results_visible_after_execution(qapp) -> None:
     view = ActionCenterView()
     plan = _offboard_plan()
