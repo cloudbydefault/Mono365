@@ -383,3 +383,42 @@ def test_failed_result_reason_in_always_visible_summary_widget(qapp) -> None:
     assert "HTTP 403" in summary.text()
     scroll = view._result_details
     assert summary.text() not in scroll.toPlainText().splitlines()[:4]
+
+
+def test_action_center_tables_keep_two_rows_visible(qapp) -> None:
+    """Completed actions must not collapse target/results tables to headers only."""
+    view = ActionCenterView()
+    plan, execution = _delete_plan_partial_execution()
+    view.show_plan(plan, ActionPreflight(True, None, frozenset()), execution=execution)
+
+    for width, height in ((1024, 800), (820, 640), (680, 520)):
+        view.resize(width, height)
+        view.show()
+        qapp.processEvents()
+        for table in (view._table, view._results):
+            assert table.rowCount() == 2
+            row_pixels = table.rowHeight(0) + table.rowHeight(1)
+            assert table.viewport().height() >= row_pixels, (
+                f"{width}x{height}: {table.objectName()} collapsed below two data rows"
+            )
+        assert "HTTP 403" in view._result_details_summary.text()
+    view.close()
+
+
+def test_action_center_footer_stays_visible_when_content_scrolls(qapp) -> None:
+    """The operator must retain access to New action at small window sizes."""
+    from PyQt6.QtCore import QPoint
+
+    view = ActionCenterView()
+    plan, execution = _delete_plan_partial_execution()
+    view.show_plan(plan, ActionPreflight(True, None, frozenset()), execution=execution)
+    view.resize(680, 520)
+    view.show()
+    qapp.processEvents()
+
+    assert view._content_scroll.verticalScrollBar().maximum() > 0
+    assert view._new_action.isVisible()
+    footer_bottom = view._new_action.mapTo(view, QPoint(0, 0)).y() + view._new_action.height()
+    assert footer_bottom <= view.height()
+    assert "HTTP 403" in view._result_details_summary.text()
+    view.close()
