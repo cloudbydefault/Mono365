@@ -45,7 +45,8 @@ from mono365.ui.action_result_details import (
     compact_result_table_detail,
     compact_result_table_step,
     default_result_row_index,
-    format_result_details_panel,
+    format_result_details_body,
+    result_details_summary,
     result_table_step_full_label,
 )
 from mono365.ui.widgets import EmptyStateView, ResultBanner
@@ -126,14 +127,19 @@ class ActionCenterView(QWidget):
         self._result_details_box = QGroupBox("Result details")
         details_layout = QVBoxLayout(self._result_details_box)
         details_layout.setContentsMargins(12, 16, 12, 12)
+        self._result_details_summary = QLabel()
+        self._result_details_summary.setObjectName("ResultDetailsSummary")
+        self._result_details_summary.setWordWrap(True)
+        self._result_details_summary.hide()
+        details_layout.addWidget(self._result_details_summary)
         self._result_details = QPlainTextEdit()
         self._result_details.setReadOnly(True)
         self._result_details.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
         self._result_details.setHorizontalScrollBarPolicy(
             Qt.ScrollBarPolicy.ScrollBarAlwaysOff
         )
-        self._result_details.setMinimumHeight(96)
-        self._result_details.setMaximumHeight(220)
+        self._result_details.setMinimumHeight(72)
+        self._result_details.setMaximumHeight(160)
         details_layout.addWidget(self._result_details)
         self._result_details_box.hide()
         self._execution_results: tuple[ActionTargetResult, ...] = ()
@@ -617,6 +623,8 @@ class ActionCenterView(QWidget):
         index = default_result_row_index(self._execution_results)
         if index < 0:
             self._result_details.clear()
+            self._result_details_summary.clear()
+            self._result_details_summary.hide()
             return
         self._results.blockSignals(True)
         try:
@@ -634,10 +642,22 @@ class ActionCenterView(QWidget):
     def _show_result_details(self, row: int) -> None:
         if row < 0 or row >= len(self._execution_results):
             self._result_details.clear()
+            self._result_details_summary.clear()
+            self._result_details_summary.hide()
             return
         result = self._execution_results[row]
+        summary = result_details_summary(
+            result,
+            action_id=self._results_action_id,
+        )
+        if summary:
+            self._result_details_summary.setText(summary)
+            self._result_details_summary.show()
+        else:
+            self._result_details_summary.clear()
+            self._result_details_summary.hide()
         self._result_details.setPlainText(
-            format_result_details_panel(
+            format_result_details_body(
                 result,
                 action_id=self._results_action_id,
                 device_plan=self._results_device_plan,

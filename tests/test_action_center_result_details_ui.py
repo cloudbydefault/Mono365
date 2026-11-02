@@ -4,7 +4,7 @@ from datetime import datetime
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtWidgets import QApplication, QLabel
 
 from mono365.actions.definitions import ACTION_DELETE_USERS, ACTION_OFFBOARD_USERS
 from mono365.actions.models import RiskLevel
@@ -138,10 +138,15 @@ def test_partial_delete_auto_selects_failed_row_and_shows_403_guidance(qapp) -> 
     view.show_plan(plan, ActionPreflight(True, None, frozenset()), execution=execution)
     assert not view._result_details_box.isHidden()
     assert view._results.currentRow() == 1
-    panel = view._result_details.toPlainText()
-    assert "Microsoft Graph denied deletion" in panel
-    assert "Insufficient privileges to complete the operation." in panel
-    assert "req-deny" in panel
+    summary = view.findChild(QLabel, "ResultDetailsSummary")
+    assert summary is not None
+    assert not summary.isHidden()
+    assert "Microsoft Graph refused deletion (HTTP 403)" in summary.text()
+    assert "Possible causes" in summary.text()
+    body = view._result_details.toPlainText()
+    assert "Assigned roles" in body
+    assert "Insufficient privileges to complete the operation." in body
+    assert "req-deny" in body
     detail_cell = view._results.item(1, 5)
     assert detail_cell is not None
     assert detail_cell.text() == "Deletion denied · HTTP 403"
@@ -156,10 +161,12 @@ def test_selecting_success_row_updates_details_panel(qapp) -> None:
     plan, execution = _delete_plan_partial_execution()
     view.show_plan(plan, ActionPreflight(True, None, frozenset()), execution=execution)
     view._results.selectRow(0)
+    summary = view.findChild(QLabel, "ResultDetailsSummary")
+    assert summary is not None
+    assert summary.isHidden()
     panel = view._result_details.toPlainText()
     assert "deleted@contoso.com" in panel
     assert "Outcome: succeeded" in panel
-    assert "Microsoft Graph denied deletion" not in panel
 
 
 def test_long_error_message_readable_in_details_panel(qapp) -> None:
@@ -353,8 +360,26 @@ def test_switching_result_rows_updates_details_panel(qapp) -> None:
     view = ActionCenterView()
     plan, execution = _delete_plan_partial_execution()
     view.show_plan(plan, ActionPreflight(True, None, frozenset()), execution=execution)
-    assert "Microsoft Graph denied deletion" in view._result_details.toPlainText()
+    summary = view.findChild(QLabel, "ResultDetailsSummary")
+    assert summary is not None
+    assert "Microsoft Graph refused deletion (HTTP 403)" in summary.text()
     view._results.selectRow(0)
-    assert "deleted@contoso.com" in view._result_details.toPlainText()
+    assert summary.isHidden()
     view._results.selectRow(1)
-    assert "Microsoft Graph denied deletion" in view._result_details.toPlainText()
+    assert not summary.isHidden()
+    assert "Microsoft Graph refused deletion (HTTP 403)" in summary.text()
+
+
+def test_failed_result_reason_in_always_visible_summary_widget(qapp) -> None:
+    """Regression: HTTP 403 explanation must not require scrolling the details body."""
+    view = ActionCenterView()
+    plan, execution = _delete_plan_partial_execution()
+    view.show_plan(plan, ActionPreflight(True, None, frozenset()), execution=execution)
+    summary = view.findChild(QLabel, "ResultDetailsSummary")
+    assert summary is not None
+    assert summary.objectName() == "ResultDetailsSummary"
+    assert not summary.isHidden()
+    assert summary.text().strip()
+    assert "HTTP 403" in summary.text()
+    scroll = view._result_details
+    assert summary.text() not in scroll.toPlainText().splitlines()[:4]

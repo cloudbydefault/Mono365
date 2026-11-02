@@ -8,7 +8,9 @@ from mono365.ui.action_result_details import (
     compact_result_table_detail,
     compact_result_table_step,
     default_result_row_index,
+    format_result_details_body,
     format_result_details_panel,
+    result_details_summary,
     result_explanation,
     result_table_step_full_label,
 )
@@ -140,6 +142,19 @@ def test_details_panel_uses_device_and_exchange_headers() -> None:
     assert "Delegate: Alex Wilber" in exchange_panel
     assert "Permission: Full Access" in exchange_panel
     assert "UPN:" not in exchange_panel
+
+
+def test_delete_403_summary_and_body_split() -> None:
+    result = _delete_403_result()
+    summary = result_details_summary(result, action_id=ACTION_DELETE_USERS)
+    assert summary is not None
+    assert "Microsoft Graph refused deletion (HTTP 403)" in summary
+    assert "Possible causes" in summary
+    body = format_result_details_body(result, action_id=ACTION_DELETE_USERS)
+    assert "Assigned roles" in body
+    assert summary not in body.splitlines()[0:3]
+    combined = format_result_details_panel(result, action_id=ACTION_DELETE_USERS)
+    assert summary in combined
 
 
 def test_delete_403_panel_emphasizes_authorization_without_role_claim() -> None:

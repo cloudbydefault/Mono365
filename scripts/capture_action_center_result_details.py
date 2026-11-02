@@ -125,10 +125,15 @@ def _partial_delete_view() -> ActionCenterView:
 
 def _grab(view: ActionCenterView, app: QApplication, name: str) -> None:
     app.processEvents()
+    summary = view.findChild(type(view._result_details_summary), "ResultDetailsSummary")
+    if summary is None or summary.isHidden():
+        raise RuntimeError("ResultDetailsSummary must be visible before capture")
+    if "HTTP 403" not in summary.text():
+        raise RuntimeError("summary must include HTTP 403 explanation")
     OUT.mkdir(parents=True, exist_ok=True)
     target = OUT / name
     view.grab().save(str(target), "PNG")
-    print(f"wrote {target}")
+    print(f"wrote {target} (summary={summary.text()[:60]}…)")
 
 
 def main() -> int:
@@ -139,6 +144,7 @@ def main() -> int:
         (680, 520, "680x520"),
     ):
         view.resize(width, height)
+        view.show()
         _grab(view, app, f"action-center-partial-delete-{suffix}.png")
     return 0
 

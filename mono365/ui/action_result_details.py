@@ -10,6 +10,10 @@ _DELETE_USERS_403_PANEL_EXPLANATION = (
     "administrator role, or your signed-in account may lack sufficient "
     "authorization. Check Entra → Users → Assigned roles."
 )
+_DELETE_USERS_403_SUMMARY = (
+    "Microsoft Graph refused deletion (HTTP 403). Possible causes: "
+    "privileged account role or insufficient operator authorization."
+)
 _DELETE_DENIED_403_STEP = "Deletion denied · HTTP 403"
 _DEFAULT_COMPACT_DETAIL_LENGTH = 48
 _DEFAULT_COMPACT_STEP_LENGTH = 36
@@ -67,14 +71,47 @@ def compact_result_table_step(
     return raw[: max_length - 1].rstrip() + "…"
 
 
-def format_result_details_panel(
+def result_details_summary(
+    result: ActionTargetResult,
+    *,
+    action_id: str | None = None,
+) -> str | None:
+    if _is_delete_users_403(result, action_id=action_id):
+        return _DELETE_USERS_403_SUMMARY
+    if result.outcome is TargetOutcome.BLOCKED:
+        return result.safe_error or "This target was blocked before execution."
+    if result.outcome is TargetOutcome.UNCERTAIN:
+        return (
+            result.safe_error
+            or "Microsoft Graph did not confirm the outcome. Verify before retrying."
+        )
+    if result.outcome is TargetOutcome.FAILED:
+        graph, _ = graph_error_and_request_id(result)
+        if graph:
+            return graph
+        body, _, _ = _parse_safe_error(result.safe_error)
+        if body:
+            if "HTTP 403" in body:
+                return (
+                    "Microsoft Graph refused this request (HTTP 403). "
+                    "Check delegated permissions and operator authorization."
+                )
+            first_line = body.splitlines()[0].strip()
+            return first_line or body
+        return "The operation failed for this target."
+    if result.outcome is TargetOutcome.SUCCEEDED and result.safe_error:
+        first_line = result.safe_error.splitlines()[0].strip()
+        return first_line or None
+    return None
+
+
+def format_result_details_body(
     result: ActionTargetResult,
     *,
     action_id: str | None = None,
     device_plan: bool = False,
     exchange_permission_plan: bool = False,
 ) -> str:
-    target = result.target
     header_lines = _result_details_header_lines(
         result,
         device_plan=device_plan,
@@ -98,6 +135,27 @@ def format_result_details_panel(
     if next_steps:
         lines.extend(["", "Next steps:", next_steps])
     return "\n".join(lines)
+
+
+def format_result_details_panel(
+    result: ActionTargetResult,
+    *,
+    action_id: str | None = None,
+    device_plan: bool = False,
+    exchange_permission_plan: bool = False,
+) -> str:
+    """Full panel text (summary + body) for tests and tooling."""
+
+    summary = result_details_summary(result, action_id=action_id)
+    body = format_result_details_body(
+        result,
+        action_id=action_id,
+        device_plan=device_plan,
+        exchange_permission_plan=exchange_permission_plan,
+    )
+    if summary:
+        return f"{summary}\n\n{body}"
+    return body
 
 
 def result_explanation(
