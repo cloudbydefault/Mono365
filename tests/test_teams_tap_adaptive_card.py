@@ -437,6 +437,10 @@ def test_teams_integration_dialog_exposes_synthetic_card_test(qapp) -> None:
     service._auth = MagicMock()
     dialog = TeamsIntegrationTestDialog(TeamsIntegrationController(service), _session())
     assert dialog._synthetic_card_test.text() == "Send synthetic Adaptive Card test…"
+    assert (
+        dialog._synthetic_codeblock_test.text()
+        == "Send synthetic Graph code block test…"
+    )
     assert not dialog._synthetic_card_test.isEnabled()
     dialog.close()
 

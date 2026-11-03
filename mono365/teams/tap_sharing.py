@@ -23,6 +23,7 @@ from mono365.teams.tap_card import (
     TapAdaptiveCardError,
     build_tap_adaptive_card,
     build_teams_graph_adaptive_message_body,
+    is_synthetic_tap_card_test_bundle,
     synthetic_tap_card_test_credentials,
     validate_tap_card_graph_payload_size,
 )
@@ -126,6 +127,10 @@ def send_synthetic_tap_adaptive_card_test_message(
         )
     _prepare_verified_destination(client, destination, session)
     synthetic = synthetic_tap_card_test_credentials()
+    if not is_synthetic_tap_card_test_bundle(synthetic):
+        raise TeamsDestinationSessionError(
+            "Synthetic Adaptive Card test credentials are misconfigured."
+        )
 
     def deliver() -> TeamsGraphMessageResult:
         return _send_adaptive_card_message(client, destination, synthetic)
@@ -136,6 +141,42 @@ def send_synthetic_tap_adaptive_card_test_message(
         graph_result=graph_result,
         delivery_note=(
             "Synthetic Adaptive Card test accepted by Microsoft Graph (HTTP 201). "
+            "No real TAP credentials were transmitted."
+        ),
+        tap_count=0,
+    )
+
+
+def send_synthetic_tap_graph_codeblock_test_message(
+    client: TeamsGraphClient,
+    destination: TeamsDestination,
+    session: GraphSession,
+) -> TeamsTapShareSendResult:
+    """Send a synthetic Graph HTML codeblock for Teams copy UX experiments only."""
+
+    from mono365.teams.tap_graph_codeblock import (
+        build_synthetic_tap_graph_codeblock_message_body,
+        synthetic_graph_codeblock_test_secret,
+    )
+
+    if destination.kind is not TeamsDestinationKind.VERIFIED_COWORKER_ONE_TO_ONE:
+        raise TeamsDestinationSessionError(
+            "Synthetic Graph codeblock tests require a verified one-to-one coworker chat."
+        )
+    _prepare_verified_destination(client, destination, session)
+    secret = synthetic_graph_codeblock_test_secret()
+
+    def deliver() -> TeamsGraphMessageResult:
+        body = build_synthetic_tap_graph_codeblock_message_body(secret)
+        return client.send_teams_chat_message_body(destination, body=body)
+
+    graph_result = _post_with_delivery_safety(deliver)
+    return TeamsTapShareSendResult(
+        destination=destination,
+        graph_result=graph_result,
+        delivery_note=(
+            "Synthetic Graph HTML codeblock test accepted by Microsoft Graph (HTTP 201). "
+            "Check Teams desktop/web/mobile for a built-in Copy control on the code block. "
             "No real TAP credentials were transmitted."
         ),
         tap_count=0,
@@ -209,5 +250,6 @@ def _post_with_delivery_safety(
 __all__ = [
     "TeamsTapShareSendResult",
     "send_synthetic_tap_adaptive_card_test_message",
+    "send_synthetic_tap_graph_codeblock_test_message",
     "send_tap_share_message",
 ]
