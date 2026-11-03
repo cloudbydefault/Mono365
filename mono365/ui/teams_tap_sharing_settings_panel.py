@@ -7,7 +7,6 @@ from PyQt6.QtWidgets import (
     QCheckBox,
     QFrame,
     QLabel,
-    QMessageBox,
     QPushButton,
     QVBoxLayout,
 )
@@ -23,11 +22,10 @@ from mono365.teams.tap_sharing_policy import (
     TapSharingAuthorizationSource,
     evaluate_tap_sharing_authorization,
 )
-
-_ENABLE_CONFIRMATION = (
-    "Real Temporary Access Pass credentials will be transmitted through Microsoft Teams. "
-    "I confirm that my organization has authorized this workflow for the displayed tenant."
+from mono365.ui.teams_tap_sharing_enable_confirm_dialog import (
+    TeamsTapSharingEnableConfirmDialog,
 )
+
 _EXPLANATION = (
     "When enabled, Mono365 may send real Temporary Access Pass values to a verified "
     "coworker in Microsoft Teams after you confirm the recipient. This stores only your "
@@ -218,21 +216,11 @@ class TeamsTapSharingSettingsPanel(QFrame):
 
         if checked:
             org = organization_label(self._deployment) if self._deployment else "—"
-            message = (
-                f"{_ENABLE_CONFIRMATION}\n\n"
-                f"Tenant: {session.tenant_id}\n"
-                f"Organization: {org}\n\n"
-                "This acknowledgement records your local decision only. It is not "
-                "independent proof of Security approval."
-            )
-            answer = QMessageBox.question(
-                self,
-                "Enable Teams TAP sharing",
-                message,
-                QMessageBox.StandardButton.Ok | QMessageBox.StandardButton.Cancel,
-                QMessageBox.StandardButton.Cancel,
-            )
-            if answer is not QMessageBox.StandardButton.Ok:
+            if not TeamsTapSharingEnableConfirmDialog.confirm(
+                parent=self,
+                tenant_id=session.tenant_id,
+                organization_name=org,
+            ):
                 self._syncing = True
                 self._toggle.setChecked(False)
                 self._syncing = False
