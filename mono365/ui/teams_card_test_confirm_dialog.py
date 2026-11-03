@@ -348,15 +348,15 @@ class TeamsCardTestConfirmDialog(QDialog):
     ) -> None:
         super().__init__(parent)
         if test_kind == "graph_codeblock":
-            window_title = "Send Graph code block test"
-            heading = "Send Graph code block test"
-            subtitle = "Synthetic HTML codeblock copy UX experiment."
+            window_title = "Send native TAP message test"
+            heading = "Send native TAP message test"
+            subtitle = "Synthetic Graph HTML layout with native code block Copy."
             security = (
                 "Synthetic test only\n"
-                "Uses SYNTH-CARD-TEST-* in a Graph HTML codeblock. "
+                "Uses SYNTH-CARD-TEST-* in native Graph HTML code blocks. "
                 "No real Temporary Access Pass values will be transmitted."
             )
-            send_label = "Send code block test"
+            send_label = "Send native TAP test"
         else:
             window_title = "Send Teams test card"
             heading = "Send Teams test card"

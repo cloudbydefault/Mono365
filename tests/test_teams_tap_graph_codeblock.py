@@ -20,6 +20,7 @@ from mono365.teams.tap_graph_codeblock import (
     require_synthetic_graph_codeblock_secret,
     synthetic_graph_codeblock_test_secret,
 )
+from mono365.teams.tap_graph_message import count_native_codeblocks
 from mono365.teams.tap_sharing import send_synthetic_tap_graph_codeblock_test_message
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -38,9 +39,12 @@ def test_graph_codeblock_body_uses_plaintext_codeblock() -> None:
     body = build_synthetic_tap_graph_codeblock_message_body(SYNTH)
     assert body["body"]["contentType"] == "html"
     content = str(body["body"]["content"])
-    assert '<codeblock class="plaintext">' in content
+    assert count_native_codeblocks(content) == 1
     assert f"<code>{SYNTH}</code>" in content
     assert "attachments" not in body
+    assert "<strong>Mono365</strong>" in content
+    prose = content.split('<codeblock class="plaintext">', 1)[0]
+    assert "codeblock" not in prose.casefold().replace("temporary access pass", "")
 
 
 def test_graph_codeblock_rejects_real_tap() -> None:
@@ -50,9 +54,21 @@ def test_graph_codeblock_rejects_real_tap() -> None:
         build_synthetic_tap_graph_codeblock_message_body(REAL_TAP)
 
 
-def test_graph_codeblock_html_escapes_markup_in_synthetic_value() -> None:
+def test_graph_codeblock_html_escapes_markup_in_code_value() -> None:
     secret = "SYNTH-CARD-TEST-<not-html>"
-    body = build_synthetic_tap_graph_codeblock_message_body(secret)
+    credential = EphemeralCredential(
+        operation_id="op",
+        target_object_id="bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        target_upn="synthetic.card.test@example.test",
+        target_display_name="Synthetic",
+        kind=EphemeralCredentialKind.TEMPORARY_ACCESS_PASS,
+        secret_value=secret,
+        expires_at=None,
+        is_usable_once=True,
+    )
+    from mono365.teams.tap_graph_message import build_tap_graph_html_message_body
+
+    body = build_tap_graph_html_message_body((credential,))
     content = str(body["body"]["content"])
     assert "<not-html>" not in content
     assert "&lt;not-html&gt;" in content

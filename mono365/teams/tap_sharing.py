@@ -27,6 +27,10 @@ from mono365.teams.tap_card import (
     synthetic_tap_card_test_credentials,
     validate_tap_card_graph_payload_size,
 )
+from mono365.teams.tap_graph_message import (
+    TapGraphHtmlMessageError,
+    build_tap_graph_html_message_body,
+)
 from mono365.teams.tap_message import format_tap_teams_message
 from mono365.teams.tap_presentation import TapTeamsPresentationFormat
 from mono365.teams.tap_sharing_policy import require_real_tap_teams_transmission_allowed
@@ -99,6 +103,8 @@ def send_tap_share_message(
     def deliver() -> TeamsGraphMessageResult:
         if presentation_format is TapTeamsPresentationFormat.RICH_ADAPTIVE_CARD:
             return _send_adaptive_card_message(client, destination, taps)
+        if presentation_format is TapTeamsPresentationFormat.NATIVE_GRAPH_HTML:
+            return _send_graph_html_message(client, destination, taps)
         content = format_tap_teams_message(taps)
         return client.send_teams_chat_text_message(destination, content=content)
 
@@ -152,31 +158,43 @@ def send_synthetic_tap_graph_codeblock_test_message(
     destination: TeamsDestination,
     session: GraphSession,
 ) -> TeamsTapShareSendResult:
-    """Send a synthetic Graph HTML codeblock for Teams copy UX experiments only."""
+    """Send the synthetic native Graph HTML TAP layout (Settings experiment)."""
 
-    from mono365.teams.tap_graph_codeblock import (
-        build_synthetic_tap_graph_codeblock_message_body,
-        synthetic_graph_codeblock_test_secret,
+    return send_synthetic_tap_native_graph_message_test_message(
+        client,
+        destination,
+        session,
     )
+
+
+def send_synthetic_tap_native_graph_message_test_message(
+    client: TeamsGraphClient,
+    destination: TeamsDestination,
+    session: GraphSession,
+) -> TeamsTapShareSendResult:
+    """Send synthetic native Graph HTML TAP message for Teams layout validation."""
 
     if destination.kind is not TeamsDestinationKind.VERIFIED_COWORKER_ONE_TO_ONE:
         raise TeamsDestinationSessionError(
-            "Synthetic Graph codeblock tests require a verified one-to-one coworker chat."
+            "Synthetic native Graph HTML tests require a verified one-to-one coworker chat."
         )
     _prepare_verified_destination(client, destination, session)
-    secret = synthetic_graph_codeblock_test_secret()
+    synthetic = synthetic_tap_card_test_credentials()
+    if not is_synthetic_tap_card_test_bundle(synthetic):
+        raise TeamsDestinationSessionError(
+            "Synthetic native Graph HTML test credentials are misconfigured."
+        )
 
     def deliver() -> TeamsGraphMessageResult:
-        body = build_synthetic_tap_graph_codeblock_message_body(secret)
-        return client.send_teams_chat_message_body(destination, body=body)
+        return _send_graph_html_message(client, destination, synthetic)
 
     graph_result = _post_with_delivery_safety(deliver)
     return TeamsTapShareSendResult(
         destination=destination,
         graph_result=graph_result,
         delivery_note=(
-            "Synthetic Graph HTML codeblock test accepted by Microsoft Graph (HTTP 201). "
-            "Check Teams desktop/web/mobile for a built-in Copy control on the code block. "
+            "Synthetic native Graph HTML TAP message accepted by Microsoft Graph (HTTP 201). "
+            "Confirm native Copy on each code block in Teams. "
             "No real TAP credentials were transmitted."
         ),
         tap_count=0,
@@ -199,6 +217,18 @@ def _prepare_verified_destination(
         destination,
         operator_object_id=operator_id,
     )
+
+
+def _send_graph_html_message(
+    client: TeamsGraphClient,
+    destination: TeamsDestination,
+    credentials: tuple[EphemeralCredential, ...],
+) -> TeamsGraphMessageResult:
+    try:
+        body = build_tap_graph_html_message_body(credentials)
+    except TapGraphHtmlMessageError as error:
+        raise TeamsDestinationSessionError(str(error)) from error
+    return client.send_teams_chat_message_body(destination, body=body)
 
 
 def _send_adaptive_card_message(
@@ -251,5 +281,6 @@ __all__ = [
     "TeamsTapShareSendResult",
     "send_synthetic_tap_adaptive_card_test_message",
     "send_synthetic_tap_graph_codeblock_test_message",
+    "send_synthetic_tap_native_graph_message_test_message",
     "send_tap_share_message",
 ]

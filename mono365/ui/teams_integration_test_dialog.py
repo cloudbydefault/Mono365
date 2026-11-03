@@ -61,7 +61,7 @@ class TeamsIntegrationTestDialog(QDialog):
             "Checkpoint A sends a harmless test message to a verified Microsoft "
             "Teams destination (self-chat or an existing one-to-one test user chat). "
             "For a verified one-to-one test user chat, you can send synthetic Teams "
-            "experiments (Adaptive Card layout or Graph HTML code block) without "
+            "experiments (Adaptive Card layout or native Graph HTML TAP message) without "
             "generating a real TAP."
         )
         intro.setWordWrap(True)
@@ -128,7 +128,7 @@ class TeamsIntegrationTestDialog(QDialog):
         self._synthetic_card_test.setEnabled(False)
         self._synthetic_card_test.clicked.connect(self._start_synthetic_card_test)
         self._synthetic_codeblock_test = QPushButton(
-            "Send synthetic Graph code block test…"
+            "Send synthetic native TAP message test…"
         )
         self._synthetic_codeblock_test.setEnabled(False)
         self._synthetic_codeblock_test.clicked.connect(self._start_synthetic_codeblock_test)

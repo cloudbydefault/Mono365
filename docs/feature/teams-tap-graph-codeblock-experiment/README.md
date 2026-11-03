@@ -1,6 +1,6 @@
 # Graph HTML codeblock copy UX experiment
 
-Isolated synthetic test for Microsoft Teams **native Graph HTML** code blocks — not Adaptive Card `CodeBlock` elements and not production TAP sharing.
+Isolated synthetic test for Microsoft Teams **native Graph HTML** TAP layout (v2) — not Adaptive Card `CodeBlock` elements. Production rich-card default remains Adaptive Card v2; native Graph HTML is an **optional share format** and Settings experiment only until approved.
 
 ## What Microsoft Graph supports
 
@@ -32,11 +32,16 @@ The experiment message is labeled so operators know it is synthetic.
 
 1. Open **Settings → Teams integration test** (Checkpoint A dialog).
 2. Choose **One verified test user (1:1 chat)**, enter a test coworker UPN, click **Verify destination**.
-3. Click **Send synthetic Graph code block test…**
+3. Click **Send synthetic native TAP message test…**
 4. Confirm in the themed dialog (same destination review as the Adaptive Card synthetic test).
-5. In Teams, open the chat and check whether the snippet shows a **Copy** control and whether it copies **exactly** `SYNTH-CARD-TEST-0001` without manual selection.
+5. In Teams, open the chat and check:
+   - **Mono365** header and account/UPN fields
+   - **One** native code block per TAP (no extra block from markup in prose)
+   - **Copy** copies **exactly** `SYNTH-CARD-TEST-0001` without manual selection
 
 Compare with **Send synthetic Adaptive Card test…** on the same chat.
+
+Full layout documentation: [Native Graph HTML TAP message v2](../teams-tap-native-graph-message/README.md).
 
 ## Security boundaries
 
@@ -68,7 +73,9 @@ If Teams clients do **not** provide a reliable built-in Copy for Graph `codebloc
 
 | Module | Role |
 |--------|------|
-| `mono365/teams/tap_graph_codeblock.py` | Build/validate synthetic Graph HTML bodies |
-| `mono365/teams/tap_sharing.py` | `send_synthetic_tap_graph_codeblock_test_message()` |
+| `mono365/teams/tap_graph_message.py` | Native Graph HTML TAP message v2 builder |
+| `mono365/teams/tap_graph_codeblock.py` | Synthetic helpers; delegates to v2 layout |
+| `mono365/teams/tap_sharing.py` | `send_synthetic_tap_native_graph_message_test_message()` |
 | `mono365/ui/teams_integration_test_dialog.py` | Settings synthetic test button |
-| `tests/test_teams_tap_graph_codeblock.py` | Unit/backend tests |
+| `tests/test_teams_tap_native_graph_message.py` | v2 structure, multi-TAP, send path |
+| `tests/test_teams_tap_graph_codeblock.py` | Synthetic guard + coexistence tests |
