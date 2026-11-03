@@ -181,7 +181,8 @@ def _write_adaptive_card_mockup(out_dir: Path) -> None:
         json.dumps(
             {
                 "_mockup_notice": (
-                    "Local JSON preview only — not proof of Microsoft Teams rendering."
+                    "Local JSON preview only — not proof of Microsoft Teams rendering. "
+                    "See docs/feature/teams-tap-card-v2/ for schema 1.5 layout and copy-study variants."
                 ),
                 "adaptiveCard": card,
             },

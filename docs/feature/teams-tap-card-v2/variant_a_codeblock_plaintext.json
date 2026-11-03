@@ -1,0 +1,137 @@
+{
+  "_notice": "Synthetic TAP values only. Local JSON — not proof of Teams rendering.",
+  "adaptiveCard": {
+    "type": "AdaptiveCard",
+    "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+    "version": "1.5",
+    "body": [
+      {
+        "type": "TextBlock",
+        "text": "Temporary Access Pass",
+        "weight": "Bolder",
+        "size": "Large",
+        "wrap": true
+      },
+      {
+        "type": "TextBlock",
+        "text": "Mono365 secure onboarding",
+        "isSubtle": true,
+        "spacing": "None",
+        "wrap": true
+      },
+      {
+        "type": "TextBlock",
+        "text": "Each section below belongs to one account. Copy only the pass shown under that account.",
+        "isSubtle": true,
+        "spacing": "Small",
+        "wrap": true
+      },
+      {
+        "type": "Container",
+        "id": "Mono365TapAccount1",
+        "style": "emphasis",
+        "showBorder": true,
+        "spacing": "Medium",
+        "items": [
+          {
+            "type": "TextBlock",
+            "text": "1 · Synthetic Card Test User",
+            "weight": "Bolder",
+            "wrap": true
+          },
+          {
+            "type": "ColumnSet",
+            "spacing": "Small",
+            "columns": [
+              {
+                "type": "Column",
+                "width": "stretch",
+                "items": [
+                  {
+                    "type": "TextBlock",
+                    "text": "UPN\nsynthetic.card.test@example.test",
+                    "wrap": true,
+                    "isSubtle": true,
+                    "size": "Small"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "TextBlock",
+            "text": "Temporary Access Pass",
+            "weight": "Bolder",
+            "spacing": "Small",
+            "wrap": true
+          },
+          {
+            "type": "CodeBlock",
+            "codeSnippet": "SYNTH-CARD-TEST-0001",
+            "language": "PlainText"
+          },
+          {
+            "type": "ColumnSet",
+            "spacing": "Small",
+            "separator": true,
+            "columns": [
+              {
+                "type": "Column",
+                "width": "stretch",
+                "items": [
+                  {
+                    "type": "TextBlock",
+                    "text": "Valid from\n2026-11-03 20:58 UTC",
+                    "wrap": true,
+                    "isSubtle": true,
+                    "size": "Small"
+                  }
+                ]
+              },
+              {
+                "type": "Column",
+                "width": "stretch",
+                "items": [
+                  {
+                    "type": "TextBlock",
+                    "text": "Expires\n2026-11-03 22:58 UTC",
+                    "wrap": true,
+                    "isSubtle": true,
+                    "size": "Small"
+                  }
+                ]
+              },
+              {
+                "type": "Column",
+                "width": "auto",
+                "items": [
+                  {
+                    "type": "TextBlock",
+                    "text": "One-time\nYes",
+                    "wrap": true,
+                    "isSubtle": true,
+                    "size": "Small"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "TextBlock",
+        "text": "Confidential — do not forward or share outside the intended recipient.",
+        "isSubtle": true,
+        "wrap": true,
+        "spacing": "Medium"
+      },
+      {
+        "type": "TextBlock",
+        "text": "Passes expire at the time shown. This chat message may be removed afterward.",
+        "isSubtle": true,
+        "wrap": true,
+        "spacing": "None"
+      }
+    ]
+  }
+}
