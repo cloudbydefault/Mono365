@@ -8,6 +8,7 @@ from PyQt6.QtWidgets import (
     QFrame,
     QLabel,
     QMessageBox,
+    QPushButton,
     QVBoxLayout,
 )
 
@@ -36,8 +37,8 @@ _EXPLANATION = (
 _LEGACY_STATUS = "Status: Enabled via legacy environment"
 _LEGACY_FEEDBACK = (
     "Workstation environment variables currently authorize TAP sharing for this tenant. "
-    "Enable the checkbox above to migrate to the persistent in-app setting, or disable "
-    "it to revoke authorization for this operator."
+    "Use Disable for this operator to revoke that authorization, or enable the checkbox "
+    "above to migrate to the persistent in-app setting."
 )
 
 
@@ -92,6 +93,12 @@ class TeamsTapSharingSettingsPanel(QFrame):
         self._toggle.toggled.connect(self._on_toggle_changed)
         layout.addWidget(self._toggle)
 
+        self._legacy_revoke_button = QPushButton("Disable for this operator")
+        self._legacy_revoke_button.setObjectName("TeamsTapSharingLegacyRevoke")
+        self._legacy_revoke_button.hide()
+        self._legacy_revoke_button.clicked.connect(self._revoke_legacy_authorization)
+        layout.addWidget(self._legacy_revoke_button, alignment=Qt.AlignmentFlag.AlignLeft)
+
         self._feedback = QLabel()
         self._feedback.setWordWrap(True)
         self._feedback.setObjectName("Muted")
@@ -130,6 +137,7 @@ class TeamsTapSharingSettingsPanel(QFrame):
                 self._status_label.setText("Status: Disabled")
                 self._toggle.setChecked(False)
                 self._toggle.setEnabled(False)
+                self._legacy_revoke_button.hide()
                 return
 
             org = organization_label(self._deployment) if self._deployment else "—"
@@ -153,6 +161,7 @@ class TeamsTapSharingSettingsPanel(QFrame):
                     "Operator identity is unavailable for this session. Sign out and "
                     "sign in again before changing TAP sharing authorization."
                 )
+                self._legacy_revoke_button.hide()
                 return
 
             self._toggle.setEnabled(True)
@@ -162,26 +171,31 @@ class TeamsTapSharingSettingsPanel(QFrame):
                 self._toggle.setChecked(False)
                 self._toggle.setEnabled(False)
                 self._feedback.setText(status.summary)
+                self._legacy_revoke_button.hide()
                 return
 
             if status.explicit_revocation:
                 self._toggle.setChecked(False)
                 self._status_label.setText("Status: Disabled")
+                self._legacy_revoke_button.hide()
                 return
 
             if status.persistent_setting_enabled:
                 self._toggle.setChecked(True)
                 self._status_label.setText("Status: Enabled")
+                self._legacy_revoke_button.hide()
                 return
 
             if status.authorization_source is TapSharingAuthorizationSource.LEGACY_ENV:
                 self._toggle.setChecked(False)
                 self._status_label.setText(_LEGACY_STATUS)
                 self._feedback.setText(_LEGACY_FEEDBACK)
+                self._legacy_revoke_button.show()
                 return
 
             self._toggle.setChecked(False)
             self._status_label.setText("Status: Disabled")
+            self._legacy_revoke_button.hide()
         finally:
             self._syncing = False
 
@@ -225,21 +239,58 @@ class TeamsTapSharingSettingsPanel(QFrame):
                 return
 
         try:
-            self._store.set_enabled(
-                tenant_id=session.tenant_id,
-                operator_object_id=operator_uuid,
-                enabled=checked,
-            )
+            self._persist_enabled(session, operator_uuid, checked)
         except TapSharingAuthorizationStoreError as error:
-            self._feedback.setText(str(error))
             self._refresh()
+            self._feedback.setText(str(error))
             return
 
-        self._status_label.setText(
-            "Status: Enabled" if checked else "Status: Disabled"
+        self._refresh()
+        if checked:
+            self._feedback.setText(
+                "Teams TAP sharing enabled for this tenant and operator."
+            )
+        else:
+            self._feedback.setText(
+                "Teams TAP sharing disabled for this tenant and operator."
+            )
+
+    def _revoke_legacy_authorization(self) -> None:
+        session = (
+            self._connection.session
+            if self._connection is not None
+            else None
         )
+        if session is None or session.operator is None:
+            self._refresh()
+            return
+        operator_uuid = _try_canonical_uuid(
+            session.operator.object_id.strip(),
+            "operator_object_id",
+        )
+        if not operator_uuid:
+            self._refresh()
+            return
+        try:
+            self._persist_enabled(session, operator_uuid, False)
+        except TapSharingAuthorizationStoreError as error:
+            self._refresh()
+            self._feedback.setText(str(error))
+            return
+        self._refresh()
         self._feedback.setText(
-            "Teams TAP sharing enabled for this tenant and operator."
-            if checked
-            else "Teams TAP sharing disabled for this tenant and operator."
+            "Teams TAP sharing disabled for this tenant and operator. "
+            "Legacy environment variables no longer authorize transmission."
+        )
+
+    def _persist_enabled(
+        self,
+        session,
+        operator_uuid: str,
+        enabled: bool,
+    ) -> None:
+        self._store.set_enabled(
+            tenant_id=session.tenant_id,
+            operator_object_id=operator_uuid,
+            enabled=enabled,
         )

@@ -127,3 +127,59 @@ def test_settings_shows_legacy_environment_status(
     panel.set_graph_connection(_connection(), _deployment())
     assert panel._status_label.text() == _LEGACY_STATUS
     assert not panel._toggle.isChecked()
+
+
+def test_settings_legacy_revoke_without_enabling_first(
+    qapp,
+    auth_store,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from mono365.teams.tap_sharing_policy import evaluate_tap_sharing_authorization
+    from mono365.ui.teams_tap_sharing_settings_panel import _LEGACY_STATUS
+
+    monkeypatch.setenv("MONO365_TEAMS_TAP_SHARING_APPROVED", "1")
+    monkeypatch.setenv("MONO365_TEAMS_TAP_SHARING_TENANT_ID", TENANT)
+    panel = TeamsTapSharingSettingsPanel(auth_store)
+    panel.set_graph_connection(_connection(), _deployment())
+    assert panel._status_label.text() == _LEGACY_STATUS
+    assert not panel._legacy_revoke_button.isHidden()
+
+    panel._revoke_legacy_authorization()
+
+    assert panel._status_label.text() == "Status: Disabled"
+    assert panel._legacy_revoke_button.isHidden()
+    record = auth_store.get_record(tenant_id=TENANT, operator_object_id=OPERATOR)
+    assert record is not None
+    assert not record.enabled
+    status = evaluate_tap_sharing_authorization(
+        _connection().session,
+        store=auth_store,
+    )
+    assert not status.authorized_for_real_send
+    assert status.explicit_revocation
+
+
+def test_settings_store_write_failure_restores_ui(
+    qapp,
+    auth_store,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from mono365.teams.tap_sharing_authorization_store import TapSharingAuthorizationStoreError
+    from mono365.ui.teams_tap_sharing_settings_panel import _LEGACY_STATUS
+
+    monkeypatch.setenv("MONO365_TEAMS_TAP_SHARING_APPROVED", "1")
+    monkeypatch.setenv("MONO365_TEAMS_TAP_SHARING_TENANT_ID", TENANT)
+    panel = TeamsTapSharingSettingsPanel(auth_store)
+    panel.set_graph_connection(_connection(), _deployment())
+    assert panel._status_label.text() == _LEGACY_STATUS
+
+    with patch.object(
+        auth_store,
+        "set_enabled",
+        side_effect=TapSharingAuthorizationStoreError("Could not save TAP sharing authorization"),
+    ):
+        panel._revoke_legacy_authorization()
+
+    assert panel._status_label.text() == _LEGACY_STATUS
+    assert "Could not save" in panel._feedback.text()
+    assert auth_store.get_record(tenant_id=TENANT, operator_object_id=OPERATOR) is None

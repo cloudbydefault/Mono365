@@ -140,17 +140,26 @@ class TapSharingAuthorizationStore:
         return new_record
 
     def _save_records(self, records: tuple[TapSharingAuthorizationRecord, ...]) -> None:
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = self._path.with_suffix(f"{self._path.suffix}.tmp")
         payload = {
             "version": _STORE_VERSION,
             "records": [_record_to_mapping(record) for record in records],
         }
-        temporary.write_text(
-            json.dumps(payload, indent=2, sort_keys=True) + "\n",
-            encoding="utf-8",
-        )
-        temporary.replace(self._path)
+        body = json.dumps(payload, indent=2, sort_keys=True) + "\n"
+        temporary = self._path.with_suffix(f"{self._path.suffix}.tmp")
+        try:
+            self._path.parent.mkdir(parents=True, exist_ok=True)
+            temporary.write_text(body, encoding="utf-8")
+            temporary.replace(self._path)
+        except OSError as error:
+            raise TapSharingAuthorizationStoreError(
+                f"Could not save TAP sharing authorization to {self._path}"
+            ) from error
+        finally:
+            if temporary.exists():
+                try:
+                    temporary.unlink()
+                except OSError:
+                    pass
 
 
 def _record_from_mapping(values: object) -> TapSharingAuthorizationRecord:

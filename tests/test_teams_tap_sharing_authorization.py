@@ -313,3 +313,64 @@ def test_send_tap_share_message_still_requires_policy_at_boundary() -> None:
 
     params = inspect.signature(send_tap_share_message).parameters
     assert "transmission_allowed" not in params
+
+
+def test_set_enabled_mkdir_failure(auth_store, monkeypatch) -> None:
+    from mono365.teams.tap_sharing_authorization_store import TapSharingAuthorizationStoreError
+
+    def fail_mkdir(self, *args, **kwargs):
+        raise OSError("permission denied")
+
+    monkeypatch.setattr(Path, "mkdir", fail_mkdir)
+    with pytest.raises(TapSharingAuthorizationStoreError, match="Could not save"):
+        auth_store.set_enabled(
+            tenant_id=TENANT_A,
+            operator_object_id=OPERATOR_A,
+            enabled=True,
+            updated_at=NOW,
+        )
+    assert not auth_store.path.exists()
+
+
+def test_set_enabled_write_failure(auth_store, monkeypatch) -> None:
+    from mono365.teams.tap_sharing_authorization_store import TapSharingAuthorizationStoreError
+
+    original_write = Path.write_text
+
+    def fail_tmp_write(self, data, *args, **kwargs):
+        if str(self).endswith(".tmp"):
+            raise OSError("disk full")
+        return original_write(self, data, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", fail_tmp_write)
+    with pytest.raises(TapSharingAuthorizationStoreError, match="Could not save"):
+        auth_store.set_enabled(
+            tenant_id=TENANT_A,
+            operator_object_id=OPERATOR_A,
+            enabled=True,
+            updated_at=NOW,
+        )
+    assert not auth_store.path.exists()
+
+
+def test_set_enabled_replace_failure(auth_store, monkeypatch) -> None:
+    from mono365.teams.tap_sharing_authorization_store import TapSharingAuthorizationStoreError
+
+    original_replace = Path.replace
+
+    def fail_tmp_replace(self, target):
+        if str(self).endswith(".tmp"):
+            raise OSError("replace failed")
+        return original_replace(self, target)
+
+    monkeypatch.setattr(Path, "replace", fail_tmp_replace)
+    with pytest.raises(TapSharingAuthorizationStoreError, match="Could not save"):
+        auth_store.set_enabled(
+            tenant_id=TENANT_A,
+            operator_object_id=OPERATOR_A,
+            enabled=True,
+            updated_at=NOW,
+        )
+    assert not auth_store.path.exists()
+    temporary = auth_store.path.with_suffix(f"{auth_store.path.suffix}.tmp")
+    assert not temporary.exists()
