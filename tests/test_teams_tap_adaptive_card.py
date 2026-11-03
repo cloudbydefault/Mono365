@@ -130,21 +130,29 @@ def test_adaptive_card_schema_and_graph_attachment_body() -> None:
     assert parsed["type"] == "AdaptiveCard"
 
 
-def test_production_default_uses_readonly_input_text_credential_display() -> None:
-    assert DEFAULT_TAP_CREDENTIAL_DISPLAY is TapAdaptiveCardCredentialDisplay.INPUT_TEXT
+def test_production_default_uses_bordered_monospace_textblock() -> None:
+    assert DEFAULT_TAP_CREDENTIAL_DISPLAY is TapAdaptiveCardCredentialDisplay.TEXT_BLOCK
     card = build_tap_adaptive_card((_tap(),))
-    container = next(
+    serialized = json.dumps(card)
+    assert "isReadOnly" not in serialized
+    assert "Input.Text" not in serialized
+    account = next(
         block
         for block in card["body"]
         if block.get("type") == "Container"
         and block.get("id") == "Mono365TapAccount1"
     )
-    input_fields = [
-        item for item in container["items"] if item.get("type") == "Input.Text"
+    credential_boxes = [
+        item
+        for item in account["items"]
+        if item.get("type") == "Container"
+        and item.get("showBorder") is True
+        and any(
+            sub.get("type") == "TextBlock" and sub.get("text") == REAL_TAP
+            for sub in item.get("items", [])
+        )
     ]
-    assert len(input_fields) == 1
-    assert input_fields[0].get("isReadOnly") is True
-    assert input_fields[0].get("value") == REAL_TAP
+    assert len(credential_boxes) == 1
     assert card["body"][0]["text"] == "Mono365"
     assert card["body"][1]["text"] == "Temporary Access Pass"
 
@@ -175,12 +183,16 @@ def test_copy_study_variants_use_distinct_credential_elements() -> None:
 
     input_items = first_container(variants["variant_b_input_text_readonly"])["items"]
     input_field = next(item for item in input_items if item.get("type") == "Input.Text")
-    assert input_field.get("isReadOnly") is True
     assert input_field.get("value") == "TAP-AAA"
+    assert "isReadOnly" not in json.dumps(input_field)
 
     text_items = first_container(variants["variant_c_textblock_monospace"])["items"]
     assert any(
-        item.get("type") == "TextBlock" and item.get("text") == "TAP-AAA"
+        item.get("type") == "Container"
+        and item.get("showBorder") is True
+        and any(
+            sub.get("text") == "TAP-AAA" for sub in item.get("items", [])
+        )
         for item in text_items
     )
     for card in variants.values():

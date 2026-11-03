@@ -21,7 +21,7 @@
       },
       {
         "type": "TextBlock",
-        "text": "Each section below belongs to one account. Copy only the pass shown in that account's field.",
+        "text": "Each section below belongs to one account. Copy only the pass shown in that account's box.",
         "isSubtle": true,
         "spacing": "Small",
         "wrap": true
@@ -69,12 +69,11 @@
             "type": "Input.Text",
             "id": "tapValue1",
             "value": "SYNTH-CARD-TEST-0001",
-            "isReadOnly": true,
             "spacing": "Small"
           },
           {
             "type": "TextBlock",
-            "text": "Select the field contents to copy.",
+            "text": "Copy-study variant: prefilled input (may look editable; not used for production sends).",
             "isSubtle": true,
             "spacing": "None",
             "wrap": true,
@@ -91,7 +90,7 @@
                 "items": [
                   {
                     "type": "TextBlock",
-                    "text": "Valid from\n2026-11-03 21:18 UTC",
+                    "text": "Valid from\n2026-11-03 21:24 UTC",
                     "wrap": true,
                     "isSubtle": true,
                     "size": "Small"
@@ -104,7 +103,7 @@
                 "items": [
                   {
                     "type": "TextBlock",
-                    "text": "Expires\n2026-11-03 23:18 UTC",
+                    "text": "Expires\n2026-11-03 23:24 UTC",
                     "wrap": true,
                     "isSubtle": true,
                     "size": "Small"

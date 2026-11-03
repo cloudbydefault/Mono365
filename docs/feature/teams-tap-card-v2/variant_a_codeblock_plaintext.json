@@ -21,7 +21,7 @@
       },
       {
         "type": "TextBlock",
-        "text": "Each section below belongs to one account. Copy only the pass shown in that account's field.",
+        "text": "Each section below belongs to one account. Copy only the pass shown in that account's box.",
         "isSubtle": true,
         "spacing": "Small",
         "wrap": true
@@ -81,7 +81,7 @@
                 "items": [
                   {
                     "type": "TextBlock",
-                    "text": "Valid from\n2026-11-03 21:18 UTC",
+                    "text": "Valid from\n2026-11-03 21:24 UTC",
                     "wrap": true,
                     "isSubtle": true,
                     "size": "Small"
@@ -94,7 +94,7 @@
                 "items": [
                   {
                     "type": "TextBlock",
-                    "text": "Expires\n2026-11-03 23:18 UTC",
+                    "text": "Expires\n2026-11-03 23:24 UTC",
                     "wrap": true,
                     "isSubtle": true,
                     "size": "Small"

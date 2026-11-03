@@ -11,64 +11,73 @@ Modernized Mono365 Temporary Access Pass Adaptive Card (schema **1.5**) for veri
 | Account grouping | Separator spacing between users | One emphasis container per TAP |
 | UPN / validity | Repeated `FactSet` rows | Compact `ColumnSet` under each account |
 | Header | Emoji + “MONO365 · SECURE ONBOARDING” | **Mono365** title + **Temporary Access Pass** subtitle |
-| Credential area | Accent monospace `TextBlock` | Read-only **`Input.Text`** (production default) |
+| Credential area | Accent monospace `TextBlock` | Bordered inner **`Container`** + monospace **`TextBlock`** (production) |
 | Card actions | None | Still **none** (no submit / URL actions on TAP cards) |
 
-Production messages and the **synthetic Adaptive Card test** in Teams integration settings both use the same default card builder: read-only **`Input.Text`** with the TAP prefilled in a field-like control, plus subtle copy guidance. There is **no** copy icon and **no** card actions.
+Production messages and the **synthetic Adaptive Card test** use the same default builder. There is **no** copy icon and **no** card actions.
 
-## Why read-only `Input.Text` for production
+## Schema verification: `Input.Text` is not a safe read-only field
 
-Mono365 posts Adaptive Cards through **Microsoft Graph** as static attachments (`application/vnd.microsoft.card.adaptive`). That path does not support:
+We checked the official Adaptive Cards **1.5** `Input.Text` definition ([schema explorer](https://learn.microsoft.com/en-us/adaptive-cards/schema-explorer/input-text)). Supported properties include `id`, `value`, `placeholder`, `isMultiline`, `maxLength`, `regex`, `style`, `inlineAction`, `label`, `isRequired`, and `errorMessage` — **`isReadOnly` is not defined**.
 
-- `Action.CopyToClipboard` or any other native one-click copy control
-- Custom HTML, JavaScript, or clipboard APIs inside the card
-- Interactive handlers unless a separate **bot / messaging extension / action service** receives `Action.Submit` or invoke payloads (which we deliberately avoid so TAP values are never posted back through card actions)
+Adaptive Cards schemas are **strict**; unknown properties are invalid ([Adaptive Cards schemas repo](https://github.com/microsoft/AdaptiveCards/tree/main/schemas)). Teams may ignore or strip undeclared properties, so **`isReadOnly` must not be used** to enforce behavior.
 
-Read-only **`Input.Text`** (`isReadOnly`: true, `value` set to the exact TAP) was chosen because it:
+Teams behavior for supported `Input.Text`:
 
-- Presents the secret in a **field-like** control that users can focus and copy from on desktop, web, and mobile more consistently than monospace `TextBlock` alone
-- Keeps the card **action-free** — no `Action.Submit`, no `Action.OpenUrl`, no risk of credential leakage via card action payloads
-- Preserves **exact TAP strings** (no trimming or reformatting)
+- Renders as a **text input**; users can change the value locally in the client.
+- Values are only transmitted to a backend when the card defines **`Action.Submit`** / execute handlers (Mono365 deliberately omits all actions on TAP cards).
+- `style: "password"` only **masks** display; it does not make the field non-editable and is unsuitable for TAP sharing ([Teams card formatting](https://learn.microsoft.com/en-us/microsoftteams/platform/task-modules-and-cards/cards/cards-format)).
 
-Users still copy manually (select field contents → copy). Mono365 does **not** claim a one-click copy button in Teams for Graph-posted cards.
+**Conclusion:** There is **no** schema-valid, genuinely non-editable “entry box” for static Graph-posted Adaptive Cards. A true read-only copy control would require unsupported actions (for example clipboard APIs) or an interactive bot/service — both out of scope.
+
+## Production credential rendering (supported, non-editable)
+
+Default mode **`TEXT_BLOCK`**: exact TAP string in a nested **`Container`** (`style: emphasis`, `showBorder: true`) with monospace accent **`TextBlock`**.
+
+- **Non-editable:** plain text, not an `Input.*` element.
+- **Copy:** user selects the monospace pass text in Teams (desktop/web/mobile). No one-click copy button exists in our Graph attachment model.
+- **Field-like appearance:** inner bordered box within the account container — closer visually to a credential slot without pretending to be a read-only form control.
+
+Mono365 does **not** claim a copy icon or read-only input for Graph-posted cards.
 
 ## Copy UX study (synthetic JSON exports)
 
-Three variants remain exported under this folder for side-by-side Teams review (`scripts/export_teams_tap_card_v2_variants.py`). All use synthetic `SYNTH-CARD-TEST-*` values.
+Three variants remain exported (`scripts/export_teams_tap_card_v2_variants.py`) using synthetic `SYNTH-CARD-TEST-*` values:
 
 | Variant | Element | Role |
 |---------|---------|------|
-| A | `CodeBlock` / `PlainText` | Desktop/web CodeBlock experiment; poor mobile support |
-| B | `Input.Text` read-only | **Same as production** |
-| C | `TextBlock` monospace | Fallback compatibility reference |
+| A | `CodeBlock` / `PlainText` | Desktop/web experiment; not mobile-safe |
+| B | `Input.Text` with prefilled `value` only | **Study only** — editable appearance, no `isReadOnly` |
+| C | Bordered `TextBlock` box | **Same as production** |
 
-See variant notes below for client-specific copy behavior.
+### A — `CodeBlock`
 
-### A — `CodeBlock` (`language`: `PlainText`)
+Read-only per Teams docs on desktop/web; poor mobile support; copy/select reported unreliable in some clients ([teams.ts#234](https://github.com/microsoft/teams.ts/issues/234)).
 
-- **Teams desktop/web:** CodeBlock UI (read-only). Not supported on Teams mobile.
-- **Copy:** No supported clipboard action; manual selection has been reported as unreliable in some Teams builds ([teams.ts#234](https://github.com/microsoft/teams.ts/issues/234)).
+### B — `Input.Text` (study only)
 
-### B — `Input.Text` (production)
+Prefilled value for Teams UX experiments. **Not used for production** because inputs look editable and lack a valid read-only property.
 
-- **Copy:** Focus the field and copy its contents. No submit actions on the card.
-- **Note:** Some clients may still render the control like an editable box even when read-only.
+### C — Bordered monospace `TextBlock` (production)
 
-### C — `TextBlock` monospace (reference)
+Preferred for actual Teams behavior across clients.
 
-- Plain text selection; kept for comparison only.
+## What native Teams cards cannot do
 
-## Revoke / “Remove TAP” (not in the card)
+- No **`Action.CopyToClipboard`** or copy icon in static Graph-posted cards.
+- No embedding TAPs in **URLs** or external hosting.
+- No **JavaScript** / custom HTML clipboard hacks.
+- No **“Remove TAP”** button on the card without `Action.Submit` + a registered action handler (bot/service).
 
-Mono365 **does not** add a “Remove TAP” or revoke button on the Teams card in this release.
+## Revoke / future Mono365-side action (not on the card)
 
-- **Today:** Operators can rely on existing **Mono365-side** flows (message cleanup scheduling after expiration, operational discipline in Teams) and future **in-app revoke** UX — not embedded in the static Adaptive Card.
-- **Future in-app idea:** A Mono365 Settings or share-history action such as “Revoke shared pass” that records operator intent locally and guides follow-up (e.g. delete Teams message via Graph where permitted, invalidate the pass in Entra). That stays in the desktop app, not inside the card body.
-- **Why not revoke on the card:** A button on the card would require **`Action.Submit` or `Action.Execute`** handled by a registered bot or messaging service that receives the TAP context. Mono365’s current architecture sends **one-way Graph chat messages** without an action backend. Adding revoke-on-card would imply new interactive infrastructure, security review, and tenant registration — out of scope for this card refresh.
+Revoking or removing a shared pass from **inside** the Teams card would require **`Action.Submit` or `Action.Execute`** handled by an interactive backend. Mono365 today sends **one-way** chat messages via Graph without that infrastructure.
+
+**Future work (app UI):** an operator action in Mono365 (for example share history or cleanup) to record revoke intent and guide follow-up (delete message via Graph where permitted, operator communication). That stays in the desktop app, not in the Adaptive Card body.
 
 ## Compatibility notes
 
-- **Graph attachment shape** unchanged (`application/vnd.microsoft.card.adaptive`, same attachment id).
+- **Graph attachment shape** unchanged.
 - **Payload size** and **10 TAP** bundle cap unchanged.
 - **Exact TAP strings** preserved; whitespace-padded secrets still rejected at build time.
 
@@ -78,8 +87,8 @@ Mono365 **does not** add a “Remove TAP” or revoke button on the Teams card i
 |------|---------|
 | `adaptive-card-v2-production.json` | Default card for real shares and synthetic tests |
 | `variant_a_codeblock_plaintext.json` | Copy study A |
-| `variant_b_input_text_readonly.json` | Copy study B (matches production) |
-| `variant_c_textblock_monospace.json` | Copy study C |
+| `variant_b_input_text_readonly.json` | Copy study B (prefilled input; name retained for diff history) |
+| `variant_c_textblock_monospace.json` | Copy study C (matches production layout) |
 
 Regenerate:
 
@@ -87,4 +96,6 @@ Regenerate:
 python3 scripts/export_teams_tap_card_v2_variants.py
 ```
 
-Do not send real TAPs when validating rendering; use the built-in synthetic Adaptive Card test in Teams integration settings.
+Validate in **Teams clients** (not only Adaptive Card Designer). Designer preview can differ from desktop/web/mobile Teams rendering.
+
+Do not send real TAPs when testing; use the synthetic Adaptive Card test in Teams integration settings.

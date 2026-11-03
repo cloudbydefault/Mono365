@@ -29,8 +29,9 @@ class TapAdaptiveCardCredentialDisplay(str, Enum):
     TEXT_BLOCK = "text_block"
 
 
-# Real sends and synthetic Adaptive Card tests use read-only Input.Text (field-style copy).
-DEFAULT_TAP_CREDENTIAL_DISPLAY = TapAdaptiveCardCredentialDisplay.INPUT_TEXT
+# Production: bordered monospace TextBlock (non-editable, schema-valid, selectable in Teams).
+# Input.Text has no read-only property in Adaptive Cards 1.5 and appears editable.
+DEFAULT_TAP_CREDENTIAL_DISPLAY = TapAdaptiveCardCredentialDisplay.TEXT_BLOCK
 
 
 class TapAdaptiveCardError(ValueError):
@@ -117,7 +118,7 @@ def build_tap_adaptive_card(
             "type": "TextBlock",
             "text": (
                 "Each section below belongs to one account. Copy only the pass "
-                "shown in that account's field."
+                "shown in that account's box."
             ),
             "isSubtle": True,
             "spacing": "Small",
@@ -348,17 +349,20 @@ def _credential_display_blocks(
             }
         ]
     if credential_display is TapAdaptiveCardCredentialDisplay.INPUT_TEXT:
+        # Copy-study only: Input.Text is editable in Teams and has no read-only property in schema 1.5.
         return [
             {
                 "type": "Input.Text",
                 "id": f"tapValue{index}",
                 "value": tap,
-                "isReadOnly": True,
                 "spacing": "Small",
             },
             {
                 "type": "TextBlock",
-                "text": "Select the field contents to copy.",
+                "text": (
+                    "Copy-study variant: prefilled input (may look editable; "
+                    "not used for production sends)."
+                ),
                 "isSubtle": True,
                 "spacing": "None",
                 "wrap": True,
@@ -366,24 +370,37 @@ def _credential_display_blocks(
             },
         ]
     return [
+        _credential_value_container(tap),
         {
             "type": "TextBlock",
-            "text": tap,
-            "fontType": "Monospace",
-            "weight": "Bolder",
-            "color": "Accent",
-            "wrap": True,
-            "spacing": "Small",
-        },
-        {
-            "type": "TextBlock",
-            "text": "Select the pass above to copy.",
+            "text": "Select the pass text to copy.",
             "isSubtle": True,
             "spacing": "None",
             "wrap": True,
             "size": "Small",
         },
     ]
+
+
+def _credential_value_container(tap: str) -> dict[str, Any]:
+    """Monospace TAP inside a bordered emphasis box (non-input, schema-valid)."""
+
+    return {
+        "type": "Container",
+        "style": "emphasis",
+        "showBorder": True,
+        "spacing": "Small",
+        "items": [
+            {
+                "type": "TextBlock",
+                "text": tap,
+                "fontType": "Monospace",
+                "weight": "Bolder",
+                "color": "Accent",
+                "wrap": True,
+            }
+        ],
+    }
 
 
 def _one_time_label(value: bool | None) -> str:
