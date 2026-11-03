@@ -6,12 +6,11 @@ Experimental **Graph HTML** layout for Temporary Access Pass sharing with Teams-
 
 Each message includes:
 
-- **Mono365** / Temporary Access Pass header
-- Per TAP: **Account**, **UPN**, label, **one** `<codeblock class="plaintext">` with the exact credential
-- Valid from / Expires / One-time
-- Footer: *Confidential — intended recipient only.*
+- **Mono365** title and **Temporary Access Pass** subtitle (once)
+- Per TAP: numbered header (`1 · Display Name`), **Account**, **UPN**, **Credential** + one native code block, **Valid from**, **Expiration**, **One-time use**
+- Footer: confidential + post-expiration cleanup note
 
-Multiple TAPs are separated by a horizontal rule paragraph (`—`) and each TAP keeps its own code block.
+Multiple TAPs are separated by a rule paragraph (`—`) with blank-line spacing; each TAP keeps its own code block.
 
 ## Production vs experiment
 

@@ -36,15 +36,16 @@ def build_tap_graph_html_message_body(
         )
 
     sections: list[str] = [
-        "<p><strong>Mono365</strong><br>Temporary Access Pass</p>",
+        _message_header_html(),
+        "",
     ]
     for index, item in enumerate(taps, start=1):
         if index > 1:
-            sections.append("<p>—</p>")
-        sections.append(_account_html_section(item))
+            sections.extend(("", "<p>—</p>", ""))
+        sections.append(_account_html_section(item, index=index))
 
-    sections.append("<p>Confidential — intended recipient only.</p>")
-    content = "\n".join(sections)
+    sections.extend(("", _message_footer_html()))
+    content = "\n".join(section for section in sections if section is not None)
     _assert_single_codeblock_per_tap(content, tap_count=len(taps))
     body: dict[str, object] = {
         "body": {
@@ -76,7 +77,21 @@ def format_synthetic_native_graph_message_test_confirmation(
     )
 
 
-def _account_html_section(item: EphemeralCredential) -> str:
+def _message_header_html() -> str:
+    return (
+        "<p><strong>Mono365</strong></p>\n"
+        "<p>Temporary Access Pass</p>"
+    )
+
+
+def _message_footer_html() -> str:
+    return (
+        "<p>Confidential credential — do not forward.</p>\n"
+        "<p>This message may be removed after TAP expiration.</p>"
+    )
+
+
+def _account_html_section(item: EphemeralCredential, *, index: int) -> str:
     display_name = _html_text(_plain_field(item.target_display_name or "—"))
     upn = _html_text(_plain_field(item.target_upn or "—"))
     tap = _exact_tap_secret(item.secret_value)
@@ -93,13 +108,14 @@ def _account_html_section(item: EphemeralCredential) -> str:
     one_time = _html_text(_one_time_label(item.is_usable_once))
     codeblock = _native_codeblock_html(tap)
     return (
-        f"<p><strong>Account:</strong> {display_name}<br>"
-        f"<strong>UPN:</strong> {upn}</p>\n"
-        f"<p><strong>Temporary Access Pass</strong></p>\n"
+        f"<p><strong>{index} · {display_name}</strong></p>\n"
+        f"<p><strong>Account</strong><br>{display_name}</p>\n"
+        f"<p><strong>UPN</strong><br>{upn}</p>\n"
+        f"<p><strong>Credential</strong></p>\n"
         f"{codeblock}\n"
-        f"<p>Valid from: {valid_from}<br>"
-        f"Expires: {expiration}<br>"
-        f"One-time: {one_time}</p>"
+        f"<p><strong>Valid from</strong><br>{valid_from}</p>\n"
+        f"<p><strong>Expiration</strong><br>{expiration}</p>\n"
+        f"<p><strong>One-time use</strong><br>{one_time}</p>"
     )
 
 

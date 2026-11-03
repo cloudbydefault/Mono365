@@ -95,10 +95,14 @@ def test_native_graph_synthetic_bundle_layout_fields() -> None:
     assert "Synthetic Card Test User" in content
     assert "synthetic.card.test@example.test" in content
     assert "SYNTH-CARD-TEST-0001" in content
-    assert "Confidential — intended recipient only." in content
-    assert "Valid from:" in content
-    assert "Expires:" in content
-    assert "One-time:" in content
+    assert "Confidential credential — do not forward." in content
+    assert "This message may be removed after TAP expiration." in content
+    assert "<strong>Credential</strong>" in content
+    assert "<strong>1 ·" in content
+    assert "Valid from" in content
+    assert "Expiration" in content
+    assert "One-time use" in content
+    assert content.count("Temporary Access Pass") == 1
 
 
 def test_native_graph_multi_tap_pairing() -> None:
@@ -117,6 +121,8 @@ def test_native_graph_multi_tap_pairing() -> None:
     assert "Alex Wilber" in content
     assert "a@contoso.com" in content
     assert "b@contoso.com" in content
+    assert "<strong>1 ·" in content
+    assert "<strong>2 ·" in content
 
 
 def test_native_graph_html_escapes_account_markup() -> None:
