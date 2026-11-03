@@ -14,7 +14,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from PyQt6.QtWidgets import QApplication, QMessageBox  # noqa: E402
+from PyQt6.QtWidgets import QApplication  # noqa: E402
 
 from mono365.core.deployment import DeploymentConfig  # noqa: E402
 from mono365.graph.auth_mode import AuthProvider, GraphAuthMode  # noqa: E402
@@ -28,10 +28,10 @@ from mono365.graph.models import (  # noqa: E402
 from mono365.resources import configure_application_icon  # noqa: E402
 from mono365.teams.tap_sharing_authorization_store import TapSharingAuthorizationStore  # noqa: E402
 from mono365.ui.theme import apply_theme  # noqa: E402
-from mono365.ui.teams_tap_sharing_settings_panel import (
-    TeamsTapSharingSettingsPanel,
-    _ENABLE_CONFIRMATION,
+from mono365.ui.teams_tap_sharing_enable_confirm_dialog import (
+    TeamsTapSharingEnableConfirmDialog,
 )
+from mono365.ui.teams_tap_sharing_settings_panel import TeamsTapSharingSettingsPanel
 
 OUT = ROOT / "docs" / "feature" / "teams-tap-persistent-authorization"
 TENANT = "11111111-1111-4111-8111-111111111111"
@@ -88,25 +88,21 @@ def main() -> int:
     app.processEvents()
     panel.grab().save(str(OUT / "settings-teams-tap-sharing-disabled.png"), "PNG")
 
-    confirm = QMessageBox(panel)
-    confirm.setWindowTitle("Enable Teams TAP sharing")
-    confirm.setText(
-        f"{_ENABLE_CONFIRMATION}\n\n"
-        f"Tenant: {TENANT}\n"
-        "Organization: Contoso Ltd\n\n"
-        "This acknowledgement records your local decision only. It is not "
-        "independent proof of Security approval."
+    confirm = TeamsTapSharingEnableConfirmDialog(
+        tenant_id=TENANT,
+        organization_name="Contoso Ltd",
+        parent=panel,
     )
-    confirm.setStandardButtons(
-        QMessageBox.StandardButton.Ok | QMessageBox.StandardButton.Cancel
-    )
-    confirm.resize(560, 320)
     confirm.show()
     app.processEvents()
     confirm.grab().save(str(OUT / "settings-teams-tap-sharing-confirmation.png"), "PNG")
     confirm.close()
 
-    with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Ok):
+    with patch.object(
+        TeamsTapSharingEnableConfirmDialog,
+        "confirm",
+        return_value=True,
+    ):
         panel._toggle.setChecked(True)
     app.processEvents()
     panel.grab().save(str(OUT / "settings-teams-tap-sharing-enabled.png"), "PNG")
@@ -126,9 +122,9 @@ def main() -> int:
     panel3.show()
     app.processEvents()
     with patch.object(
-        QMessageBox,
-        "question",
-        return_value=QMessageBox.StandardButton.Cancel,
+        TeamsTapSharingEnableConfirmDialog,
+        "confirm",
+        return_value=False,
     ):
         panel3._toggle.setChecked(False)
         panel3._toggle.setChecked(True)

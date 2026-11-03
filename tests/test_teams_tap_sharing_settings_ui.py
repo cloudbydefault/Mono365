@@ -9,13 +9,14 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PyQt6.QtWidgets import QApplication, QMessageBox
+from PyQt6.QtWidgets import QApplication
 
 from mono365.core.deployment import DeploymentConfig
 from mono365.graph.auth_mode import AuthProvider, GraphAuthMode
 from mono365.graph.capabilities import GraphCapability
 from mono365.graph.models import GraphConnection, GraphConnectionState, GraphSession, OperatorIdentity
 from mono365.teams.tap_sharing_authorization_store import TapSharingAuthorizationStore
+from mono365.ui.teams_tap_sharing_enable_confirm_dialog import TeamsTapSharingEnableConfirmDialog
 from mono365.ui.teams_tap_sharing_settings_panel import TeamsTapSharingSettingsPanel
 
 TENANT = "11111111-1111-4111-8111-111111111111"
@@ -77,7 +78,11 @@ def test_settings_panel_default_disabled(qapp, auth_store) -> None:
 def test_settings_enable_requires_confirmation(qapp, auth_store) -> None:
     panel = TeamsTapSharingSettingsPanel(auth_store)
     panel.set_graph_connection(_connection(), _deployment())
-    with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Cancel):
+    with patch.object(
+        TeamsTapSharingEnableConfirmDialog,
+        "confirm",
+        return_value=False,
+    ):
         panel._toggle.setChecked(True)
     assert not panel._toggle.isChecked()
     record = auth_store.get_record(tenant_id=TENANT, operator_object_id=OPERATOR)
@@ -87,7 +92,11 @@ def test_settings_enable_requires_confirmation(qapp, auth_store) -> None:
 def test_settings_enable_persists_when_confirmed(qapp, auth_store) -> None:
     panel = TeamsTapSharingSettingsPanel(auth_store)
     panel.set_graph_connection(_connection(), _deployment())
-    with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Ok):
+    with patch.object(
+        TeamsTapSharingEnableConfirmDialog,
+        "confirm",
+        return_value=True,
+    ):
         panel._toggle.setChecked(True)
     assert panel._toggle.isChecked()
     assert panel._status_label.text() == "Status: Enabled"
