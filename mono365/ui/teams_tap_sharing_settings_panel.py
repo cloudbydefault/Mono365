@@ -1,0 +1,219 @@
+"""Settings panel for persistent Teams TAP sharing authorization."""
+
+from __future__ import annotations
+
+from PyQt6.QtCore import Qt
+from PyQt6.QtWidgets import (
+    QCheckBox,
+    QFrame,
+    QLabel,
+    QMessageBox,
+    QVBoxLayout,
+)
+
+from mono365.core.deployment import DeploymentConfig, organization_label
+from mono365.graph.models import GraphConnection, GraphConnectionState
+from mono365.teams.tap_sharing_authorization_store import (
+    TapSharingAuthorizationStore,
+    TapSharingAuthorizationStoreError,
+)
+
+_ENABLE_CONFIRMATION = (
+    "Real Temporary Access Pass credentials will be transmitted through Microsoft Teams. "
+    "I confirm that my organization has authorized this workflow for the displayed tenant."
+)
+_EXPLANATION = (
+    "When enabled, Mono365 may send real Temporary Access Pass values to a verified "
+    "coworker in Microsoft Teams after you confirm the recipient. This stores only your "
+    "local opt-in for the signed-in tenant and operator. TAP values, Teams messages, and "
+    "access tokens are not saved in this setting."
+)
+
+
+class TeamsTapSharingSettingsPanel(QFrame):
+    """Teams integration controls for operator-controlled TAP sharing."""
+
+    def __init__(
+        self,
+        store: TapSharingAuthorizationStore,
+        *,
+        parent=None,
+    ) -> None:
+        super().__init__(parent)
+        self.setObjectName("Panel")
+        self._store = store
+        self._deployment: DeploymentConfig | None = None
+        self._connection: GraphConnection | None = None
+        self._syncing = False
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(18, 16, 18, 18)
+        layout.setSpacing(8)
+
+        title = QLabel("TEAMS INTEGRATION")
+        title.setObjectName("PanelTitle")
+        layout.addWidget(title)
+
+        section = QLabel("Temporary Access Pass sharing")
+        section.setObjectName("SectionHeading")
+        layout.addWidget(section)
+
+        intro = QLabel(_EXPLANATION)
+        intro.setWordWrap(True)
+        intro.setObjectName("Muted")
+        layout.addWidget(intro)
+
+        self._tenant_label = QLabel("Tenant: sign in to Microsoft Graph to manage this setting.")
+        self._tenant_label.setWordWrap(True)
+        layout.addWidget(self._tenant_label)
+
+        self._organization_label = QLabel("Organization: —")
+        self._organization_label.setWordWrap(True)
+        self._organization_label.setObjectName("Muted")
+        layout.addWidget(self._organization_label)
+
+        self._status_label = QLabel("Status: Disabled")
+        self._status_label.setObjectName("TeamsTapSharingStatus")
+        layout.addWidget(self._status_label)
+
+        self._toggle = QCheckBox("Allow real TAP sharing via Teams")
+        self._toggle.setObjectName("TeamsTapSharingToggle")
+        self._toggle.toggled.connect(self._on_toggle_changed)
+        layout.addWidget(self._toggle)
+
+        self._feedback = QLabel()
+        self._feedback.setWordWrap(True)
+        self._feedback.setObjectName("Muted")
+        layout.addWidget(self._feedback)
+
+        self.set_graph_connection(None, None)
+
+    def set_graph_connection(
+        self,
+        connection: GraphConnection | None,
+        deployment: DeploymentConfig | None,
+    ) -> None:
+        self._connection = connection
+        self._deployment = deployment
+        self._refresh()
+
+    def _refresh(self) -> None:
+        self._syncing = True
+        try:
+            self._feedback.clear()
+            session = (
+                self._connection.session
+                if self._connection is not None
+                else None
+            )
+            connected = (
+                self._connection is not None
+                and self._connection.state is GraphConnectionState.CONNECTED
+                and session is not None
+            )
+            if not connected or session is None:
+                self._tenant_label.setText(
+                    "Tenant: sign in to Microsoft Graph to manage this setting."
+                )
+                self._organization_label.setText("Organization: —")
+                self._status_label.setText("Status: Disabled")
+                self._toggle.setChecked(False)
+                self._toggle.setEnabled(False)
+                return
+
+            org = organization_label(self._deployment) if self._deployment else "—"
+            self._tenant_label.setText(f"Tenant: {session.tenant_id}")
+            self._organization_label.setText(f"Organization: {org}")
+            operator_id = (
+                session.operator.object_id.strip()
+                if session.operator is not None
+                else ""
+            )
+            if not operator_id:
+                self._status_label.setText("Status: Disabled")
+                self._toggle.setChecked(False)
+                self._toggle.setEnabled(False)
+                self._feedback.setText(
+                    "Operator identity is unavailable for this session. Sign out and "
+                    "sign in again before changing TAP sharing authorization."
+                )
+                return
+
+            self._toggle.setEnabled(True)
+            try:
+                record = self._store.get_record(
+                    tenant_id=session.tenant_id,
+                    operator_object_id=operator_id,
+                )
+            except TapSharingAuthorizationStoreError as error:
+                self._status_label.setText("Status: Disabled")
+                self._toggle.setChecked(False)
+                self._toggle.setEnabled(False)
+                self._feedback.setText(str(error))
+                return
+
+            enabled = record is not None and record.enabled
+            self._toggle.setChecked(enabled)
+            self._status_label.setText(
+                "Status: Enabled" if enabled else "Status: Disabled"
+            )
+        finally:
+            self._syncing = False
+
+    def _on_toggle_changed(self, checked: bool) -> None:
+        if self._syncing:
+            return
+        session = (
+            self._connection.session
+            if self._connection is not None
+            else None
+        )
+        if session is None or session.operator is None:
+            self._refresh()
+            return
+        operator_id = session.operator.object_id.strip()
+        if not operator_id:
+            self._refresh()
+            return
+
+        if checked:
+            org = organization_label(self._deployment) if self._deployment else "—"
+            message = (
+                f"{_ENABLE_CONFIRMATION}\n\n"
+                f"Tenant: {session.tenant_id}\n"
+                f"Organization: {org}\n\n"
+                "This acknowledgement records your local decision only. It is not "
+                "independent proof of Security approval."
+            )
+            answer = QMessageBox.question(
+                self,
+                "Enable Teams TAP sharing",
+                message,
+                QMessageBox.StandardButton.Ok | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Cancel,
+            )
+            if answer is not QMessageBox.StandardButton.Ok:
+                self._syncing = True
+                self._toggle.setChecked(False)
+                self._syncing = False
+                return
+
+        try:
+            self._store.set_enabled(
+                tenant_id=session.tenant_id,
+                operator_object_id=operator_id,
+                enabled=checked,
+            )
+        except TapSharingAuthorizationStoreError as error:
+            self._feedback.setText(str(error))
+            self._refresh()
+            return
+
+        self._status_label.setText(
+            "Status: Enabled" if checked else "Status: Disabled"
+        )
+        self._feedback.setText(
+            "Teams TAP sharing enabled for this tenant and operator."
+            if checked
+            else "Teams TAP sharing disabled for this tenant and operator."
+        )

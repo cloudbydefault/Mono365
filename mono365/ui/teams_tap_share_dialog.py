@@ -42,7 +42,10 @@ from mono365.teams.tap_cleanup_store import TapMessageCleanupStore, default_tap_
 from mono365.teams.tap_presentation import TapTeamsPresentationFormat
 from mono365.teams.tap_validation import TapShareValidationError, validate_taps_for_teams_send
 from mono365.teams.tap_sharing import TeamsTapShareSendResult
-from mono365.teams.tap_sharing_policy import evaluate_tap_sharing_authorization
+from mono365.teams.tap_sharing_policy import (
+    TapSharingAuthorizationSource,
+    evaluate_tap_sharing_authorization,
+)
 from mono365.ui.teams_tap_share_confirm_dialog import TeamsTapShareConfirmDialog
 from mono365.ui.teams_tap_share_state import TapShareSendState, TeamsTapShareController
 from mono365.ui.tap_cleanup_registration import TapCleanupRegistrationNotifier
@@ -281,20 +284,19 @@ class TeamsTapShareDialog(QDialog):
         )
 
     def _authorization_headline(self, status) -> str:
-        if not status.local_operator_opt_in:
+        if status.configuration_read_failed:
             return (
-                "Real TAP sharing is disabled on this workstation. Set "
-                "MONO365_TEAMS_TAP_SHARING_APPROVED=1 to enable local opt-in."
+                "Real TAP sharing is unavailable because local authorization settings "
+                "could not be read safely."
             )
-        if not status.tenant_binding_configured:
+        if status.explicit_revocation:
             return (
-                "Tenant binding is not configured. Set "
-                "MONO365_TEAMS_TAP_SHARING_TENANT_ID to the authorized Entra tenant ID."
+                "Real TAP sharing is disabled in Settings for this tenant and operator."
             )
-        if not status.tenant_binding_matches_session:
+        if not status.authorized_for_real_send:
             return (
-                "The signed-in Graph tenant does not match the configured TAP sharing "
-                "tenant binding."
+                "Real TAP sharing is disabled. Enable it in Settings → Teams integration "
+                "for this tenant and signed-in operator."
             )
         return status.summary.split(". ", maxsplit=1)[0] + "."
 
@@ -302,8 +304,15 @@ class TeamsTapShareDialog(QDialog):
         status = evaluate_tap_sharing_authorization(self._session)
         self._policy_details.setPlainText(status.summary)
         if status.authorized_for_real_send:
+            if status.authorization_source is TapSharingAuthorizationSource.PERSISTENT:
+                readiness = "Teams TAP sharing enabled for this tenant."
+            else:
+                readiness = (
+                    "Teams TAP sharing enabled for this tenant (legacy environment "
+                    "variables)."
+                )
             self._auth_readiness.setText(
-                "Workstation ready · tenant binding matches signed-in tenant\n"
+                f"{readiness}\n"
                 "Local readiness does not replace organizational approval."
             )
             self._auth_readiness.show()
