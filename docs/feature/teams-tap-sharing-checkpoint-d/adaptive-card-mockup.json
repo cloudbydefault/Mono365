@@ -1,5 +1,5 @@
 {
-  "_mockup_notice": "Local JSON preview only — not proof of Microsoft Teams rendering. See docs/feature/teams-tap-card-v2/ for copy-study variants.",
+  "_mockup_notice": "updated",
   "adaptiveCard": {
     "type": "AdaptiveCard",
     "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
@@ -7,21 +7,21 @@
     "body": [
       {
         "type": "TextBlock",
-        "text": "Temporary Access Pass",
+        "text": "Mono365",
         "weight": "Bolder",
         "size": "Large",
         "wrap": true
       },
       {
         "type": "TextBlock",
-        "text": "Mono365 secure onboarding",
+        "text": "Temporary Access Pass",
         "isSubtle": true,
         "spacing": "None",
         "wrap": true
       },
       {
         "type": "TextBlock",
-        "text": "Each section below belongs to one account. Copy only the pass shown under that account.",
+        "text": "Each section below belongs to one account. Copy only the pass shown in that account's field.",
         "isSubtle": true,
         "spacing": "Small",
         "wrap": true
@@ -35,7 +35,7 @@
         "items": [
           {
             "type": "TextBlock",
-            "text": "1 · Synthetic Card Test User",
+            "text": "1 \u00b7 Synthetic Card Test User",
             "weight": "Bolder",
             "wrap": true
           },
@@ -66,17 +66,15 @@
             "wrap": true
           },
           {
-            "type": "TextBlock",
-            "text": "SYNTH-CARD-TEST-0001",
-            "fontType": "Monospace",
-            "weight": "Bolder",
-            "color": "Accent",
-            "wrap": true,
+            "type": "Input.Text",
+            "id": "tapValue1",
+            "value": "SYNTH-CARD-TEST-0001",
+            "isReadOnly": true,
             "spacing": "Small"
           },
           {
             "type": "TextBlock",
-            "text": "Select the pass above to copy.",
+            "text": "Select the field contents to copy.",
             "isSubtle": true,
             "spacing": "None",
             "wrap": true,
@@ -93,7 +91,7 @@
                 "items": [
                   {
                     "type": "TextBlock",
-                    "text": "Valid from\n2026-11-03 20:59 UTC",
+                    "text": "Valid from\n2026-11-03 21:18 UTC",
                     "wrap": true,
                     "isSubtle": true,
                     "size": "Small"
@@ -106,7 +104,7 @@
                 "items": [
                   {
                     "type": "TextBlock",
-                    "text": "Expires\n2026-11-03 22:59 UTC",
+                    "text": "Expires\n2026-11-03 23:18 UTC",
                     "wrap": true,
                     "isSubtle": true,
                     "size": "Small"
@@ -132,7 +130,7 @@
       },
       {
         "type": "TextBlock",
-        "text": "Confidential — do not forward or share outside the intended recipient.",
+        "text": "Confidential \u2014 do not forward or share outside the intended recipient.",
         "isSubtle": true,
         "wrap": true,
         "spacing": "Medium"

@@ -130,8 +130,8 @@ def test_adaptive_card_schema_and_graph_attachment_body() -> None:
     assert parsed["type"] == "AdaptiveCard"
 
 
-def test_production_default_uses_textblock_credential_display() -> None:
-    assert DEFAULT_TAP_CREDENTIAL_DISPLAY is TapAdaptiveCardCredentialDisplay.TEXT_BLOCK
+def test_production_default_uses_readonly_input_text_credential_display() -> None:
+    assert DEFAULT_TAP_CREDENTIAL_DISPLAY is TapAdaptiveCardCredentialDisplay.INPUT_TEXT
     card = build_tap_adaptive_card((_tap(),))
     container = next(
         block
@@ -139,10 +139,14 @@ def test_production_default_uses_textblock_credential_display() -> None:
         if block.get("type") == "Container"
         and block.get("id") == "Mono365TapAccount1"
     )
-    types = [item.get("type") for item in container["items"]]
-    assert "TextBlock" in types
-    assert "CodeBlock" not in types
-    assert "Input.Text" not in types
+    input_fields = [
+        item for item in container["items"] if item.get("type") == "Input.Text"
+    ]
+    assert len(input_fields) == 1
+    assert input_fields[0].get("isReadOnly") is True
+    assert input_fields[0].get("value") == REAL_TAP
+    assert card["body"][0]["text"] == "Mono365"
+    assert card["body"][1]["text"] == "Temporary Access Pass"
 
 
 def test_copy_study_variants_use_distinct_credential_elements() -> None:

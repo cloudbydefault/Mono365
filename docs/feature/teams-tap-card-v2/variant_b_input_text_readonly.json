@@ -7,21 +7,21 @@
     "body": [
       {
         "type": "TextBlock",
-        "text": "Temporary Access Pass",
+        "text": "Mono365",
         "weight": "Bolder",
         "size": "Large",
         "wrap": true
       },
       {
         "type": "TextBlock",
-        "text": "Mono365 secure onboarding",
+        "text": "Temporary Access Pass",
         "isSubtle": true,
         "spacing": "None",
         "wrap": true
       },
       {
         "type": "TextBlock",
-        "text": "Each section below belongs to one account. Copy only the pass shown under that account.",
+        "text": "Each section below belongs to one account. Copy only the pass shown in that account's field.",
         "isSubtle": true,
         "spacing": "Small",
         "wrap": true
@@ -73,6 +73,14 @@
             "spacing": "Small"
           },
           {
+            "type": "TextBlock",
+            "text": "Select the field contents to copy.",
+            "isSubtle": true,
+            "spacing": "None",
+            "wrap": true,
+            "size": "Small"
+          },
+          {
             "type": "ColumnSet",
             "spacing": "Small",
             "separator": true,
@@ -83,7 +91,7 @@
                 "items": [
                   {
                     "type": "TextBlock",
-                    "text": "Valid from\n2026-11-03 20:58 UTC",
+                    "text": "Valid from\n2026-11-03 21:18 UTC",
                     "wrap": true,
                     "isSubtle": true,
                     "size": "Small"
@@ -96,7 +104,7 @@
                 "items": [
                   {
                     "type": "TextBlock",
-                    "text": "Expires\n2026-11-03 22:58 UTC",
+                    "text": "Expires\n2026-11-03 23:18 UTC",
                     "wrap": true,
                     "isSubtle": true,
                     "size": "Small"

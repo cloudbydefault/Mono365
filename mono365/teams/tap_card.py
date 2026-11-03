@@ -29,8 +29,8 @@ class TapAdaptiveCardCredentialDisplay(str, Enum):
     TEXT_BLOCK = "text_block"
 
 
-# Real sends use TextBlock: selectable on desktop/web/mobile without CodeBlock client gaps.
-DEFAULT_TAP_CREDENTIAL_DISPLAY = TapAdaptiveCardCredentialDisplay.TEXT_BLOCK
+# Real sends and synthetic Adaptive Card tests use read-only Input.Text (field-style copy).
+DEFAULT_TAP_CREDENTIAL_DISPLAY = TapAdaptiveCardCredentialDisplay.INPUT_TEXT
 
 
 class TapAdaptiveCardError(ValueError):
@@ -101,14 +101,14 @@ def build_tap_adaptive_card(
     body: list[dict[str, Any]] = [
         {
             "type": "TextBlock",
-            "text": "Temporary Access Pass",
+            "text": "Mono365",
             "weight": "Bolder",
             "size": "Large",
             "wrap": True,
         },
         {
             "type": "TextBlock",
-            "text": "Mono365 secure onboarding",
+            "text": "Temporary Access Pass",
             "isSubtle": True,
             "spacing": "None",
             "wrap": True,
@@ -117,7 +117,7 @@ def build_tap_adaptive_card(
             "type": "TextBlock",
             "text": (
                 "Each section below belongs to one account. Copy only the pass "
-                "shown under that account."
+                "shown in that account's field."
             ),
             "isSubtle": True,
             "spacing": "Small",
@@ -355,7 +355,15 @@ def _credential_display_blocks(
                 "value": tap,
                 "isReadOnly": True,
                 "spacing": "Small",
-            }
+            },
+            {
+                "type": "TextBlock",
+                "text": "Select the field contents to copy.",
+                "isSubtle": True,
+                "spacing": "None",
+                "wrap": True,
+                "size": "Small",
+            },
         ]
     return [
         {
