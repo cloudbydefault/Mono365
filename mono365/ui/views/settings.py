@@ -42,6 +42,7 @@ class SettingsView(QWidget):
         settings: AppSettings,
         *,
         teams_cleanup_panel: QWidget | None = None,
+        teams_tap_sharing_panel: QWidget | None = None,
     ) -> None:
         super().__init__()
         self.setObjectName("SettingsPage")
@@ -142,6 +143,7 @@ class SettingsView(QWidget):
         graph_layout.addLayout(graph_actions)
 
         self._teams_cleanup_panel = teams_cleanup_panel
+        self._teams_tap_sharing_panel = teams_tap_sharing_panel
 
         exchange_panel = QFrame()
         exchange_panel.setObjectName("Panel")
@@ -171,6 +173,8 @@ class SettingsView(QWidget):
         layout.addSpacing(6)
         layout.addWidget(panel)
         layout.addWidget(graph_panel)
+        if self._teams_tap_sharing_panel is not None:
+            layout.addWidget(self._teams_tap_sharing_panel)
         if self._teams_cleanup_panel is not None:
             layout.addWidget(self._teams_cleanup_panel)
         layout.addWidget(exchange_panel)
@@ -392,6 +396,16 @@ class SettingsView(QWidget):
 
             if isinstance(self._teams_cleanup_panel, TeamsTapCleanupPanel):
                 self._teams_cleanup_panel.set_graph_connected(teams_enabled)
+        if self._teams_tap_sharing_panel is not None:
+            from mono365.ui.teams_tap_sharing_settings_panel import (
+                TeamsTapSharingSettingsPanel,
+            )
+
+            if isinstance(self._teams_tap_sharing_panel, TeamsTapSharingSettingsPanel):
+                self._teams_tap_sharing_panel.set_graph_connection(
+                    connection,
+                    self._deployment,
+                )
 
     def _update_enabled_state(self) -> None:
         external = self.external_radio.isChecked()

@@ -581,13 +581,40 @@ def test_share_dialog_shows_auth_failure_and_policy_details(qapp, monkeypatch) -
     dialog = TeamsTapShareDialog((_tap(),), service, _session())
     assert dialog._auth_readiness.isHidden()
     assert not dialog._auth_failure.isHidden()
+    assert "Settings" in dialog._auth_failure.text()
     assert not dialog._policy_details_toggle.isHidden()
     dialog._policy_details_toggle.setChecked(True)
-    assert "MONO365_TEAMS_TAP_SHARING_APPROVED" in dialog._policy_details.toPlainText()
+    assert "Settings" in dialog._policy_details.toPlainText()
     dialog.close()
 
 
-def test_share_dialog_readiness_when_authorized(qapp, monkeypatch) -> None:
+def test_share_dialog_readiness_when_authorized(qapp, monkeypatch, tmp_path) -> None:
+    from mono365.teams.tap_sharing_authorization_store import TapSharingAuthorizationStore
+
+    store = TapSharingAuthorizationStore(tmp_path / "auth.json")
+    store.set_enabled(
+        tenant_id=TENANT,
+        operator_object_id=OPERATOR,
+        enabled=True,
+        updated_at=NOW,
+    )
+    monkeypatch.setattr(
+        "mono365.teams.tap_sharing_policy.default_tap_sharing_authorization_store",
+        lambda: store,
+    )
+    service = MagicMock()
+    service.generation = 1
+    service.session = _session()
+    service._auth = MagicMock()
+    dialog = TeamsTapShareDialog((_tap(),), service, _session())
+    assert not dialog._auth_readiness.isHidden()
+    assert "Teams TAP sharing enabled for this tenant" in dialog._auth_readiness.text()
+    assert "does not replace organizational approval" in dialog._auth_readiness.text()
+    assert dialog._policy_details_toggle.isHidden()
+    dialog.close()
+
+
+def test_share_dialog_readiness_when_authorized_legacy_env(qapp, monkeypatch) -> None:
     monkeypatch.setenv("MONO365_TEAMS_TAP_SHARING_APPROVED", "1")
     monkeypatch.setenv("MONO365_TEAMS_TAP_SHARING_TENANT_ID", TENANT)
     service = MagicMock()
@@ -596,8 +623,7 @@ def test_share_dialog_readiness_when_authorized(qapp, monkeypatch) -> None:
     service._auth = MagicMock()
     dialog = TeamsTapShareDialog((_tap(),), service, _session())
     assert not dialog._auth_readiness.isHidden()
-    assert "Workstation ready" in dialog._auth_readiness.text()
-    assert "does not replace organizational approval" in dialog._auth_readiness.text()
+    assert "Teams TAP sharing enabled for this tenant" in dialog._auth_readiness.text()
     assert dialog._policy_details_toggle.isHidden()
     dialog.close()
 

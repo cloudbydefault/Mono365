@@ -83,10 +83,14 @@ from mono365.ui.deployment_setup import DeploymentSetupDialog
 from mono365.ui.teams_integration_state import TeamsIntegrationController
 from mono365.ui.teams_integration_test_dialog import TeamsIntegrationTestDialog
 from mono365.teams.tap_cleanup_store import TapMessageCleanupStore
+from mono365.teams.tap_sharing_authorization_store import (
+    default_tap_sharing_authorization_store,
+)
 from mono365.ui.teams_tap_cleanup_panel import (
     TapCleanupManagementController,
     TeamsTapCleanupPanel,
 )
+from mono365.ui.teams_tap_sharing_settings_panel import TeamsTapSharingSettingsPanel
 from mono365.ui.tap_cleanup_registration import TapCleanupRegistrationNotifier
 from mono365.ui.tap_cleanup_scheduler import TapCleanupScheduler
 from mono365.ui.graph_state import GraphStateController
@@ -197,6 +201,10 @@ class MainWindow(QMainWindow):
             store=self._tap_cleanup_store,
         )
         self._teams_cleanup_panel = TeamsTapCleanupPanel(self._tap_cleanup_management)
+        self._tap_sharing_authorization_store = default_tap_sharing_authorization_store()
+        self._teams_tap_sharing_panel = TeamsTapSharingSettingsPanel(
+            self._tap_sharing_authorization_store
+        )
         self._tap_cleanup_scheduler.records_changed.connect(
             self._tap_cleanup_management.refresh_records
         )
@@ -395,6 +403,7 @@ class MainWindow(QMainWindow):
             self._paths,
             self._settings,
             teams_cleanup_panel=self._teams_cleanup_panel,
+            teams_tap_sharing_panel=self._teams_tap_sharing_panel,
         )
         self._report_controller = ReportStateController(
             CurrentSnapshotService(self._paths, self._settings)

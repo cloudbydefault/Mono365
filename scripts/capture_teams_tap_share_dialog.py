@@ -110,12 +110,11 @@ def _prepare_ready_dialog(
     format_index: int = 0,
     authorized: bool = True,
 ) -> TeamsTapShareDialog:
+    os.environ.pop("MONO365_TEAMS_TAP_SHARING_APPROVED", None)
+    os.environ.pop("MONO365_TEAMS_TAP_SHARING_TENANT_ID", None)
     if authorized:
         os.environ["MONO365_TEAMS_TAP_SHARING_APPROVED"] = "1"
         os.environ["MONO365_TEAMS_TAP_SHARING_TENANT_ID"] = TENANT
-    else:
-        os.environ.pop("MONO365_TEAMS_TAP_SHARING_APPROVED", None)
-        os.environ.pop("MONO365_TEAMS_TAP_SHARING_TENANT_ID", None)
     dialog = TeamsTapShareDialog(_credentials(), service, session)
     dialog._refresh_policy_text()
     dialog._coworker_upn.setText("it.helper@contoso.com")

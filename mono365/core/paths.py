@@ -55,6 +55,10 @@ class AppPaths:
         return self.config / "tap_cleanup_signing.key"
 
     @property
+    def teams_tap_sharing_authorization_file(self) -> Path:
+        return self.config / "teams_tap_sharing_authorization.json"
+
+    @property
     def asset_handover_database(self) -> Path:
         return self.root / "asset_handover.sqlite3"
 
