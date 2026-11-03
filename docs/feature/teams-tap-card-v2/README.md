@@ -99,3 +99,5 @@ python3 scripts/export_teams_tap_card_v2_variants.py
 Validate in **Teams clients** (not only Adaptive Card Designer). Designer preview can differ from desktop/web/mobile Teams rendering.
 
 Do not send real TAPs when testing; use the synthetic Adaptive Card test in Teams integration settings.
+
+For native Graph HTML `<codeblock>` copy experiments, see `docs/feature/teams-tap-graph-codeblock-experiment/README.md`.
