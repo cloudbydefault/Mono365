@@ -10,6 +10,7 @@ from mono365.graph.models import GraphSession
 from mono365.teams.tap_sharing_authorization_store import (
     TapSharingAuthorizationStore,
     TapSharingAuthorizationStoreError,
+    _try_canonical_uuid,
     default_tap_sharing_authorization_store,
 )
 
@@ -59,11 +60,18 @@ def _session_operator_object_id(session: GraphSession) -> str | None:
     return value or None
 
 
+def _canonical_operator_object_id(session: GraphSession) -> str | None:
+    raw = _session_operator_object_id(session)
+    if raw is None:
+        return None
+    return _try_canonical_uuid(raw, "operator_object_id")
+
+
 def _tenant_ids_match(left: str, right: str) -> bool:
     return left.strip().casefold() == right.strip().casefold()
 
 
-def _legacy_env_authorized(tenant_id: str) -> bool:
+def _legacy_env_would_match_tenant(tenant_id: str) -> bool:
     if not _local_env_opt_in():
         return False
     bound_tenant = _configured_env_tenant_binding()
@@ -72,36 +80,60 @@ def _legacy_env_authorized(tenant_id: str) -> bool:
     return _tenant_ids_match(bound_tenant, tenant_id)
 
 
+def _operator_identity_required_summary() -> str:
+    return (
+        "Real TAP Teams sharing requires a signed-in operator with a valid Entra "
+        "object ID. Sign out and sign in again, then enable TAP sharing in "
+        "Settings → Teams integration."
+    )
+
+
 def evaluate_tap_sharing_authorization(
     session: GraphSession,
     *,
     store: TapSharingAuthorizationStore | None = None,
 ) -> TapSharingAuthorizationStatus:
     tenant_id = session.tenant_id.strip()
-    operator_id = _session_operator_object_id(session)
     auth_store = store or default_tap_sharing_authorization_store()
 
-    if operator_id:
-        try:
-            record = auth_store.get_record(
-                tenant_id=tenant_id,
-                operator_object_id=operator_id,
-            )
-        except TapSharingAuthorizationStoreError:
-            return TapSharingAuthorizationStatus(
-                tenant_id=tenant_id,
-                local_operator_opt_in=False,
-                tenant_binding_configured=False,
-                tenant_binding_matches_session=False,
-                authorized_for_real_send=False,
-                summary=(
-                    "Real TAP Teams sharing is disabled because the local authorization "
-                    "settings could not be read safely."
-                ),
-                configuration_read_failed=True,
-            )
-    else:
-        record = None
+    try:
+        auth_store.load_records()
+    except TapSharingAuthorizationStoreError:
+        return TapSharingAuthorizationStatus(
+            tenant_id=tenant_id,
+            local_operator_opt_in=False,
+            tenant_binding_configured=False,
+            tenant_binding_matches_session=False,
+            authorized_for_real_send=False,
+            summary=(
+                "Real TAP Teams sharing is disabled because the local authorization "
+                "settings could not be read safely."
+            ),
+            configuration_read_failed=True,
+        )
+
+    operator_uuid = _canonical_operator_object_id(session)
+    if operator_uuid is None:
+        env_tenant = _configured_env_tenant_binding()
+        tenant_binding_configured = bool(env_tenant)
+        tenant_matches = tenant_binding_configured and _tenant_ids_match(
+            env_tenant,
+            tenant_id,
+        )
+        return TapSharingAuthorizationStatus(
+            tenant_id=tenant_id,
+            local_operator_opt_in=_local_env_opt_in(),
+            tenant_binding_configured=tenant_binding_configured,
+            tenant_binding_matches_session=tenant_matches,
+            authorized_for_real_send=False,
+            authorization_source=TapSharingAuthorizationSource.NONE,
+            summary=_operator_identity_required_summary(),
+        )
+
+    record = auth_store.get_record(
+        tenant_id=tenant_id,
+        operator_object_id=operator_uuid,
+    )
 
     if record is not None and not record.enabled:
         return TapSharingAuthorizationStatus(
@@ -138,10 +170,10 @@ def evaluate_tap_sharing_authorization(
             ),
         )
 
-    legacy = _legacy_env_authorized(tenant_id)
     env_tenant = _configured_env_tenant_binding()
     tenant_binding_configured = bool(env_tenant)
     tenant_matches = tenant_binding_configured and _tenant_ids_match(env_tenant, tenant_id)
+    legacy = _legacy_env_would_match_tenant(tenant_id)
 
     if legacy:
         return TapSharingAuthorizationStatus(
@@ -149,6 +181,7 @@ def evaluate_tap_sharing_authorization(
             local_operator_opt_in=True,
             tenant_binding_configured=tenant_binding_configured,
             tenant_binding_matches_session=tenant_matches,
+            operator_binding_matches_session=True,
             authorized_for_real_send=True,
             authorization_source=TapSharingAuthorizationSource.LEGACY_ENV,
             persistent_setting_enabled=None,

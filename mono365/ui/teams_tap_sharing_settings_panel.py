@@ -16,6 +16,11 @@ from mono365.graph.models import GraphConnection, GraphConnectionState
 from mono365.teams.tap_sharing_authorization_store import (
     TapSharingAuthorizationStore,
     TapSharingAuthorizationStoreError,
+    _try_canonical_uuid,
+)
+from mono365.teams.tap_sharing_policy import (
+    TapSharingAuthorizationSource,
+    evaluate_tap_sharing_authorization,
 )
 
 _ENABLE_CONFIRMATION = (
@@ -27,6 +32,12 @@ _EXPLANATION = (
     "coworker in Microsoft Teams after you confirm the recipient. This stores only your "
     "local opt-in for the signed-in tenant and operator. TAP values, Teams messages, and "
     "access tokens are not saved in this setting."
+)
+_LEGACY_STATUS = "Status: Enabled via legacy environment"
+_LEGACY_FEEDBACK = (
+    "Workstation environment variables currently authorize TAP sharing for this tenant. "
+    "Enable the checkbox above to migrate to the persistent in-app setting, or disable "
+    "it to revoke authorization for this operator."
 )
 
 
@@ -129,7 +140,12 @@ class TeamsTapSharingSettingsPanel(QFrame):
                 if session.operator is not None
                 else ""
             )
-            if not operator_id:
+            operator_uuid = (
+                _try_canonical_uuid(operator_id, "operator_object_id")
+                if operator_id
+                else None
+            )
+            if not operator_uuid:
                 self._status_label.setText("Status: Disabled")
                 self._toggle.setChecked(False)
                 self._toggle.setEnabled(False)
@@ -140,23 +156,32 @@ class TeamsTapSharingSettingsPanel(QFrame):
                 return
 
             self._toggle.setEnabled(True)
-            try:
-                record = self._store.get_record(
-                    tenant_id=session.tenant_id,
-                    operator_object_id=operator_id,
-                )
-            except TapSharingAuthorizationStoreError as error:
+            status = evaluate_tap_sharing_authorization(session, store=self._store)
+            if status.configuration_read_failed:
                 self._status_label.setText("Status: Disabled")
                 self._toggle.setChecked(False)
                 self._toggle.setEnabled(False)
-                self._feedback.setText(str(error))
+                self._feedback.setText(status.summary)
                 return
 
-            enabled = record is not None and record.enabled
-            self._toggle.setChecked(enabled)
-            self._status_label.setText(
-                "Status: Enabled" if enabled else "Status: Disabled"
-            )
+            if status.explicit_revocation:
+                self._toggle.setChecked(False)
+                self._status_label.setText("Status: Disabled")
+                return
+
+            if status.persistent_setting_enabled:
+                self._toggle.setChecked(True)
+                self._status_label.setText("Status: Enabled")
+                return
+
+            if status.authorization_source is TapSharingAuthorizationSource.LEGACY_ENV:
+                self._toggle.setChecked(False)
+                self._status_label.setText(_LEGACY_STATUS)
+                self._feedback.setText(_LEGACY_FEEDBACK)
+                return
+
+            self._toggle.setChecked(False)
+            self._status_label.setText("Status: Disabled")
         finally:
             self._syncing = False
 
@@ -172,7 +197,8 @@ class TeamsTapSharingSettingsPanel(QFrame):
             self._refresh()
             return
         operator_id = session.operator.object_id.strip()
-        if not operator_id:
+        operator_uuid = _try_canonical_uuid(operator_id, "operator_object_id")
+        if not operator_uuid:
             self._refresh()
             return
 
@@ -201,7 +227,7 @@ class TeamsTapSharingSettingsPanel(QFrame):
         try:
             self._store.set_enabled(
                 tenant_id=session.tenant_id,
-                operator_object_id=operator_id,
+                operator_object_id=operator_uuid,
                 enabled=checked,
             )
         except TapSharingAuthorizationStoreError as error:

@@ -27,6 +27,7 @@ TENANT_B = "22222222-2222-4222-8222-222222222222"
 OPERATOR_A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
 OPERATOR_B = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
 NOW = datetime(2026, 11, 3, 12, 0, tzinfo=timezone.utc)
+_UNSET_OPERATOR = object()
 
 
 @pytest.fixture
@@ -44,7 +45,17 @@ def _session(
     *,
     tenant_id: str = TENANT_A,
     operator_id: str = OPERATOR_A,
+    operator: OperatorIdentity | None | object = _UNSET_OPERATOR,
 ) -> GraphSession:
+    if operator is _UNSET_OPERATOR:
+        identity: OperatorIdentity | None = OperatorIdentity(
+            object_id=operator_id,
+            display_name="Operator",
+            user_principal_name="operator@contoso.com",
+            mail=None,
+        )
+    else:
+        identity = operator  # type: ignore[assignment]
     return GraphSession(
         tenant_id,
         "Operator",
@@ -52,12 +63,7 @@ def _session(
         "home",
         frozenset({GraphCapability.SIGN_IN, GraphCapability.TEAMS_CHAT_MESSAGE_SEND}),
         NOW,
-        OperatorIdentity(
-            object_id=operator_id,
-            display_name="Operator",
-            user_principal_name="operator@contoso.com",
-            mail=None,
-        ),
+        identity,
         AuthProvider.DEPLOYMENT,
     )
 
@@ -147,6 +153,62 @@ def test_malformed_configuration_fails_closed(auth_store) -> None:
     assert status.configuration_read_failed
 
 
+def test_missing_authorization_file_allows_legacy_fallback(
+    auth_store,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert not auth_store.path.exists()
+    monkeypatch.setenv("MONO365_TEAMS_TAP_SHARING_APPROVED", "1")
+    monkeypatch.setenv("MONO365_TEAMS_TAP_SHARING_TENANT_ID", TENANT_A)
+    status = evaluate_tap_sharing_authorization(_session(), store=auth_store)
+    assert status.authorized_for_real_send
+    assert status.authorization_source is TapSharingAuthorizationSource.LEGACY_ENV
+
+
+def test_empty_records_file_allows_legacy_fallback(
+    auth_store,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    auth_store.path.parent.mkdir(parents=True, exist_ok=True)
+    auth_store.path.write_text(
+        json.dumps({"version": 1, "records": []}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("MONO365_TEAMS_TAP_SHARING_APPROVED", "1")
+    monkeypatch.setenv("MONO365_TEAMS_TAP_SHARING_TENANT_ID", TENANT_A)
+    status = evaluate_tap_sharing_authorization(_session(), store=auth_store)
+    assert status.authorized_for_real_send
+
+
+def test_missing_records_key_fails_closed_and_blocks_legacy(
+    auth_store,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    auth_store.path.parent.mkdir(parents=True, exist_ok=True)
+    auth_store.path.write_text(json.dumps({"version": 1}), encoding="utf-8")
+    monkeypatch.setenv("MONO365_TEAMS_TAP_SHARING_APPROVED", "1")
+    monkeypatch.setenv("MONO365_TEAMS_TAP_SHARING_TENANT_ID", TENANT_A)
+    status = evaluate_tap_sharing_authorization(_session(), store=auth_store)
+    assert not status.authorized_for_real_send
+    assert status.configuration_read_failed
+
+
+def test_null_records_fails_closed_and_blocks_legacy(
+    auth_store,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    auth_store.path.parent.mkdir(parents=True, exist_ok=True)
+    auth_store.path.write_text(
+        json.dumps({"version": 1, "records": None}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("MONO365_TEAMS_TAP_SHARING_APPROVED", "1")
+    monkeypatch.setenv("MONO365_TEAMS_TAP_SHARING_TENANT_ID", TENANT_A)
+    status = evaluate_tap_sharing_authorization(_session(), store=auth_store)
+    assert not status.authorized_for_real_send
+    assert status.configuration_read_failed
+
+
 def test_incomplete_record_fails_closed(auth_store) -> None:
     auth_store.path.parent.mkdir(parents=True, exist_ok=True)
     auth_store.path.write_text(
@@ -156,6 +218,37 @@ def test_incomplete_record_fails_closed(auth_store) -> None:
     status = evaluate_tap_sharing_authorization(_session(), store=auth_store)
     assert not status.authorized_for_real_send
     assert status.configuration_read_failed
+
+
+def test_legacy_env_blocked_without_valid_operator(
+    auth_store,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("MONO365_TEAMS_TAP_SHARING_APPROVED", "1")
+    monkeypatch.setenv("MONO365_TEAMS_TAP_SHARING_TENANT_ID", TENANT_A)
+    status = evaluate_tap_sharing_authorization(
+        _session(operator=None),
+        store=auth_store,
+    )
+    assert not status.authorized_for_real_send
+    with pytest.raises(TeamsTapSharingPolicyError):
+        require_real_tap_teams_transmission_allowed(
+            _session(operator=None),
+            store=auth_store,
+        )
+
+
+def test_legacy_env_blocked_with_non_uuid_operator(
+    auth_store,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("MONO365_TEAMS_TAP_SHARING_APPROVED", "1")
+    monkeypatch.setenv("MONO365_TEAMS_TAP_SHARING_TENANT_ID", TENANT_A)
+    status = evaluate_tap_sharing_authorization(
+        _session(operator_id="operator"),
+        store=auth_store,
+    )
+    assert not status.authorized_for_real_send
 
 
 def test_legacy_env_still_authorizes_when_no_persistent_record(

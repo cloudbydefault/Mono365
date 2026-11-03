@@ -118,55 +118,77 @@ def main() -> int:
     app.processEvents()
     panel2.grab().save(str(OUT / "settings-teams-tap-sharing-enabled-refreshed.png"), "PNG")
 
+    _capture_share_dialog_ready(app, store)
+
+    panel3 = TeamsTapSharingSettingsPanel(store)
+    panel3.set_graph_connection(_connection(), _deployment())
+    panel3.resize(760, 360)
+    panel3.show()
+    app.processEvents()
     with patch.object(
         QMessageBox,
         "question",
         return_value=QMessageBox.StandardButton.Cancel,
     ):
-        panel2._toggle.setChecked(False)
-        panel2._toggle.setChecked(True)
+        panel3._toggle.setChecked(False)
+        panel3._toggle.setChecked(True)
     app.processEvents()
-    panel2.grab().save(
+    panel3.grab().save(
         str(OUT / "settings-teams-tap-sharing-enable-cancelled.png"),
         "PNG",
     )
     print(f"wrote screenshots under {OUT}")
+    return 0
 
+
+def _capture_share_dialog_ready(app: QApplication, store: TapSharingAuthorizationStore) -> None:
     from unittest.mock import MagicMock
 
+    from mono365.actions.ephemeral import EphemeralCredential, EphemeralCredentialKind
     from mono365.teams.destination import TeamsDestination, TeamsDestinationKind
+    from mono365.teams.tap_sharing_policy import (
+        TapSharingAuthorizationSource,
+        evaluate_tap_sharing_authorization,
+    )
     from mono365.ui.teams_tap_share_dialog import TeamsTapShareDialog
     from mono365.ui.teams_tap_share_state import TapShareSendState
-    from mono365.actions.ephemeral import EphemeralCredential, EphemeralCredentialKind
-
-    service = MagicMock()
-    service.generation = 1
-    service.session = _connection().session
-    service._auth = MagicMock()
-    credentials = (
-        EphemeralCredential(
-            operation_id="cap-op",
-            target_object_id="bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
-            target_upn="new.hire@contoso.com",
-            target_display_name="New Hire",
-            kind=EphemeralCredentialKind.TEMPORARY_ACCESS_PASS,
-            secret_value="SYNTH-0000-0000-0001",
-            expires_at=NOW.replace(hour=18),
-            is_usable_once=True,
-        ),
-    )
     import mono365.teams.tap_sharing_policy as tap_sharing_policy
 
+    store.set_enabled(
+        tenant_id=TENANT,
+        operator_object_id=OPERATOR,
+        enabled=True,
+        updated_at=NOW,
+    )
+    session = _connection().session
     original_factory = tap_sharing_policy.default_tap_sharing_authorization_store
     tap_sharing_policy.default_tap_sharing_authorization_store = lambda: store
     try:
-        dialog = TeamsTapShareDialog(credentials, service, _connection().session)
-        dialog._refresh_policy_text()
-        dialog._coworker_upn.setText("it.helper@contoso.com")
-        dialog._destination.setText(
-            "Destination: Verified 1:1 chat with it.helper@contoso.com"
+        auth_status = evaluate_tap_sharing_authorization(session, store=store)
+        assert auth_status.authorization_source is TapSharingAuthorizationSource.PERSISTENT
+        assert auth_status.authorized_for_real_send
+
+        service = MagicMock()
+        service.generation = 1
+        service.session = session
+        service._auth = MagicMock()
+        credentials = (
+            EphemeralCredential(
+                operation_id="cap-op",
+                target_object_id="bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+                target_upn="new.hire@contoso.com",
+                target_display_name="New Hire",
+                kind=EphemeralCredentialKind.TEMPORARY_ACCESS_PASS,
+                secret_value="SYNTH-0000-0000-0001",
+                expires_at=NOW.replace(hour=18),
+                is_usable_once=True,
+            ),
         )
-        dialog._controller._destination = TeamsDestination(
+        dialog = TeamsTapShareDialog(credentials, service, session)
+        dialog._refresh_policy_text()
+        assert "Teams TAP sharing enabled for this tenant" in dialog._auth_readiness.text()
+        dialog._coworker_upn.setText("it.helper@contoso.com")
+        destination = TeamsDestination(
             kind=TeamsDestinationKind.VERIFIED_COWORKER_ONE_TO_ONE,
             chat_id="19:peer@thread.v2",
             tenant_id=TENANT,
@@ -176,11 +198,17 @@ def main() -> int:
             peer_object_id="dddddddd-dddd-4ddd-8ddd-dddddddddddd",
             peer_user_principal_name="it.helper@contoso.com",
         )
+        dialog._destination.setText(
+            f"Destination: {destination.display_label()}"
+        )
+        dialog._controller._destination = destination
         dialog._controller._set_send_state(TapShareSendState.READY)
         dialog._status.setText(
             "Coworker chat verified. Review recipients, then send with confirmation."
         )
         dialog._sync_action_buttons()
+        assert dialog._controller.verified_destination is not None
+        assert dialog._send_button.isEnabled()
         dialog.resize(720, 560)
         dialog.show()
         app.processEvents()
@@ -191,8 +219,6 @@ def main() -> int:
         dialog.close()
     finally:
         tap_sharing_policy.default_tap_sharing_authorization_store = original_factory
-
-    return 0
 
 
 if __name__ == "__main__":

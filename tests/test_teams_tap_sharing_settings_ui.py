@@ -109,3 +109,21 @@ def test_settings_disable_persists(qapp, auth_store) -> None:
     record = auth_store.get_record(tenant_id=TENANT, operator_object_id=OPERATOR)
     assert record is not None
     assert not record.enabled
+
+
+def test_settings_shows_legacy_environment_status(
+    qapp,
+    auth_store,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from mono365.ui.teams_tap_sharing_settings_panel import (
+        TeamsTapSharingSettingsPanel,
+        _LEGACY_STATUS,
+    )
+
+    monkeypatch.setenv("MONO365_TEAMS_TAP_SHARING_APPROVED", "1")
+    monkeypatch.setenv("MONO365_TEAMS_TAP_SHARING_TENANT_ID", TENANT)
+    panel = TeamsTapSharingSettingsPanel(auth_store)
+    panel.set_graph_connection(_connection(), _deployment())
+    assert panel._status_label.text() == _LEGACY_STATUS
+    assert not panel._toggle.isChecked()

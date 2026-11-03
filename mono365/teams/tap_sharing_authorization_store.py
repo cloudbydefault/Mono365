@@ -60,13 +60,21 @@ class TapSharingAuthorizationStore:
             raise TapSharingAuthorizationStoreError(
                 f"Unsupported TAP sharing authorization version: {version!r}"
             )
-        raw_records = payload.get("records")
+        if "records" not in payload:
+            raise TapSharingAuthorizationStoreError(
+                "TAP sharing authorization must include a records array"
+            )
+        raw_records = payload["records"]
         if raw_records is None:
-            return ()
+            raise TapSharingAuthorizationStoreError(
+                "TAP sharing authorization records must not be null"
+            )
         if not isinstance(raw_records, list):
             raise TapSharingAuthorizationStoreError(
                 "TAP sharing authorization records must be a JSON array"
             )
+        if not raw_records:
+            return ()
         records: list[TapSharingAuthorizationRecord] = []
         for index, item in enumerate(raw_records):
             try:
