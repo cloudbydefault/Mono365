@@ -107,6 +107,14 @@ class IdentitiesView(QWidget):
             1,
             2,
         )
+        actions.addWidget(
+            self._action_button(
+                "Revoke Temporary Access Pass",
+                action_id="tools.revoke_tap",
+            ),
+            2,
+            0,
+        )
         inventory = QLabel("Snapshot inventory (optional context)")
         inventory.setObjectName("Muted")
         self.search_input = QLineEdit()

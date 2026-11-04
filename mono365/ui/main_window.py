@@ -268,6 +268,7 @@ class MainWindow(QMainWindow):
         self._tools_view = ToolsView()
         self._tools_view.resolve_upns_view.bind_services(self._upn_resolver)
         self._tools_view.resolve_devices_view.bind_services(self._device_resolver)
+        self._tools_view.tap_revoke_view.bind_graph(self._graph_controller)
         self._tools_view.set_leave_resolve_upns_hook(self._leave_resolve_upns_tool)
         self._tools_view.set_leave_resolve_devices_hook(
             self._leave_resolve_devices_tool
@@ -512,6 +513,14 @@ class MainWindow(QMainWindow):
         )
         self._commands.register(
             Command(
+                command_id="tools.revoke_tap",
+                label="Revoke Temporary Access Pass",
+                handler=self._open_revoke_tap_tool,
+                keywords=("tools", "tap", "temporary", "access", "pass", "revoke"),
+            )
+        )
+        self._commands.register(
+            Command(
                 command_id="tools.compare_entra_roles",
                 label="Compare Entra Roles",
                 handler=self._open_compare_entra_roles_tool,
@@ -526,7 +535,7 @@ class MainWindow(QMainWindow):
                 ),
             )
         )
-        self._identities_view.action_requested.connect(self._start_action)
+        self._identities_view.action_requested.connect(self._on_identity_action)
         self._action_center_view.set_execute_handler(self._confirm_and_execute)
         self._action_center_view.set_resolve_handler(self._open_assisted_resolution)
         self._action_center_view.new_action_requested.connect(
@@ -934,6 +943,10 @@ class MainWindow(QMainWindow):
         self.navigate_to("tools")
         self._tools_view.open_compare_entra_roles()
 
+    def _open_revoke_tap_tool(self) -> None:
+        self.navigate_to("tools")
+        self._tools_view.open_revoke_tap()
+
     def navigate_to(self, section: str) -> None:
         if section not in self._view_indexes:
             raise KeyError(f"Unknown section: {section}")
@@ -1283,10 +1296,20 @@ class MainWindow(QMainWindow):
         users_read = False
         if session is not None:
             users_read = GraphCapability.USERS_READ in session.granted_capabilities
+        tap_readwrite = False
+        if session is not None:
+            tap_readwrite = (
+                GraphCapability.USER_TAP_READWRITE in session.granted_capabilities
+            )
         self._tools_view.resolve_upns_view.set_graph_policy(
             connected=connected,
             users_read=users_read,
             graph_generation=self._graph_controller.service.generation,
+            tenant_id=session.tenant_id if session else None,
+        )
+        self._tools_view.tap_revoke_view.set_graph_policy(
+            connected=connected,
+            tap_readwrite=tap_readwrite,
             tenant_id=session.tenant_id if session else None,
         )
         self._exchange_view.shared_mailbox_permissions_view.set_graph_policy(
@@ -2134,6 +2157,12 @@ class MainWindow(QMainWindow):
     def _targets_changed(self, targets: tuple[TargetIdentity, ...]) -> None:
         if hasattr(self, "_targets_button"):
             self._targets_button.setText(f"Targets: {len(targets)}")
+
+    def _on_identity_action(self, action_id: str) -> None:
+        if action_id == "tools.revoke_tap":
+            self._open_revoke_tap_tool()
+            return
+        self._start_action(action_id)
 
     def _start_action(self, action_id: str) -> None:
         session = self._graph_controller.service.session
