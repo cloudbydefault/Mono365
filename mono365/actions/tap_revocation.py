@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
 
@@ -162,27 +163,51 @@ def inspect_tap_for_user(
     return method, None
 
 
-def revoke_temporary_access_pass(
-    read_client: GraphClient,
-    mutation: GraphMutationClient,
-    *,
-    user: LiveUser,
-    expected: TapAuthenticationMethod,
-    session: GraphSession,
-    binding: TapRevokeSessionBinding,
-    session_generation: int,
-) -> TapRevokeResult:
-    permission = require_tap_revoke_graph_access(session)
-    if permission is not None:
-        return TapRevokeResult(TapRevokeOutcome.PERMISSION_DENIED, permission)
+LiveSessionResolver = Callable[[], tuple[GraphSession | None, int]]
 
+
+def _resolve_bound_session(
+    binding: TapRevokeSessionBinding,
+    resolve_live_session: LiveSessionResolver,
+) -> tuple[GraphSession | None, int, TapRevokeResult | None]:
+    session, session_generation = resolve_live_session()
+    if session is None:
+        return (
+            None,
+            session_generation,
+            TapRevokeResult(
+                TapRevokeOutcome.BLOCKED,
+                "The Microsoft Graph session is no longer available. "
+                "Verify the user and TAP again before revoking.",
+            ),
+        )
     mismatch = verify_tap_revoke_session_binding(
         binding,
         session,
         session_generation=session_generation,
     )
     if mismatch is not None:
+        return None, session_generation, mismatch
+    return session, session_generation, None
+
+
+def revoke_temporary_access_pass(
+    read_client: GraphClient,
+    mutation: GraphMutationClient,
+    *,
+    user: LiveUser,
+    expected: TapAuthenticationMethod,
+    binding: TapRevokeSessionBinding,
+    resolve_live_session: LiveSessionResolver,
+) -> TapRevokeResult:
+    session, _generation, mismatch = _resolve_bound_session(binding, resolve_live_session)
+    if mismatch is not None:
         return mismatch
+    assert session is not None
+
+    permission = require_tap_revoke_graph_access(session)
+    if permission is not None:
+        return TapRevokeResult(TapRevokeOutcome.PERMISSION_DENIED, permission)
 
     blocked = require_operator_identity(session)
     if blocked is not None:
@@ -241,13 +266,28 @@ def revoke_temporary_access_pass(
             method_id=expected.method_id,
         )
 
-    mismatch = verify_tap_revoke_session_binding(
-        binding,
-        session,
-        session_generation=session_generation,
-    )
+    session, _generation, mismatch = _resolve_bound_session(binding, resolve_live_session)
     if mismatch is not None:
         return mismatch
+    assert session is not None
+
+    permission = require_tap_revoke_graph_access(session)
+    if permission is not None:
+        return TapRevokeResult(TapRevokeOutcome.PERMISSION_DENIED, permission)
+
+    blocked = require_operator_identity(session)
+    if blocked is not None:
+        return blocked
+
+    operator_id = _operator_object_id(session)
+    assert operator_id is not None
+    block = tap_block_reason(
+        user,
+        operator_object_id=operator_id,
+        target_object_id=user.id,
+    )
+    if block is not None:
+        return TapRevokeResult(TapRevokeOutcome.BLOCKED, block)
 
     try:
         result = mutation.delete_temporary_access_pass_method(

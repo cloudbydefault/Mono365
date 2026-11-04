@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, Mapping
 from urllib.parse import quote
 
 from mono365.graph.capabilities import GraphCapability
@@ -138,11 +138,19 @@ def read_user_tap_method_state(
     return methods[0], None
 
 
+def _reject_non_null_tap_secret(payload: Mapping[str, Any]) -> None:
+    if _SECRET_FIELD not in payload:
+        return
+    secret = payload.get(_SECRET_FIELD)
+    if secret is None:
+        return
+    raise TapMethodReadError(
+        "Graph returned a Temporary Access Pass secret in a read response."
+    )
+
+
 def _parse_method(payload: dict[str, Any]) -> TapAuthenticationMethod:
-    if _SECRET_FIELD in payload:
-        raise TapMethodReadError(
-            "Graph returned a Temporary Access Pass secret in a read response."
-        )
+    _reject_non_null_tap_secret(payload)
     method_id = payload.get("id")
     if not isinstance(method_id, str) or not method_id.strip():
         raise TapMethodReadError("TAP method identifier is missing.")

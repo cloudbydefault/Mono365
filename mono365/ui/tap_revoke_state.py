@@ -162,32 +162,26 @@ class TapRevokeController(QObject):
         self._busy = True
 
         def run() -> TapRevokeExecutePayload:
-            current_session = service.session
-            if current_session is None:
+            if service.session is None:
                 return TapRevokeExecutePayload(
                     result=TapRevokeResult(
                         TapRevokeOutcome.FAILED,
                         "Connect to Microsoft Graph before revoking a TAP.",
                     )
                 )
-            current_generation = service.generation
-            mismatch_live = verify_tap_revoke_session_binding(
-                binding,
-                current_session,
-                session_generation=current_generation,
-            )
-            if mismatch_live is not None:
-                return TapRevokeExecutePayload(result=mismatch_live)
             read = service.graph_client()
             mutation = service.mutation_client()
+
+            def resolve_live() -> tuple[GraphSession | None, int]:
+                return service.session, service.generation
+
             result = revoke_temporary_access_pass(
                 read,
                 mutation,
                 user=user,
                 expected=method,
-                session=current_session,
                 binding=binding,
-                session_generation=current_generation,
+                resolve_live_session=resolve_live,
             )
             return TapRevokeExecutePayload(result=result)
 

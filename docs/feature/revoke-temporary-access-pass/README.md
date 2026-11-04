@@ -33,6 +33,7 @@ Credential values are never displayed, persisted, or logged. If Graph ever retur
 - **Session binding:** Each successful verification records tenant ID, operator object ID, Graph session generation, and verified UPN. Sign-out, tenant change, operator change, or session replacement clears the selection. DELETE re-checks binding immediately before mutation (including after async revalidation).
 - **Operator identity:** Revoke requires a signed-in operator with a valid Entra object ID; missing operator identity does not bypass policy checks.
 - **DELETE outcomes:** HTTP **204** is treated as success. Other **2xx** responses are verified independently (method still present → uncertain; gone → revoked). No blind retries on ambiguous network responses.
+- **Graph TAP reads:** `temporaryAccessPass: null` on GET/LIST is accepted per Microsoft Graph v1.0; only non-null secret values fail closed.
 - **Malformed Graph reads:** Unexpected TAP method payloads surface explicit errors instead of “No TAP found.”
 - **Confirmation UI:** User and method metadata use plain-text labels (no RichText HTML injection from directory data).
 

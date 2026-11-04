@@ -81,27 +81,30 @@ def test_controller_revoke_rejects_stale_binding_before_worker(qapp) -> None:
         controller.revoke(user=_user(), method=_method(), binding=_binding())
 
 
-def test_controller_worker_skips_delete_when_generation_changes(qapp, qtbot) -> None:
+def test_controller_passes_live_session_resolver(qapp, qtbot) -> None:
     service = MagicMock()
     service.session = _session()
     service.generation = 1
     service.graph_client.return_value = MagicMock()
     service.mutation_client.return_value = MagicMock()
-
     controller = TapRevokeController(service)
-    payloads: list = []
+    captured: list = []
 
-    def capture(payload: object) -> None:
-        payloads.append(payload)
+    def capture_revoke(*_args, **kwargs):
+        captured.append(kwargs.get("resolve_live_session"))
+        from mono365.actions.tap_revocation import TapRevokeResult
 
-    controller.revoke_completed.connect(capture)
+        return TapRevokeResult(TapRevokeOutcome.BLOCKED, "stopped for test")
 
     with patch(
         "mono365.ui.tap_revoke_state.revoke_temporary_access_pass",
-    ) as revoke_mock:
+        side_effect=capture_revoke,
+    ):
         controller.revoke(user=_user(), method=_method(), binding=_binding())
-        service.generation = 99
         qtbot.waitUntil(lambda: not controller.busy, timeout=5000)
-        revoke_mock.assert_not_called()
 
-    assert payloads == []
+    assert len(captured) == 1
+    service.generation = 5
+    session, generation = captured[0]()
+    assert session is service.session
+    assert generation == 5
