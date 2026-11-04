@@ -19,11 +19,15 @@ Operators can revoke an Entra user's **Temporary Access Pass authentication meth
 **Tools → Revoke Temporary Access Pass** (also **Identity → Revoke Temporary Access Pass**, command palette `tools.revoke_tap`):
 
 1. Connect to Microsoft Graph with TAP ReadWrite granted.
-2. Enter UPN → **Verify user and load TAP**.
-3. Review metadata (status, created, validity, one-time, usability, method ID).
-4. **Revoke TAP…** → explicit confirmation naming user + method.
-5. Mono365 re-fetches the method; if it changed, revoke aborts.
-6. Graph DELETE runs only against the verified method ID.
+2. Enter a UPN, email, display name, partial name, or object ID.
+3. Optional: **Search live users…** → review ranked candidates → **Use selected user** (re-fetches the account by object ID from Graph).
+4. **Verify user and load TAP** — exact identifiers use the shared `resolve_manual_users` fast path (then re-fetch by object ID); prepared users load TAP metadata only after Graph revalidation.
+5. Review metadata (status, created, validity, one-time, usability, method ID).
+6. **Revoke TAP…** → explicit confirmation naming user + method.
+7. Mono365 re-fetches the method; if it changed, revoke aborts.
+8. Graph DELETE runs only against the verified method ID.
+
+Assisted search never auto-selects a candidate for revoke. Changing the search field or Graph session clears prepared users and TAP verification state.
 
 Credential values are never displayed, persisted, or logged. If Graph ever returns `temporaryAccessPass` on read, parsing fails closed.
 
@@ -52,5 +56,6 @@ Checkpoint C **TAP message cleanup** (`mono365/teams/tap_cleanup_schedule.py`) s
 | `mono365/graph/mutation.py` | `delete_temporary_access_pass_method()` |
 | `mono365/ui/views/tap_revoke.py` | Themed Tools UI |
 | `tests/test_tap_revocation.py` | Graph mocks + revoke/delete outcome tests |
-| `tests/test_tap_revoke_ui.py` | Stale UPN + policy invalidation UI tests |
+| `tests/test_tap_revoke_ui.py` | Stale input, assisted list, and policy UI tests |
 | `tests/test_tap_revoke_controller.py` | Session binding before async DELETE |
+| `tests/test_tap_revoke_assisted.py` | Resolve/search/confirm controller tests |

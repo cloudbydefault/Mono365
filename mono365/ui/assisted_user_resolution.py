@@ -166,6 +166,11 @@ class AssistedUserResolutionDialog(QDialog):
         self._use_selected.setEnabled(self._candidates.currentItem() is not None)
 
 
+def format_assisted_user_candidate(candidate: AssistedUserCandidate) -> str:
+    """Single-line-block label for assisted candidate lists."""
+    return _format_candidate(candidate)
+
+
 def _format_candidate(candidate: AssistedUserCandidate) -> str:
     display = candidate.display_name or "—"
     upn = candidate.user_principal_name or "—"
