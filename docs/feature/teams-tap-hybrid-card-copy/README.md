@@ -1,50 +1,36 @@
-# Hybrid Adaptive Card + native Copy (PR #65 experiment)
+# Hybrid Adaptive Card + native Copy
 
 One Microsoft Graph `chatMessage` combines:
 
-1. **Adaptive Card attachment** — full Mono365 TAP panel (🔐 header, emphasis containers, full-width Account and UPN rows, validity columns, footer). Credential **values are not** in the card JSON; a subtle line directs operators to the native code block below.
-2. **Native Graph HTML `<codeblock>`** — exact `SYNTH-CARD-TEST-*` with Teams **Copy** (credential appears **once** in the payload).
+1. **Adaptive Card attachment** — approved Mono365 TAP panel (🔐 header, emphasis containers, full-width Account and UPN rows, validity columns, footer). Credential **values are not** in the card JSON.
+2. **Native Graph HTML `<codeblock>`** — each TAP appears **once** with Teams **Copy**.
 
-## Settings test
+## Production sharing
 
-**Settings → Teams integration test** → verify 1:1 destination → **Send synthetic hybrid card + Copy test…**
+In the TAP share dialog, choose **Hybrid card + native Copy (Adaptive Card + code block)** (combo index **3**). Default format remains **Standard message** (index 0).
 
-Default prototype order: **Adaptive Card first**, credential HTML **after** the `<attachment>` placeholder (`HybridCodeblockPlacement.AFTER_ATTACHMENT`). Unit tests also build `BEFORE_ATTACHMENT` for ordering experiments.
+Uses the same authorization, verified 1:1 destination, confirmation (format label shown), delivery uncertainty handling, and cleanup as other Teams TAP sends.
 
-## What to verify in Teams
+## Settings synthetic tests
 
-| Client | Check |
-|--------|--------|
-| **Desktop** | Dark card panel matches production Adaptive Card styling; code block below (or above if testing alternate build) shows Copy; Copy copies full synthetic value |
-| **Web** | Same ordering and Copy if supported |
-| **Mobile** | Layout may stack; Copy not guaranteed |
+| Button | Purpose |
+|--------|---------|
+| Send synthetic hybrid card + Copy test… | One account (`SYNTH-CARD-TEST-0001`) |
+| Send synthetic hybrid two-account test… | Pairing (`0001` + `0002`, two Copy blocks) |
 
-If the card and code block render far apart or out of order, note client and ordering — that is a Teams rendering limitation, not a Mono365 send regression.
+Also available: Adaptive Card-only, native HTML-only tests.
 
-## Production paths (unchanged)
+## Payload rules (enforced in code)
 
-- **Standard message** — default share format
-- **Rich Adaptive Card** — credential inside card (select-to-copy)
-- **Native Graph HTML** — HTML-only layout experiment
-
-Hybrid is **synthetic Settings test only** until product approval.
+- Each TAP secret exactly **once** in the full Graph JSON (native code block only).
+- Adaptive Card attachment JSON must **not** contain TAP values.
+- Exactly **one** native code block per TAP.
 
 ## Code
 
 | Module | Role |
 |--------|------|
-| `mono365/teams/tap_hybrid_message.py` | Build hybrid bodies, placement, secret-once validation |
-| `mono365/teams/tap_card.py` | `EXTERNAL_NATIVE_CODEBLOCK` shell |
-| `mono365/teams/tap_sharing.py` | `send_synthetic_tap_hybrid_card_copy_test_message()` |
-| `tests/test_teams_tap_hybrid_message.py` | Structure, placement, send path |
-
-## If hybrid fails in your tenant
-
-Do **not** treat plain HTML mimicry as the goal. Report:
-
-- Whether the Adaptive Card renders
-- Whether the code block renders in the same message
-- Relative order (card vs Copy block)
-- Whether Copy still works
-
-Closest fallback remains **separate messages** (card-only test vs native Copy test) or future product decision — not HTML-only replacement of the card.
+| `mono365/teams/tap_hybrid_message.py` | Hybrid body builder + validation |
+| `mono365/teams/tap_presentation.py` | `HYBRID_ADAPTIVE_CARD_COPY` |
+| `mono365/teams/tap_sharing.py` | Production + synthetic send |
+| `tests/test_teams_tap_hybrid_message.py` | Payload, pairing, authorization |

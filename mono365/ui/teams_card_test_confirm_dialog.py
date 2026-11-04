@@ -371,6 +371,20 @@ class TeamsCardTestConfirmDialog(QDialog):
                 "No real Temporary Access Pass values will be transmitted."
             )
             send_label = "Send hybrid test"
+        elif test_kind == "hybrid_two_account":
+            window_title = "Send hybrid two-account test"
+            heading = "Send hybrid two-account test"
+            subtitle = (
+                "Two synthetic accounts on one Adaptive Card with paired native "
+                "Copy code blocks."
+            )
+            security = (
+                "Synthetic test only\n"
+                "Uses SYNTH-CARD-TEST-0001 and SYNTH-CARD-TEST-0002 once each in "
+                "native code blocks. Adaptive Card JSON contains no pass values. "
+                "No real Temporary Access Pass values will be transmitted."
+            )
+            send_label = "Send two-account test"
         else:
             window_title = "Send Teams test card"
             heading = "Send Teams test card"

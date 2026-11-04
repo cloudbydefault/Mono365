@@ -137,6 +137,13 @@ class TeamsIntegrationTestDialog(QDialog):
         )
         self._synthetic_hybrid_test.setEnabled(False)
         self._synthetic_hybrid_test.clicked.connect(self._start_synthetic_hybrid_test)
+        self._synthetic_hybrid_two_test = QPushButton(
+            "Send synthetic hybrid two-account test…"
+        )
+        self._synthetic_hybrid_two_test.setEnabled(False)
+        self._synthetic_hybrid_two_test.clicked.connect(
+            self._start_synthetic_hybrid_two_account_test
+        )
         self._send_button = QPushButton("Send test message…")
         self._send_button.setObjectName("PrimaryAction")
         self._send_button.setEnabled(False)
@@ -145,6 +152,7 @@ class TeamsIntegrationTestDialog(QDialog):
         buttons_row.addWidget(self._synthetic_card_test)
         buttons_row.addWidget(self._synthetic_codeblock_test)
         buttons_row.addWidget(self._synthetic_hybrid_test)
+        buttons_row.addWidget(self._synthetic_hybrid_two_test)
         buttons_row.addWidget(self._send_button)
         buttons_row.addStretch(1)
         layout.addLayout(buttons_row)
@@ -203,6 +211,7 @@ class TeamsIntegrationTestDialog(QDialog):
         self._synthetic_card_test.setEnabled(False)
         self._synthetic_codeblock_test.setEnabled(False)
         self._synthetic_hybrid_test.setEnabled(False)
+        self._synthetic_hybrid_two_test.setEnabled(False)
 
     def _synthetic_card_destination_ready(self) -> bool:
         destination = self._controller.verified_destination
@@ -227,6 +236,9 @@ class TeamsIntegrationTestDialog(QDialog):
         self._synthetic_hybrid_test.setEnabled(
             can_send and self._synthetic_card_destination_ready()
         )
+        self._synthetic_hybrid_two_test.setEnabled(
+            can_send and self._synthetic_card_destination_ready()
+        )
 
     def _start_discovery(self) -> None:
         if self._busy:
@@ -243,6 +255,7 @@ class TeamsIntegrationTestDialog(QDialog):
         self._synthetic_card_test.setEnabled(False)
         self._synthetic_codeblock_test.setEnabled(False)
         self._synthetic_hybrid_test.setEnabled(False)
+        self._synthetic_hybrid_two_test.setEnabled(False)
         if mode is TeamsDiscoveryMode.TEST_USER_ONE_TO_ONE:
             self._set_busy(
                 True,
@@ -330,6 +343,29 @@ class TeamsIntegrationTestDialog(QDialog):
             self._set_busy(False)
             self._status.setText(str(error))
 
+    def _start_synthetic_hybrid_two_account_test(self) -> None:
+        if (
+            self._busy
+            or not self._synthetic_card_destination_ready()
+            or self._controller.send_in_flight
+        ):
+            return
+        destination = self._controller.verified_destination
+        assert destination is not None
+        if not TeamsCardTestConfirmDialog.confirm(
+            parent=self,
+            session=self._session,
+            destination=destination,
+            test_kind="hybrid_two_account",
+        ):
+            return
+        self._set_busy(True, "Sending synthetic hybrid two-account test message…")
+        try:
+            self._controller.send_synthetic_hybrid_two_account_test()
+        except ValueError as error:
+            self._set_busy(False)
+            self._status.setText(str(error))
+
     def _start_send(self) -> None:
         if self._busy or self._controller.verified_destination is None:
             return
@@ -407,6 +443,7 @@ class TeamsIntegrationTestDialog(QDialog):
         self._synthetic_card_test.setEnabled(False)
         self._synthetic_codeblock_test.setEnabled(False)
         self._synthetic_hybrid_test.setEnabled(False)
+        self._synthetic_hybrid_two_test.setEnabled(False)
 
     def _on_synthetic_card_test_completed(self, result: object) -> None:
         assert isinstance(result, TeamsTapShareSendResult)
@@ -440,6 +477,7 @@ class TeamsIntegrationTestDialog(QDialog):
         self._synthetic_card_test.setEnabled(False)
         self._synthetic_codeblock_test.setEnabled(False)
         self._synthetic_hybrid_test.setEnabled(False)
+        self._synthetic_hybrid_two_test.setEnabled(False)
 
     def _set_busy(self, busy: bool, message: str | None = None) -> None:
         self._busy = busy

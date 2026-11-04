@@ -63,6 +63,37 @@ def synthetic_tap_card_test_credentials() -> tuple[EphemeralCredential, ...]:
     )
 
 
+def synthetic_tap_card_two_account_test_credentials() -> tuple[EphemeralCredential, ...]:
+    """Two fixed synthetic TAPs for hybrid pairing tests in Settings only."""
+
+    now = datetime.now(timezone.utc)
+    expires = now.replace(microsecond=0) + timedelta(hours=2)
+    return (
+        EphemeralCredential(
+            operation_id="synthetic-card-test-a",
+            target_object_id="00000000-0000-4000-8000-000000000001",
+            target_upn="synthetic.card.test.a@example.test",
+            target_display_name="Synthetic Card Test User A",
+            kind=EphemeralCredentialKind.TEMPORARY_ACCESS_PASS,
+            secret_value=f"{_SYNTHETIC_TAP_PREFIX}0001",
+            starts_at=now,
+            expires_at=expires,
+            is_usable_once=True,
+        ),
+        EphemeralCredential(
+            operation_id="synthetic-card-test-b",
+            target_object_id="00000000-0000-4000-8000-000000000002",
+            target_upn="synthetic.card.test.b@example.test",
+            target_display_name="Synthetic Card Test User B",
+            kind=EphemeralCredentialKind.TEMPORARY_ACCESS_PASS,
+            secret_value=f"{_SYNTHETIC_TAP_PREFIX}0002",
+            starts_at=now,
+            expires_at=expires,
+            is_usable_once=True,
+        ),
+    )
+
+
 def format_synthetic_adaptive_card_test_confirmation(
     *,
     destination_label: str,
@@ -87,6 +118,23 @@ def is_synthetic_tap_card_test_bundle(
         return False
     secret = taps[0].secret_value
     return secret.startswith(_SYNTHETIC_TAP_PREFIX)
+
+
+def is_synthetic_tap_hybrid_two_account_test_bundle(
+    credentials: tuple[EphemeralCredential, ...],
+) -> bool:
+    taps = shareable_tap_credentials(credentials)
+    if len(taps) != 2:
+        return False
+    expected = synthetic_tap_card_two_account_test_credentials()
+    if len(expected) != 2:
+        return False
+    for actual, reference in zip(taps, expected, strict=True):
+        if actual.secret_value != reference.secret_value:
+            return False
+        if not actual.secret_value.startswith(_SYNTHETIC_TAP_PREFIX):
+            return False
+    return True
 
 
 def build_tap_adaptive_card(

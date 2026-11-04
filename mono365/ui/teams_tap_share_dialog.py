@@ -137,6 +137,7 @@ class TeamsTapShareDialog(QDialog):
                 TapTeamsPresentationFormat.STANDARD_MESSAGE.confirmation_label(),
                 TapTeamsPresentationFormat.RICH_ADAPTIVE_CARD.confirmation_label(),
                 TapTeamsPresentationFormat.NATIVE_GRAPH_HTML.confirmation_label(),
+                TapTeamsPresentationFormat.HYBRID_ADAPTIVE_CARD_COPY.confirmation_label(),
             )
         )
         self._format_selector.setCurrentIndex(0)

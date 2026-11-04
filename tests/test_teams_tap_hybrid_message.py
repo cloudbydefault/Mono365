@@ -17,7 +17,9 @@ from mono365.teams.tap_card import (
     TAP_ADAPTIVE_CARD_ATTACHMENT_ID,
     TapAdaptiveCardCredentialDisplay,
     build_tap_adaptive_card,
+    is_synthetic_tap_hybrid_two_account_test_bundle,
     synthetic_tap_card_test_credentials,
+    synthetic_tap_card_two_account_test_credentials,
 )
 from mono365.teams.tap_graph_message import count_native_codeblocks
 from mono365.teams.tap_hybrid_message import (
@@ -27,7 +29,12 @@ from mono365.teams.tap_hybrid_message import (
     build_synthetic_tap_hybrid_graph_message_body,
     build_tap_hybrid_graph_message_body,
 )
-from mono365.teams.tap_sharing import send_synthetic_tap_hybrid_card_copy_test_message
+from mono365.teams.tap_presentation import TapTeamsPresentationFormat
+from mono365.teams.tap_sharing import (
+    send_synthetic_tap_hybrid_card_copy_test_message,
+    send_synthetic_tap_hybrid_two_account_test_message,
+    send_tap_share_message,
+)
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -196,3 +203,105 @@ def test_send_synthetic_hybrid_test_posts_combined_body() -> None:
     assert SYNTH in str(payload["body"]["content"])
     assert SYNTH not in str(payload["attachments"][0]["content"])
     assert REAL_TAP not in json.dumps(payload)
+
+
+def test_production_hybrid_format_send_with_authorization() -> None:
+    from tests.test_teams_tap_share_backend_acceptance import (
+        _FakeResponse,
+        _PreflightThenPostHttp,
+        _coworker_preflight,
+        _destination,
+        _graph_client,
+        _session,
+    )
+
+    posts: list[dict] = []
+
+    def post_handler(url: str, kwargs):
+        posts.append(kwargs.get("json") or {})
+        return _FakeResponse(201, {"id": "1700000000300"}, headers={"request-id": "req-hy-prod"})
+
+    http = _PreflightThenPostHttp(preflight=_coworker_preflight(), post_handler=post_handler)
+    client = _graph_client(http)
+    result = send_tap_share_message(
+        client,
+        _destination(),
+        _session(),
+        (_tap(),),
+        presentation_format=TapTeamsPresentationFormat.HYBRID_ADAPTIVE_CARD_COPY,
+    )
+    assert result.tap_count == 1
+    payload = posts[0]
+    assert REAL_TAP in str(payload["body"]["content"])
+    assert REAL_TAP not in str(payload["attachments"][0]["content"])
+    assert json.dumps(payload).count(REAL_TAP) == 1
+
+
+def test_synthetic_two_account_hybrid_bundle_guard() -> None:
+    bundle = synthetic_tap_card_two_account_test_credentials()
+    assert is_synthetic_tap_hybrid_two_account_test_bundle(bundle)
+    body = build_tap_hybrid_graph_message_body(bundle)
+    content = str(body["body"]["content"])
+    assert count_native_codeblocks(content) == 2
+    assert json.dumps(body).count("SYNTH-CARD-TEST-0001") == 1
+    assert json.dumps(body).count("SYNTH-CARD-TEST-0002") == 1
+    card = json.loads(str(body["attachments"][0]["content"]))
+    card_text = json.dumps(card)
+    assert "SYNTH-CARD-TEST-0001" not in card_text
+    assert "SYNTH-CARD-TEST-0002" not in card_text
+    assert "1 · Synthetic Card Test User A" in content
+    assert "2 · Synthetic Card Test User B" in content
+
+
+def test_send_synthetic_hybrid_two_account_test_message() -> None:
+    from mono365.teams.destination import TeamsDestination, TeamsDestinationKind
+    from tests.test_teams_tap_share_backend_acceptance import (
+        _FakeResponse,
+        _PreflightThenPostHttp,
+        _coworker_preflight,
+        _graph_client,
+    )
+
+    posts: list[dict] = []
+
+    def post_handler(url: str, kwargs):
+        posts.append(kwargs.get("json") or {})
+        return _FakeResponse(201, {"id": "1700000000301"}, headers={"request-id": "req-hy-2"})
+
+    http = _PreflightThenPostHttp(preflight=_coworker_preflight(), post_handler=post_handler)
+    client = _graph_client(http)
+    destination = TeamsDestination(
+        kind=TeamsDestinationKind.VERIFIED_COWORKER_ONE_TO_ONE,
+        chat_id="19:peer@thread.v2",
+        tenant_id=TENANT,
+        operator_object_id=OPERATOR,
+        label="1:1",
+        verification_summary="verified",
+        peer_object_id="bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        peer_user_principal_name="peer@contoso.com",
+    )
+    session = GraphSession(
+        TENANT,
+        "Op",
+        "op@contoso.com",
+        "home",
+        frozenset({GraphCapability.TEAMS_CHAT_MESSAGE_SEND}),
+        NOW,
+        OperatorIdentity(
+            object_id=OPERATOR,
+            display_name="Op",
+            user_principal_name="op@contoso.com",
+            mail=None,
+        ),
+        AuthProvider.DEPLOYMENT,
+    )
+    result = send_synthetic_tap_hybrid_two_account_test_message(
+        client,
+        destination,
+        session,
+    )
+    assert result.graph_result.http_status == 201
+    payload = posts[0]
+    assert count_native_codeblocks(str(payload["body"]["content"])) == 2
+    assert json.dumps(payload).count("SYNTH-CARD-TEST-0001") == 1
+    assert json.dumps(payload).count("SYNTH-CARD-TEST-0002") == 1

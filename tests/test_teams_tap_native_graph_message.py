@@ -87,6 +87,11 @@ def test_presentation_format_combo_indices() -> None:
     assert TapTeamsPresentationFormat.from_combo_index(0) is TapTeamsPresentationFormat.STANDARD_MESSAGE
     assert TapTeamsPresentationFormat.from_combo_index(1) is TapTeamsPresentationFormat.RICH_ADAPTIVE_CARD
     assert TapTeamsPresentationFormat.from_combo_index(2) is TapTeamsPresentationFormat.NATIVE_GRAPH_HTML
+    assert TapTeamsPresentationFormat.from_combo_index(3) is TapTeamsPresentationFormat.HYBRID_ADAPTIVE_CARD_COPY
+    assert (
+        TapTeamsPresentationFormat.HYBRID_ADAPTIVE_CARD_COPY.confirmation_label()
+        == "Hybrid card + native Copy (Adaptive Card + code block)"
+    )
 
 
 def test_native_graph_synthetic_bundle_layout_fields() -> None:
