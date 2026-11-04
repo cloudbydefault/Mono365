@@ -27,6 +27,15 @@ Operators can revoke an Entra user's **Temporary Access Pass authentication meth
 
 Credential values are never displayed, persisted, or logged. If Graph ever returns `temporaryAccessPass` on read, parsing fails closed.
 
+## Safety controls (PR #66 review)
+
+- **Stale UPN:** Editing the UPN field clears verified user, TAP metadata, session binding, and the revoke action until **Verify user and load TAP** succeeds again. Revoke is refused if the visible UPN does not match the verified identity.
+- **Session binding:** Each successful verification records tenant ID, operator object ID, Graph session generation, and verified UPN. Sign-out, tenant change, operator change, or session replacement clears the selection. DELETE re-checks binding immediately before mutation (including after async revalidation).
+- **Operator identity:** Revoke requires a signed-in operator with a valid Entra object ID; missing operator identity does not bypass policy checks.
+- **DELETE outcomes:** HTTP **204** is treated as success. Other **2xx** responses are verified independently (method still present → uncertain; gone → revoked). No blind retries on ambiguous network responses.
+- **Malformed Graph reads:** Unexpected TAP method payloads surface explicit errors instead of “No TAP found.”
+- **Confirmation UI:** User and method metadata use plain-text labels (no RichText HTML injection from directory data).
+
 ## Teams integration (separate)
 
 Revoking a TAP **does not** delete Teams chat messages that may contain the pass.
@@ -41,4 +50,6 @@ Checkpoint C **TAP message cleanup** (`mono365/teams/tap_cleanup_schedule.py`) s
 | `mono365/actions/tap_revocation.py` | Inspect + revoke with revalidation |
 | `mono365/graph/mutation.py` | `delete_temporary_access_pass_method()` |
 | `mono365/ui/views/tap_revoke.py` | Themed Tools UI |
-| `tests/test_tap_revocation.py` | Graph mocks + safety tests |
+| `tests/test_tap_revocation.py` | Graph mocks + revoke/delete outcome tests |
+| `tests/test_tap_revoke_ui.py` | Stale UPN + policy invalidation UI tests |
+| `tests/test_tap_revoke_controller.py` | Session binding before async DELETE |

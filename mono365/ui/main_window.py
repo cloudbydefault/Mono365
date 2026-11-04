@@ -1311,6 +1311,12 @@ class MainWindow(QMainWindow):
             connected=connected,
             tap_readwrite=tap_readwrite,
             tenant_id=session.tenant_id if session else None,
+            graph_generation=self._graph_controller.service.generation,
+            operator_object_id=(
+                session.operator.object_id.strip()
+                if session is not None and session.operator is not None
+                else None
+            ),
         )
         self._exchange_view.shared_mailbox_permissions_view.set_graph_policy(
             connected=connected,

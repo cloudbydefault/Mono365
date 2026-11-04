@@ -10,13 +10,17 @@ import pytest
 
 from mono365.actions.tap_revocation import (
     TapRevokeOutcome,
+    TapRevokeSessionBinding,
+    build_tap_revoke_session_binding,
     inspect_tap_for_user,
     revoke_temporary_access_pass,
+    verify_tap_revoke_session_binding,
 )
 from mono365.graph.capabilities import GraphCapability
 from mono365.graph.errors import (
     GraphErrorDetails,
     GraphNetworkError,
+    GraphNotFoundError,
     GraphPermissionError,
     GraphRequestError,
 )
@@ -50,20 +54,37 @@ def _user(**kwargs) -> LiveUser:
     return LiveUser(**defaults)
 
 
-def _session(*, caps: frozenset[GraphCapability] | None = None) -> GraphSession:
+def _session(
+    *,
+    caps: frozenset[GraphCapability] | None = None,
+    without_operator: bool = False,
+    tenant_id: str = TENANT,
+) -> GraphSession:
+    operator = None
+    if not without_operator:
+        operator = OperatorIdentity(
+            object_id=OPERATOR,
+            display_name="Operator",
+            user_principal_name="operator@contoso.com",
+            mail=None,
+        )
     return GraphSession(
-        TENANT,
+        tenant_id,
         "Operator",
         "operator@contoso.com",
         "home",
         caps or frozenset({GraphCapability.USER_TAP_READWRITE, GraphCapability.USERS_READ}),
         NOW,
-        OperatorIdentity(
-            object_id=OPERATOR,
-            display_name="Operator",
-            user_principal_name="operator@contoso.com",
-            mail=None,
-        ),
+        operator,
+    )
+
+
+def _binding(*, generation: int = 1, verified_upn: str = "adele@contoso.com") -> TapRevokeSessionBinding:
+    return TapRevokeSessionBinding(
+        tenant_id=TENANT,
+        operator_object_id=OPERATOR,
+        session_generation=generation,
+        verified_upn=verified_upn,
     )
 
 
@@ -83,6 +104,24 @@ def _method_payload(**extra: object) -> dict:
 def test_parse_method_rejects_secret_field() -> None:
     with pytest.raises(TapMethodReadError):
         _parse_method({**_method_payload(), "temporaryAccessPass": SECRET})
+
+
+def test_read_state_malformed_collection() -> None:
+    client = MagicMock()
+    client.get.return_value = {"value": "not-a-list"}
+    method, error = read_user_tap_method_state(client, TARGET)
+    assert method is None
+    assert error is not None
+    assert "unexpected" in error.casefold()
+
+
+def test_inspect_missing_operator_identity() -> None:
+    client = MagicMock()
+    client.get.return_value = {"value": [_method_payload()]}
+    method, error = inspect_tap_for_user(client, _user(), session=_session(without_operator=True))
+    assert method is None
+    assert error is not None
+    assert error.outcome is TapRevokeOutcome.BLOCKED
 
 
 def test_read_state_no_tap() -> None:
@@ -176,9 +215,171 @@ def test_revoke_success() -> None:
         user=_user(),
         expected=expected,
         session=_session(),
+        binding=_binding(),
+        session_generation=1,
     )
     assert result.outcome is TapRevokeOutcome.REVOKED
     mutation.delete_temporary_access_pass_method.assert_called_once_with(TARGET, METHOD_ID)
+
+
+def test_revoke_unexpected_2xx_still_present_is_uncertain() -> None:
+    from mono365.graph.tap_methods import _parse_method
+
+    read = MagicMock()
+    read.get.return_value = _method_payload()
+    mutation = MagicMock(spec=GraphMutationClient)
+    mutation.delete_temporary_access_pass_method.return_value = GraphMutationResult(
+        success=True,
+        status=200,
+        request_id="req-200",
+        payload=None,
+    )
+    expected = _parse_method(_method_payload())
+    result = revoke_temporary_access_pass(
+        read,
+        mutation,
+        user=_user(),
+        expected=expected,
+        session=_session(),
+        binding=_binding(),
+        session_generation=1,
+    )
+    assert result.outcome is TapRevokeOutcome.UNCERTAIN
+    assert read.get.call_count >= 2
+
+
+def test_revoke_unexpected_2xx_gone_after_verify() -> None:
+    from mono365.graph.tap_methods import _parse_method
+
+    read = MagicMock()
+    read.get.side_effect = [
+        _method_payload(),
+        GraphNotFoundError(
+            GraphErrorDetails(status=404, code="NotFound", message="gone", request_id="r2")
+        ),
+    ]
+    mutation = MagicMock(spec=GraphMutationClient)
+    mutation.delete_temporary_access_pass_method.return_value = GraphMutationResult(
+        success=True,
+        status=202,
+        request_id="req-202",
+        payload=None,
+    )
+    expected = _parse_method(_method_payload())
+    result = revoke_temporary_access_pass(
+        read,
+        mutation,
+        user=_user(),
+        expected=expected,
+        session=_session(),
+        binding=_binding(),
+        session_generation=1,
+    )
+    assert result.outcome is TapRevokeOutcome.REVOKED
+
+
+def test_revoke_delete_permission_denied() -> None:
+    from mono365.graph.tap_methods import TapAuthenticationMethod
+
+    read = MagicMock()
+    read.get.return_value = _method_payload()
+    mutation = MagicMock(spec=GraphMutationClient)
+    mutation.delete_temporary_access_pass_method.side_effect = GraphPermissionError(
+        GraphErrorDetails(status=403, code="accessDenied", message="denied", request_id="r403")
+    )
+    expected = TapAuthenticationMethod(
+        method_id=METHOD_ID,
+        created_at=NOW,
+        starts_at=NOW,
+        lifetime_minutes=60,
+        is_usable_once=True,
+        is_usable=True,
+    )
+    result = revoke_temporary_access_pass(
+        read,
+        mutation,
+        user=_user(),
+        expected=expected,
+        session=_session(),
+        binding=_binding(),
+        session_generation=1,
+    )
+    assert result.outcome is TapRevokeOutcome.PERMISSION_DENIED
+
+
+def test_revoke_session_generation_mismatch_skips_delete() -> None:
+    from mono365.graph.tap_methods import _parse_method
+
+    read = MagicMock()
+    read.get.return_value = _method_payload()
+    mutation = MagicMock(spec=GraphMutationClient)
+    expected = _parse_method(_method_payload())
+    result = revoke_temporary_access_pass(
+        read,
+        mutation,
+        user=_user(),
+        expected=expected,
+        session=_session(),
+        binding=_binding(generation=1),
+        session_generation=2,
+    )
+    assert result.outcome is TapRevokeOutcome.BLOCKED
+    mutation.delete_temporary_access_pass_method.assert_not_called()
+
+
+def test_revoke_tenant_change_skips_delete() -> None:
+    from mono365.graph.tap_methods import _parse_method
+
+    read = MagicMock()
+    read.get.return_value = _method_payload()
+    mutation = MagicMock(spec=GraphMutationClient)
+    expected = _parse_method(_method_payload())
+    other_tenant = "22222222-2222-4222-8222-222222222222"
+    result = revoke_temporary_access_pass(
+        read,
+        mutation,
+        user=_user(),
+        expected=expected,
+        session=_session(tenant_id=other_tenant),
+        binding=_binding(),
+        session_generation=1,
+    )
+    assert result.outcome is TapRevokeOutcome.BLOCKED
+    mutation.delete_temporary_access_pass_method.assert_not_called()
+
+
+def test_revoke_upn_mismatch_skips_delete() -> None:
+    from mono365.graph.tap_methods import _parse_method
+
+    read = MagicMock()
+    read.get.return_value = _method_payload()
+    mutation = MagicMock(spec=GraphMutationClient)
+    expected = _parse_method(_method_payload())
+    result = revoke_temporary_access_pass(
+        read,
+        mutation,
+        user=_user(),
+        expected=expected,
+        session=_session(),
+        binding=_binding(verified_upn="other@contoso.com"),
+        session_generation=1,
+    )
+    assert result.outcome is TapRevokeOutcome.BLOCKED
+    mutation.delete_temporary_access_pass_method.assert_not_called()
+
+
+def test_build_and_verify_binding() -> None:
+    binding, error = build_tap_revoke_session_binding(
+        _session(),
+        session_generation=3,
+        verified_upn="adele@contoso.com",
+    )
+    assert error is None
+    assert binding is not None
+    assert verify_tap_revoke_session_binding(binding, _session(), session_generation=3) is None
+    assert (
+        verify_tap_revoke_session_binding(binding, _session(), session_generation=4) is not None
+    )
 
 
 def test_revoke_method_changed_aborts() -> None:
@@ -194,6 +395,8 @@ def test_revoke_method_changed_aborts() -> None:
         user=_user(),
         expected=expected,
         session=_session(),
+        binding=_binding(),
+        session_generation=1,
     )
     assert result.outcome is TapRevokeOutcome.METHOD_CHANGED
     mutation.delete_temporary_access_pass_method.assert_not_called()
@@ -221,6 +424,8 @@ def test_revoke_network_uncertain_on_revalidate() -> None:
         user=_user(),
         expected=expected,
         session=_session(),
+        binding=_binding(),
+        session_generation=1,
     )
     assert result.outcome is TapRevokeOutcome.UNCERTAIN
     mutation.delete_temporary_access_pass_method.assert_not_called()
@@ -249,8 +454,39 @@ def test_revoke_delete_not_found() -> None:
         user=_user(),
         expected=expected,
         session=_session(),
+        binding=_binding(),
+        session_generation=1,
     )
     assert result.outcome is TapRevokeOutcome.NOT_FOUND
+
+
+def test_revoke_delete_network_uncertain() -> None:
+    from mono365.graph.tap_methods import TapAuthenticationMethod
+
+    read = MagicMock()
+    read.get.return_value = _method_payload()
+    mutation = MagicMock(spec=GraphMutationClient)
+    mutation.delete_temporary_access_pass_method.side_effect = GraphNetworkError(
+        GraphErrorDetails(status=None, code="network_error", message="offline", request_id="r-net")
+    )
+    expected = TapAuthenticationMethod(
+        method_id=METHOD_ID,
+        created_at=NOW,
+        starts_at=NOW,
+        lifetime_minutes=60,
+        is_usable_once=True,
+        is_usable=True,
+    )
+    result = revoke_temporary_access_pass(
+        read,
+        mutation,
+        user=_user(),
+        expected=expected,
+        session=_session(),
+        binding=_binding(),
+        session_generation=1,
+    )
+    assert result.outcome is TapRevokeOutcome.UNCERTAIN
 
 
 def test_revoke_no_secret_in_logs(caplog) -> None:

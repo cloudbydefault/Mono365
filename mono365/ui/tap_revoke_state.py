@@ -10,8 +10,11 @@ from PyQt6.QtCore import QObject, QRunnable, QThreadPool, pyqtSignal, pyqtSlot
 from mono365.actions.tap_revocation import (
     TapRevokeOutcome,
     TapRevokeResult,
+    TapRevokeSessionBinding,
+    build_tap_revoke_session_binding,
     inspect_tap_for_user,
     revoke_temporary_access_pass,
+    verify_tap_revoke_session_binding,
 )
 from mono365.graph.models import GraphSession, LiveUser
 from mono365.graph.session import GraphSessionService
@@ -50,6 +53,7 @@ class TapRevokeInspectPayload:
     user: LiveUser
     method: TapAuthenticationMethod | None
     result: TapRevokeResult | None
+    binding: TapRevokeSessionBinding | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,7 +112,27 @@ class TapRevokeController(QObject):
                 )
             user = matches[0]
             method, error = inspect_tap_for_user(client, user, session=session)
-            return TapRevokeInspectPayload(user=user, method=method, result=error)
+            binding: TapRevokeSessionBinding | None = None
+            if error is None:
+                built, build_error = build_tap_revoke_session_binding(
+                    session,
+                    session_generation=generation,
+                    verified_upn=normalized,
+                )
+                if build_error is not None:
+                    return TapRevokeInspectPayload(
+                        user=user,
+                        method=method,
+                        result=build_error,
+                        binding=None,
+                    )
+                binding = built
+            return TapRevokeInspectPayload(
+                user=user,
+                method=method,
+                result=error,
+                binding=binding,
+            )
 
         worker = _Worker(run, session_generation=generation)
         worker.signals.completed.connect(self._inspect_done)
@@ -121,15 +145,39 @@ class TapRevokeController(QObject):
         *,
         user: LiveUser,
         method: TapAuthenticationMethod,
+        binding: TapRevokeSessionBinding,
     ) -> None:
         if self._busy:
             raise ValueError("A TAP revoke operation is already in progress.")
         session = self._require_session()
         service = self._service
         generation = self._service.generation
+        mismatch = verify_tap_revoke_session_binding(
+            binding,
+            session,
+            session_generation=generation,
+        )
+        if mismatch is not None:
+            raise ValueError(mismatch.message)
         self._busy = True
 
         def run() -> TapRevokeExecutePayload:
+            current_session = service.session
+            if current_session is None:
+                return TapRevokeExecutePayload(
+                    result=TapRevokeResult(
+                        TapRevokeOutcome.FAILED,
+                        "Connect to Microsoft Graph before revoking a TAP.",
+                    )
+                )
+            current_generation = service.generation
+            mismatch_live = verify_tap_revoke_session_binding(
+                binding,
+                current_session,
+                session_generation=current_generation,
+            )
+            if mismatch_live is not None:
+                return TapRevokeExecutePayload(result=mismatch_live)
             read = service.graph_client()
             mutation = service.mutation_client()
             result = revoke_temporary_access_pass(
@@ -137,7 +185,9 @@ class TapRevokeController(QObject):
                 mutation,
                 user=user,
                 expected=method,
-                session=session,
+                session=current_session,
+                binding=binding,
+                session_generation=current_generation,
             )
             return TapRevokeExecutePayload(result=result)
 

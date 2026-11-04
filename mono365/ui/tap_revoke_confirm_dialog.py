@@ -49,24 +49,26 @@ class TapRevokeConfirmDialog(QDialog):
         outer.addLayout(header)
 
         identity = QLabel(
-            f"<strong>User:</strong> {user.display_name or '—'}<br>"
-            f"<strong>UPN:</strong> {user.user_principal_name or '—'}<br>"
-            f"<strong>Method ID:</strong> {method.method_id}"
+            "User: "
+            f"{user.display_name or '—'}\n"
+            f"UPN: {user.user_principal_name or '—'}\n"
+            f"Method ID: {method.method_id}"
         )
         identity.setWordWrap(True)
-        identity.setTextFormat(Qt.TextFormat.RichText)
+        identity.setTextFormat(Qt.TextFormat.PlainText)
         outer.addWidget(identity)
 
         meta = QLabel(
-            f"Status: {method.status_label()}<br>"
-            f"Created: {format_datetime_for_display(method.created_at) or '—'}<br>"
-            f"Starts: {format_datetime_for_display(method.starts_at) or '—'}<br>"
-            f"Expires: {format_datetime_for_display(method.expires_at) or '—'}<br>"
-            f"One-time: {'Yes' if method.is_usable_once else 'No' if method.is_usable_once is False else '—'}<br>"
+            f"Status: {method.status_label()}\n"
+            f"Created: {format_datetime_for_display(method.created_at) or '—'}\n"
+            f"Starts: {format_datetime_for_display(method.starts_at) or '—'}\n"
+            f"Expires: {format_datetime_for_display(method.expires_at) or '—'}\n"
+            f"One-time: {'Yes' if method.is_usable_once else 'No' if method.is_usable_once is False else '—'}\n"
             f"Usable: {'Yes' if method.is_usable else 'No' if method.is_usable is False else '—'}"
         )
         meta.setObjectName("Muted")
         meta.setWordWrap(True)
+        meta.setTextFormat(Qt.TextFormat.PlainText)
         outer.addWidget(meta)
 
         footer = QHBoxLayout()

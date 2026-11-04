@@ -36,6 +36,90 @@ class TapRevokeResult:
     method_id: str | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class TapRevokeSessionBinding:
+    """Tenant, operator, session generation, and verified UPN for a TAP selection."""
+
+    tenant_id: str
+    operator_object_id: str
+    session_generation: int
+    verified_upn: str
+
+
+_OPERATOR_REQUIRED_MESSAGE = (
+    "Temporary Access Pass revoke requires a signed-in operator with a valid Entra "
+    "object ID. Sign out and sign in again."
+)
+
+
+def _operator_object_id(session: GraphSession) -> str | None:
+    if session.operator is None:
+        return None
+    value = session.operator.object_id.strip()
+    return value or None
+
+
+def require_operator_identity(session: GraphSession) -> TapRevokeResult | None:
+    if _operator_object_id(session) is None:
+        return TapRevokeResult(TapRevokeOutcome.BLOCKED, _OPERATOR_REQUIRED_MESSAGE)
+    return None
+
+
+def build_tap_revoke_session_binding(
+    session: GraphSession,
+    *,
+    session_generation: int,
+    verified_upn: str,
+) -> tuple[TapRevokeSessionBinding | None, TapRevokeResult | None]:
+    blocked = require_operator_identity(session)
+    if blocked is not None:
+        return None, blocked
+    normalized_upn = verified_upn.strip()
+    if not normalized_upn:
+        return None, TapRevokeResult(
+            TapRevokeOutcome.FAILED,
+            "Enter a user principal name to verify.",
+        )
+    operator_id = _operator_object_id(session)
+    assert operator_id is not None
+    return (
+        TapRevokeSessionBinding(
+            tenant_id=session.tenant_id.strip(),
+            operator_object_id=operator_id,
+            session_generation=session_generation,
+            verified_upn=normalized_upn,
+        ),
+        None,
+    )
+
+
+def verify_tap_revoke_session_binding(
+    binding: TapRevokeSessionBinding,
+    session: GraphSession,
+    *,
+    session_generation: int,
+) -> TapRevokeResult | None:
+    if session_generation != binding.session_generation:
+        return TapRevokeResult(
+            TapRevokeOutcome.BLOCKED,
+            "The Microsoft Graph session changed. Verify the user and TAP again before revoking.",
+        )
+    if session.tenant_id.strip().casefold() != binding.tenant_id.casefold():
+        return TapRevokeResult(
+            TapRevokeOutcome.BLOCKED,
+            "The signed-in tenant changed. Verify the user and TAP again before revoking.",
+        )
+    operator_id = _operator_object_id(session)
+    if operator_id is None:
+        return TapRevokeResult(TapRevokeOutcome.BLOCKED, _OPERATOR_REQUIRED_MESSAGE)
+    if operator_id.casefold() != binding.operator_object_id.casefold():
+        return TapRevokeResult(
+            TapRevokeOutcome.BLOCKED,
+            "The signed-in operator changed. Verify the user and TAP again before revoking.",
+        )
+    return None
+
+
 def require_tap_revoke_graph_access(session: GraphSession) -> str | None:
     if GraphCapability.USER_TAP_READWRITE not in session.granted_capabilities:
         return (
@@ -54,10 +138,14 @@ def inspect_tap_for_user(
     permission = require_tap_revoke_graph_access(session)
     if permission is not None:
         return None, TapRevokeResult(TapRevokeOutcome.PERMISSION_DENIED, permission)
-    operator_id = session.operator.object_id if session.operator else None
+    blocked = require_operator_identity(session)
+    if blocked is not None:
+        return None, blocked
+    operator_id = _operator_object_id(session)
+    assert operator_id is not None
     block = tap_block_reason(
         user,
-        operator_object_id=operator_id or "",
+        operator_object_id=operator_id,
         target_object_id=user.id,
     )
     if block is not None:
@@ -81,19 +169,41 @@ def revoke_temporary_access_pass(
     user: LiveUser,
     expected: TapAuthenticationMethod,
     session: GraphSession,
+    binding: TapRevokeSessionBinding,
+    session_generation: int,
 ) -> TapRevokeResult:
     permission = require_tap_revoke_graph_access(session)
     if permission is not None:
         return TapRevokeResult(TapRevokeOutcome.PERMISSION_DENIED, permission)
 
-    operator_id = session.operator.object_id if session.operator else None
+    mismatch = verify_tap_revoke_session_binding(
+        binding,
+        session,
+        session_generation=session_generation,
+    )
+    if mismatch is not None:
+        return mismatch
+
+    blocked = require_operator_identity(session)
+    if blocked is not None:
+        return blocked
+
+    operator_id = _operator_object_id(session)
+    assert operator_id is not None
     block = tap_block_reason(
         user,
-        operator_object_id=operator_id or "",
+        operator_object_id=operator_id,
         target_object_id=user.id,
     )
     if block is not None:
         return TapRevokeResult(TapRevokeOutcome.BLOCKED, block)
+
+    verified_upn = user.user_principal_name.strip() if user.user_principal_name else ""
+    if not verified_upn or verified_upn.casefold() != binding.verified_upn.casefold():
+        return TapRevokeResult(
+            TapRevokeOutcome.BLOCKED,
+            "The verified user does not match the current UPN. Verify again before revoking.",
+        )
 
     try:
         current = get_user_tap_method(read_client, user.id, expected.method_id)
@@ -131,6 +241,14 @@ def revoke_temporary_access_pass(
             method_id=expected.method_id,
         )
 
+    mismatch = verify_tap_revoke_session_binding(
+        binding,
+        session,
+        session_generation=session_generation,
+    )
+    if mismatch is not None:
+        return mismatch
+
     try:
         result = mutation.delete_temporary_access_pass_method(
             user.id,
@@ -165,17 +283,77 @@ def revoke_temporary_access_pass(
             method_id=expected.method_id,
         )
 
-    if result.status == 204 or (200 <= result.status < 300):
+    if result.status == 204:
         return TapRevokeResult(
             TapRevokeOutcome.REVOKED,
             "Temporary Access Pass revoked successfully.",
             request_id=result.request_id,
             method_id=expected.method_id,
         )
+
+    if 200 <= result.status < 300:
+        return _outcome_after_unexpected_delete_success(
+            read_client,
+            user.id,
+            expected.method_id,
+            request_id=result.request_id,
+        )
+
     return TapRevokeResult(
         TapRevokeOutcome.UNCERTAIN,
         "Microsoft Graph returned an unexpected revoke status. "
         "Verify in Entra whether the TAP still exists.",
         request_id=result.request_id,
         method_id=expected.method_id,
+    )
+
+
+def _outcome_after_unexpected_delete_success(
+    read_client: GraphClient,
+    user_object_id: str,
+    method_id: str,
+    *,
+    request_id: str | None,
+) -> TapRevokeResult:
+    try:
+        get_user_tap_method(read_client, user_object_id, method_id)
+    except GraphNotFoundError:
+        return TapRevokeResult(
+            TapRevokeOutcome.REVOKED,
+            "Temporary Access Pass is no longer present after revoke.",
+            request_id=request_id,
+            method_id=method_id,
+        )
+    except GraphPermissionError:
+        return TapRevokeResult(
+            TapRevokeOutcome.UNCERTAIN,
+            "Revoke returned an unexpected success status and the TAP could not be "
+            "re-checked. Verify in Entra whether the method still exists.",
+            request_id=request_id,
+            method_id=method_id,
+        )
+    except GraphNetworkError as error:
+        return TapRevokeResult(
+            TapRevokeOutcome.UNCERTAIN,
+            error.details.message
+            or "Revoke returned an unexpected success status. "
+            "Verify in Entra whether the TAP still exists.",
+            request_id=error.details.request_id or request_id,
+            method_id=method_id,
+        )
+    except GraphRequestError as error:
+        return TapRevokeResult(
+            TapRevokeOutcome.UNCERTAIN,
+            error.details.message
+            or "Revoke returned an unexpected success status. "
+            "Verify in Entra whether the TAP still exists.",
+            request_id=error.details.request_id or request_id,
+            method_id=method_id,
+        )
+    return TapRevokeResult(
+        TapRevokeOutcome.UNCERTAIN,
+        "Revoke returned an unexpected success status and the TAP still appears "
+        "to exist. Verify in Entra before retrying.",
+        request_id=request_id,
+        method_id=method_id,
     )

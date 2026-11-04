@@ -15,7 +15,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from mono365.actions.tap_revocation import TapRevokeOutcome
+from mono365.actions.tap_revocation import TapRevokeOutcome, TapRevokeSessionBinding
 from mono365.graph.models import LiveUser
 from mono365.graph.tap_methods import TapAuthenticationMethod
 from mono365.teams.tap_message import format_datetime_for_display
@@ -36,8 +36,12 @@ class TapRevokeView(QWidget):
         self._connected = False
         self._tap_readwrite = False
         self._tenant_id: str | None = None
+        self._graph_generation: int | None = None
+        self._operator_object_id: str | None = None
         self._user: LiveUser | None = None
         self._method: TapAuthenticationMethod | None = None
+        self._verified_upn: str | None = None
+        self._binding: TapRevokeSessionBinding | None = None
 
         back = QPushButton("← Tools")
         back.setObjectName("SecondaryAction")
@@ -56,6 +60,7 @@ class TapRevokeView(QWidget):
         lookup_row = QHBoxLayout()
         self._upn = QLineEdit()
         self._upn.setPlaceholderText("User principal name")
+        self._upn.textChanged.connect(self._on_upn_edited)
         self._verify = QPushButton("Verify user and load TAP")
         self._verify.clicked.connect(self._start_inspect)
         lookup_row.addWidget(self._upn, stretch=1)
@@ -131,15 +136,62 @@ class TapRevokeView(QWidget):
         connected: bool,
         tap_readwrite: bool,
         tenant_id: str | None,
+        graph_generation: int | None = None,
+        operator_object_id: str | None = None,
     ) -> None:
+        previous_connected = self._connected
+        previous_tenant = self._tenant_id
+        previous_generation = self._graph_generation
+        previous_operator = self._operator_object_id
         self._connected = connected
         self._tap_readwrite = tap_readwrite
         self._tenant_id = tenant_id
+        self._graph_generation = graph_generation
+        self._operator_object_id = operator_object_id
+        if (
+            not connected
+            or previous_connected != connected
+            or previous_tenant != tenant_id
+            or previous_generation != graph_generation
+            or previous_operator != operator_object_id
+        ):
+            self._invalidate_verification(clear_message=False)
         self._refresh_policy_text()
         self._sync_buttons()
 
     def prefill_upn(self, upn: str) -> None:
+        self._upn.blockSignals(True)
         self._upn.setText(upn.strip())
+        self._upn.blockSignals(False)
+        self._invalidate_verification()
+
+    def _on_upn_edited(self) -> None:
+        self._invalidate_verification()
+
+    def _invalidate_verification(self, *, clear_message: bool = True) -> None:
+        self._user = None
+        self._method = None
+        self._verified_upn = None
+        self._binding = None
+        self._user_label.setText("User: not verified")
+        self._clear_metadata()
+        self._revoke.setEnabled(False)
+        if clear_message:
+            self._message.clear()
+        self._sync_buttons()
+
+    def _verification_ready(self) -> bool:
+        if self._user is None or self._method is None or self._binding is None:
+            return False
+        if self._verified_upn is None:
+            return False
+        current = self._upn.text().strip()
+        if not current or current.casefold() != self._verified_upn.casefold():
+            return False
+        upn = self._user.user_principal_name
+        if upn and upn.strip().casefold() != self._verified_upn.casefold():
+            return False
+        return True
 
     def _refresh_policy_text(self) -> None:
         if not self._connected:
@@ -164,16 +216,13 @@ class TapRevokeView(QWidget):
         self._verify.setEnabled(ready and not busy)
         self._upn.setEnabled(ready and not busy)
         self._revoke.setEnabled(
-            ready and not busy and self._method is not None and self._user is not None
+            ready and not busy and self._verification_ready()
         )
 
     def _start_inspect(self) -> None:
         if self._controller is None:
             return
-        self._method = None
-        self._user = None
-        self._clear_metadata()
-        self._revoke.setEnabled(False)
+        self._invalidate_verification(clear_message=False)
         self._set_busy(True, "Loading Temporary Access Pass metadata…")
         try:
             self._controller.inspect_user_upn(self._upn.text())
@@ -182,8 +231,16 @@ class TapRevokeView(QWidget):
             self._message.setText(str(error))
 
     def _start_revoke(self) -> None:
-        if self._controller is None or self._user is None or self._method is None:
+        if self._controller is None or not self._verification_ready():
+            if self._method is not None and not self._verification_ready():
+                self._message.setText(
+                    "User principal name changed since verification. "
+                    "Verify the user and TAP again before revoking."
+                )
             return
+        assert self._user is not None
+        assert self._method is not None
+        assert self._binding is not None
         if not TapRevokeConfirmDialog.confirm(
             parent=self,
             user=self._user,
@@ -193,7 +250,11 @@ class TapRevokeView(QWidget):
             return
         self._set_busy(True, "Revoking Temporary Access Pass…")
         try:
-            self._controller.revoke(user=self._user, method=self._method)
+            self._controller.revoke(
+                user=self._user,
+                method=self._method,
+                binding=self._binding,
+            )
         except ValueError as error:
             self._set_busy(False)
             self._message.setText(str(error))
@@ -202,6 +263,11 @@ class TapRevokeView(QWidget):
         assert isinstance(payload, TapRevokeInspectPayload)
         self._set_busy(False)
         if payload.result is not None:
+            self._user = None
+            self._method = None
+            self._binding = None
+            self._verified_upn = None
+            self._clear_metadata()
             self._message.setText(payload.result.message)
             self._user_label.setText(
                 f"User: {payload.user.display_name or '—'} · "
@@ -211,6 +277,8 @@ class TapRevokeView(QWidget):
             return
         self._user = payload.user
         self._method = payload.method
+        self._binding = payload.binding
+        self._verified_upn = self._upn.text().strip() or None
         self._user_label.setText(
             f"User: {payload.user.display_name or '—'} · "
             f"{payload.user.user_principal_name or '—'}"
@@ -230,12 +298,12 @@ class TapRevokeView(QWidget):
         result = payload.result
         self._message.setText(result.message)
         if result.outcome is TapRevokeOutcome.REVOKED:
-            self._method = None
-            self._clear_metadata()
-            self._revoke.setEnabled(False)
+            self._invalidate_verification(clear_message=False)
         elif result.outcome is TapRevokeOutcome.NOT_FOUND:
             self._method = None
             self._clear_metadata()
+            self._binding = None
+            self._verified_upn = None
         self._sync_buttons()
 
     def _on_operation_failed(self, message: str) -> None:

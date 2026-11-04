@@ -77,11 +77,16 @@ def list_user_tap_methods(
     )
     values = payload.get("value")
     if not isinstance(values, list):
-        return ()
+        raise TapMethodReadError(
+            "Microsoft Graph returned an unexpected Temporary Access Pass methods payload."
+        )
     methods: list[TapAuthenticationMethod] = []
     for item in values:
-        if isinstance(item, dict):
-            methods.append(_parse_method(item))
+        if not isinstance(item, dict):
+            raise TapMethodReadError(
+                "Microsoft Graph returned an invalid Temporary Access Pass method entry."
+            )
+        methods.append(_parse_method(item))
     return tuple(methods)
 
 
@@ -120,6 +125,8 @@ def read_user_tap_method_state(
         return None, "Network error while reading Temporary Access Pass metadata."
     except GraphRequestError as error:
         return None, error.details.message or "Could not read Temporary Access Pass metadata."
+    except TapMethodReadError as error:
+        return None, str(error)
 
     if not methods:
         return None, None
