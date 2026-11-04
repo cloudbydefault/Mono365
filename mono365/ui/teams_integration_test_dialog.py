@@ -60,8 +60,9 @@ class TeamsIntegrationTestDialog(QDialog):
         intro = QLabel(
             "Checkpoint A sends a harmless test message to a verified Microsoft "
             "Teams destination (self-chat or an existing one-to-one test user chat). "
-            "For a verified one-to-one test user chat, you can also send a synthetic "
-            "TAP Adaptive Card to validate Teams rendering without generating a real TAP."
+            "For a verified one-to-one test user chat, you can send synthetic Teams "
+            "experiments (Adaptive Card layout or native Graph HTML TAP message) without "
+            "generating a real TAP."
         )
         intro.setWordWrap(True)
         layout.addWidget(intro)
@@ -126,12 +127,32 @@ class TeamsIntegrationTestDialog(QDialog):
         self._synthetic_card_test = QPushButton("Send synthetic Adaptive Card test…")
         self._synthetic_card_test.setEnabled(False)
         self._synthetic_card_test.clicked.connect(self._start_synthetic_card_test)
+        self._synthetic_codeblock_test = QPushButton(
+            "Send synthetic native TAP message test…"
+        )
+        self._synthetic_codeblock_test.setEnabled(False)
+        self._synthetic_codeblock_test.clicked.connect(self._start_synthetic_codeblock_test)
+        self._synthetic_hybrid_test = QPushButton(
+            "Send synthetic hybrid card + Copy test…"
+        )
+        self._synthetic_hybrid_test.setEnabled(False)
+        self._synthetic_hybrid_test.clicked.connect(self._start_synthetic_hybrid_test)
+        self._synthetic_hybrid_two_test = QPushButton(
+            "Send synthetic hybrid two-account test…"
+        )
+        self._synthetic_hybrid_two_test.setEnabled(False)
+        self._synthetic_hybrid_two_test.clicked.connect(
+            self._start_synthetic_hybrid_two_account_test
+        )
         self._send_button = QPushButton("Send test message…")
         self._send_button.setObjectName("PrimaryAction")
         self._send_button.setEnabled(False)
         self._send_button.clicked.connect(self._start_send)
         buttons_row.addWidget(self._discover_button)
         buttons_row.addWidget(self._synthetic_card_test)
+        buttons_row.addWidget(self._synthetic_codeblock_test)
+        buttons_row.addWidget(self._synthetic_hybrid_test)
+        buttons_row.addWidget(self._synthetic_hybrid_two_test)
         buttons_row.addWidget(self._send_button)
         buttons_row.addStretch(1)
         layout.addLayout(buttons_row)
@@ -188,6 +209,9 @@ class TeamsIntegrationTestDialog(QDialog):
         self._destination.setText("Destination: not verified yet.")
         self._send_button.setEnabled(False)
         self._synthetic_card_test.setEnabled(False)
+        self._synthetic_codeblock_test.setEnabled(False)
+        self._synthetic_hybrid_test.setEnabled(False)
+        self._synthetic_hybrid_two_test.setEnabled(False)
 
     def _synthetic_card_destination_ready(self) -> bool:
         destination = self._controller.verified_destination
@@ -206,6 +230,15 @@ class TeamsIntegrationTestDialog(QDialog):
         self._synthetic_card_test.setEnabled(
             can_send and self._synthetic_card_destination_ready()
         )
+        self._synthetic_codeblock_test.setEnabled(
+            can_send and self._synthetic_card_destination_ready()
+        )
+        self._synthetic_hybrid_test.setEnabled(
+            can_send and self._synthetic_card_destination_ready()
+        )
+        self._synthetic_hybrid_two_test.setEnabled(
+            can_send and self._synthetic_card_destination_ready()
+        )
 
     def _start_discovery(self) -> None:
         if self._busy:
@@ -220,6 +253,9 @@ class TeamsIntegrationTestDialog(QDialog):
         self._destination.setText("Destination: verifying…")
         self._send_button.setEnabled(False)
         self._synthetic_card_test.setEnabled(False)
+        self._synthetic_codeblock_test.setEnabled(False)
+        self._synthetic_hybrid_test.setEnabled(False)
+        self._synthetic_hybrid_two_test.setEnabled(False)
         if mode is TeamsDiscoveryMode.TEST_USER_ONE_TO_ONE:
             self._set_busy(
                 True,
@@ -257,6 +293,75 @@ class TeamsIntegrationTestDialog(QDialog):
         self._set_busy(True, "Sending synthetic Adaptive Card test message…")
         try:
             self._controller.send_synthetic_adaptive_card_test()
+        except ValueError as error:
+            self._set_busy(False)
+            self._status.setText(str(error))
+
+    def _start_synthetic_codeblock_test(self) -> None:
+        if (
+            self._busy
+            or not self._synthetic_card_destination_ready()
+            or self._controller.send_in_flight
+        ):
+            return
+        destination = self._controller.verified_destination
+        assert destination is not None
+        if not TeamsCardTestConfirmDialog.confirm(
+            parent=self,
+            session=self._session,
+            destination=destination,
+            test_kind="graph_codeblock",
+        ):
+            return
+        self._set_busy(True, "Sending synthetic Graph HTML codeblock test message…")
+        try:
+            self._controller.send_synthetic_graph_codeblock_test()
+        except ValueError as error:
+            self._set_busy(False)
+            self._status.setText(str(error))
+
+    def _start_synthetic_hybrid_test(self) -> None:
+        if (
+            self._busy
+            or not self._synthetic_card_destination_ready()
+            or self._controller.send_in_flight
+        ):
+            return
+        destination = self._controller.verified_destination
+        assert destination is not None
+        if not TeamsCardTestConfirmDialog.confirm(
+            parent=self,
+            session=self._session,
+            destination=destination,
+            test_kind="hybrid_card_copy",
+        ):
+            return
+        self._set_busy(True, "Sending synthetic hybrid card + Copy test message…")
+        try:
+            self._controller.send_synthetic_hybrid_card_copy_test()
+        except ValueError as error:
+            self._set_busy(False)
+            self._status.setText(str(error))
+
+    def _start_synthetic_hybrid_two_account_test(self) -> None:
+        if (
+            self._busy
+            or not self._synthetic_card_destination_ready()
+            or self._controller.send_in_flight
+        ):
+            return
+        destination = self._controller.verified_destination
+        assert destination is not None
+        if not TeamsCardTestConfirmDialog.confirm(
+            parent=self,
+            session=self._session,
+            destination=destination,
+            test_kind="hybrid_two_account",
+        ):
+            return
+        self._set_busy(True, "Sending synthetic hybrid two-account test message…")
+        try:
+            self._controller.send_synthetic_hybrid_two_account_test()
         except ValueError as error:
             self._set_busy(False)
             self._status.setText(str(error))
@@ -323,7 +428,8 @@ class TeamsIntegrationTestDialog(QDialog):
             extra = ""
             if self._synthetic_card_destination_ready():
                 extra = (
-                    " You can send the synthetic Adaptive Card test without generating a TAP."
+                    " You can send synthetic Adaptive Card, native HTML, or hybrid "
+                    "card + Copy tests without generating a TAP."
                 )
             self._status.setText(
                 "Destination verified. Click Send test message… to review participants "
@@ -335,6 +441,9 @@ class TeamsIntegrationTestDialog(QDialog):
         self._status.setText(f"{diagnostic_line}\n{result.detail}\n{stats}")
         self._send_button.setEnabled(False)
         self._synthetic_card_test.setEnabled(False)
+        self._synthetic_codeblock_test.setEnabled(False)
+        self._synthetic_hybrid_test.setEnabled(False)
+        self._synthetic_hybrid_two_test.setEnabled(False)
 
     def _on_synthetic_card_test_completed(self, result: object) -> None:
         assert isinstance(result, TeamsTapShareSendResult)
@@ -343,7 +452,7 @@ class TeamsIntegrationTestDialog(QDialog):
         self._status.setText(
             f"{result.delivery_note}\n"
             f"HTTP {result.graph_result.http_status} · message id={message_id}\n"
-            "Inspect the Teams conversation to confirm Adaptive Card rendering."
+            "Inspect the Teams conversation to confirm rendering and copy behavior."
         )
         self._sync_send_buttons()
 
@@ -366,6 +475,9 @@ class TeamsIntegrationTestDialog(QDialog):
         self._status.setText(message)
         self._send_button.setEnabled(False)
         self._synthetic_card_test.setEnabled(False)
+        self._synthetic_codeblock_test.setEnabled(False)
+        self._synthetic_hybrid_test.setEnabled(False)
+        self._synthetic_hybrid_two_test.setEnabled(False)
 
     def _set_busy(self, busy: bool, message: str | None = None) -> None:
         self._busy = busy

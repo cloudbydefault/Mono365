@@ -336,17 +336,65 @@ class UpnReadonlyDisplay(QFrame):
 
 
 class TeamsCardTestConfirmDialog(QDialog):
-    """Modal confirmation before sending a synthetic Adaptive Card test message."""
+    """Modal confirmation before sending a synthetic Teams messaging experiment."""
 
     def __init__(
         self,
         *,
         session: GraphSession,
         destination: TeamsDestination,
+        test_kind: str = "adaptive_card",
         parent=None,
     ) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Send Teams test card")
+        if test_kind == "graph_codeblock":
+            window_title = "Send native TAP message test"
+            heading = "Send native TAP message test"
+            subtitle = "Synthetic Graph HTML layout with native code block Copy."
+            security = (
+                "Synthetic test only\n"
+                "Uses SYNTH-CARD-TEST-* in native Graph HTML code blocks. "
+                "No real Temporary Access Pass values will be transmitted."
+            )
+            send_label = "Send native TAP test"
+        elif test_kind == "hybrid_card_copy":
+            window_title = "Send hybrid card + Copy test"
+            heading = "Send hybrid card + Copy test"
+            subtitle = (
+                "Adaptive Card layout without embedded pass; credential in native "
+                "Graph HTML with Copy."
+            )
+            security = (
+                "Synthetic test only\n"
+                "Uses SYNTH-CARD-TEST-* once in a native code block only. "
+                "The Adaptive Card JSON does not contain the pass. "
+                "No real Temporary Access Pass values will be transmitted."
+            )
+            send_label = "Send hybrid test"
+        elif test_kind == "hybrid_two_account":
+            window_title = "Send hybrid two-account test"
+            heading = "Send hybrid two-account test"
+            subtitle = (
+                "Two synthetic accounts on one Adaptive Card with paired native "
+                "Copy code blocks."
+            )
+            security = (
+                "Synthetic test only\n"
+                "Uses SYNTH-CARD-TEST-0001 and SYNTH-CARD-TEST-0002 once each in "
+                "native code blocks. Adaptive Card JSON contains no pass values. "
+                "No real Temporary Access Pass values will be transmitted."
+            )
+            send_label = "Send two-account test"
+        else:
+            window_title = "Send Teams test card"
+            heading = "Send Teams test card"
+            subtitle = "Review the destination before sending."
+            security = (
+                "Synthetic test only\n"
+                "No real Temporary Access Pass values will be transmitted."
+            )
+            send_label = "Send test card"
+        self.setWindowTitle(window_title)
         self.setModal(True)
         self.setMinimumWidth(480)
         self._submitted = False
@@ -372,13 +420,13 @@ class TeamsCardTestConfirmDialog(QDialog):
         header_row.addWidget(icon, alignment=Qt.AlignmentFlag.AlignTop)
         header_text = QVBoxLayout()
         header_text.setSpacing(4)
-        title = QLabel("Send Teams test card")
+        title = QLabel(heading)
         title.setObjectName("SectionHeading")
-        subtitle = QLabel("Review the destination before sending.")
-        subtitle.setObjectName("Muted")
-        subtitle.setWordWrap(True)
+        subtitle_label = QLabel(subtitle)
+        subtitle_label.setObjectName("Muted")
+        subtitle_label.setWordWrap(True)
         header_text.addWidget(title)
-        header_text.addWidget(subtitle)
+        header_text.addWidget(subtitle_label)
         header_row.addLayout(header_text, stretch=1)
         outer.addLayout(header_row)
 
@@ -402,10 +450,7 @@ class TeamsCardTestConfirmDialog(QDialog):
         )
         outer.addWidget(identity)
 
-        security = QLabel(
-            "Synthetic test only\n"
-            "No real Temporary Access Pass values will be transmitted."
-        )
+        security = QLabel(security)
         security.setObjectName("Muted")
         security.setWordWrap(True)
         outer.addWidget(security)
@@ -414,7 +459,7 @@ class TeamsCardTestConfirmDialog(QDialog):
         footer.addStretch(1)
         self._cancel_button = QPushButton("Cancel")
         self._cancel_button.clicked.connect(self.reject)
-        self._send_button = QPushButton("Send test card")
+        self._send_button = QPushButton(send_label)
         self._send_button.setObjectName("PrimaryAction")
         self._send_button.clicked.connect(self._confirm_send)
         footer.addWidget(self._cancel_button)
@@ -467,10 +512,12 @@ class TeamsCardTestConfirmDialog(QDialog):
         parent,
         session: GraphSession,
         destination: TeamsDestination,
+        test_kind: str = "adaptive_card",
     ) -> bool:
         dialog = TeamsCardTestConfirmDialog(
             session=session,
             destination=destination,
+            test_kind=test_kind,
             parent=parent,
         )
         return dialog.exec() == QDialog.DialogCode.Accepted

@@ -24,10 +24,14 @@ from mono365.teams.destination import TeamsDestination, TeamsDestinationKind
 from mono365.teams.messaging import TeamsGraphClient
 from mono365.teams.tap_card import (
     ADAPTIVE_CARD_VERSION,
+    DEFAULT_TAP_CREDENTIAL_DISPLAY,
     MAX_TAP_CARD_GRAPH_PAYLOAD_BYTES,
     TAP_ADAPTIVE_CARD_ATTACHMENT_ID,
+    TapAdaptiveCardCredentialDisplay,
     TapAdaptiveCardError,
+    account_section_json,
     build_tap_adaptive_card,
+    build_tap_adaptive_card_copy_study_variants,
     build_teams_graph_adaptive_message_body,
     is_synthetic_tap_card_test_bundle,
     synthetic_tap_card_test_credentials,
@@ -114,6 +118,8 @@ def test_adaptive_card_schema_and_graph_attachment_body() -> None:
     card = build_tap_adaptive_card((_tap(),))
     assert card["type"] == "AdaptiveCard"
     assert card["version"] == ADAPTIVE_CARD_VERSION
+    assert card["version"] == "1.5"
+    assert "actions" not in card
     body = build_teams_graph_adaptive_message_body(card)
     assert body["body"]["contentType"] == "html"
     assert f'id="{TAP_ADAPTIVE_CARD_ATTACHMENT_ID}"' in str(body["body"]["content"])
@@ -124,26 +130,77 @@ def test_adaptive_card_schema_and_graph_attachment_body() -> None:
     assert parsed["type"] == "AdaptiveCard"
 
 
+def test_production_default_uses_bordered_monospace_textblock() -> None:
+    assert DEFAULT_TAP_CREDENTIAL_DISPLAY is TapAdaptiveCardCredentialDisplay.TEXT_BLOCK
+    card = build_tap_adaptive_card((_tap(),))
+    serialized = json.dumps(card)
+    assert "isReadOnly" not in serialized
+    assert "Input.Text" not in serialized
+    account = next(
+        block
+        for block in card["body"]
+        if block.get("type") == "Container"
+        and block.get("id") == "Mono365TapAccount1"
+    )
+    credential_boxes = [
+        item
+        for item in account["items"]
+        if item.get("type") == "Container"
+        and item.get("showBorder") is True
+        and any(
+            sub.get("type") == "TextBlock" and sub.get("text") == REAL_TAP
+            for sub in item.get("items", [])
+        )
+    ]
+    assert len(credential_boxes) == 1
+    assert card["body"][0]["text"] == "🔐 Mono365"
+    assert card["body"][1]["text"] == "Temporary Access Pass"
+
+
+def test_copy_study_variants_use_distinct_credential_elements() -> None:
+    bundle = (
+        _tap(secret="TAP-AAA", upn="a@contoso.com", name="Adele Vance"),
+        _tap(secret="TAP-BBB", upn="b@contoso.com", name="Alex Wilber"),
+    )
+    variants = build_tap_adaptive_card_copy_study_variants(bundle)
+    assert set(variants) == {
+        "variant_a_codeblock_plaintext",
+        "variant_b_input_text_readonly",
+        "variant_c_textblock_monospace",
+    }
+
+    def first_container(card: dict) -> dict:
+        return next(
+            block for block in card["body"] if block.get("type") == "Container"
+        )
+
+    code_items = first_container(variants["variant_a_codeblock_plaintext"])["items"]
+    assert any(item.get("type") == "CodeBlock" for item in code_items)
+    assert any(
+        item.get("type") == "CodeBlock" and item.get("language") == "PlainText"
+        for item in code_items
+    )
+
+    input_items = first_container(variants["variant_b_input_text_readonly"])["items"]
+    input_field = next(item for item in input_items if item.get("type") == "Input.Text")
+    assert input_field.get("value") == "TAP-AAA"
+    assert "isReadOnly" not in json.dumps(input_field)
+
+    text_items = first_container(variants["variant_c_textblock_monospace"])["items"]
+    assert any(
+        item.get("type") == "Container"
+        and item.get("showBorder") is True
+        and any(
+            sub.get("text") == "TAP-AAA" for sub in item.get("items", [])
+        )
+        for item in text_items
+    )
+    for card in variants.values():
+        assert "actions" not in card
+
+
 def _recipient_section_json(card: dict, *, recipient_index: int) -> str:
-    body = card["body"]
-    start: int | None = None
-    for index, block in enumerate(body):
-        text = block.get("text")
-        if isinstance(text, str) and text.startswith(f"{recipient_index} · "):
-            start = index
-            break
-    if start is None:
-        raise AssertionError(f"Missing section heading for recipient {recipient_index}")
-    end = len(body)
-    for index in range(start + 1, len(body)):
-        text = body[index].get("text")
-        if text == "Confidential credential — do not forward.":
-            end = index
-            break
-        if isinstance(text, str) and text[:1].isdigit() and " · " in text:
-            end = index
-            break
-    return json.dumps(body[start:end])
+    return account_section_json(card, recipient_index=recipient_index)
 
 
 def test_tap_value_and_upn_preserved_in_card() -> None:
@@ -163,14 +220,19 @@ def test_recipient_headings_numbered_with_middle_dot() -> None:
             _tap(secret="TAP-BBB", upn="b@contoso.com", name="Alex Wilber"),
         )
     )
-    headings = [
-        block["text"]
-        for block in card["body"]
-        if block.get("type") == "TextBlock"
-        and block.get("weight") == "Bolder"
-        and isinstance(block.get("text"), str)
-        and " · " in block["text"]
-    ]
+    headings = []
+    for block in card["body"]:
+        if block.get("type") != "Container":
+            continue
+        for item in block.get("items", []):
+            text = item.get("text")
+            if (
+                item.get("type") == "TextBlock"
+                and item.get("weight") == "Bolder"
+                and isinstance(text, str)
+                and " · " in text
+            ):
+                headings.append(text)
     assert headings == ["1 · Adele Vance", "2 · Alex Wilber"]
 
 
@@ -375,6 +437,10 @@ def test_teams_integration_dialog_exposes_synthetic_card_test(qapp) -> None:
     service._auth = MagicMock()
     dialog = TeamsIntegrationTestDialog(TeamsIntegrationController(service), _session())
     assert dialog._synthetic_card_test.text() == "Send synthetic Adaptive Card test…"
+    assert (
+        dialog._synthetic_codeblock_test.text()
+        == "Send synthetic native TAP message test…"
+    )
     assert not dialog._synthetic_card_test.isEnabled()
     dialog.close()
 

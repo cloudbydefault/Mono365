@@ -1,102 +1,152 @@
 {
-  "_mockup_notice": "Local JSON preview only — not proof of Microsoft Teams rendering.",
+  "_mockup_notice": "updated",
   "adaptiveCard": {
     "type": "AdaptiveCard",
     "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
-    "version": "1.2",
+    "version": "1.5",
     "body": [
       {
         "type": "TextBlock",
-        "text": "🔐 Temporary Access Pass",
+        "text": "Mono365",
         "weight": "Bolder",
         "size": "Large",
         "wrap": true
       },
       {
         "type": "TextBlock",
-        "text": "MONO365 · SECURE ONBOARDING",
+        "text": "Temporary Access Pass",
         "isSubtle": true,
         "spacing": "None",
         "wrap": true
       },
       {
         "type": "TextBlock",
-        "text": " ",
-        "separator": true,
-        "spacing": "Medium"
-      },
-      {
-        "type": "TextBlock",
-        "text": "1 · Synthetic Card Test User",
-        "weight": "Bolder",
+        "text": "Each section below belongs to one account. Copy only the pass shown in that account's box.",
+        "isSubtle": true,
+        "spacing": "Small",
         "wrap": true
       },
       {
-        "type": "FactSet",
-        "facts": [
+        "type": "Container",
+        "id": "Mono365TapAccount1",
+        "style": "emphasis",
+        "showBorder": true,
+        "spacing": "Medium",
+        "items": [
           {
-            "title": "Account",
-            "value": "Synthetic Card Test User"
+            "type": "TextBlock",
+            "text": "1 \u00b7 Synthetic Card Test User",
+            "weight": "Bolder",
+            "wrap": true
           },
           {
-            "title": "UPN",
-            "value": "synthetic.card.test@example.test"
+            "type": "ColumnSet",
+            "spacing": "Small",
+            "columns": [
+              {
+                "type": "Column",
+                "width": "stretch",
+                "items": [
+                  {
+                    "type": "TextBlock",
+                    "text": "UPN\nsynthetic.card.test@example.test",
+                    "wrap": true,
+                    "isSubtle": true,
+                    "size": "Small"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "TextBlock",
+            "text": "Temporary Access Pass",
+            "weight": "Bolder",
+            "spacing": "Small",
+            "wrap": true
+          },
+          {
+            "type": "Container",
+            "style": "emphasis",
+            "showBorder": true,
+            "spacing": "Small",
+            "items": [
+              {
+                "type": "TextBlock",
+                "text": "SYNTH-CARD-TEST-0001",
+                "fontType": "Monospace",
+                "weight": "Bolder",
+                "color": "Accent",
+                "wrap": true
+              }
+            ]
+          },
+          {
+            "type": "TextBlock",
+            "text": "Select the pass text to copy.",
+            "isSubtle": true,
+            "spacing": "None",
+            "wrap": true,
+            "size": "Small"
+          },
+          {
+            "type": "ColumnSet",
+            "spacing": "Small",
+            "separator": true,
+            "columns": [
+              {
+                "type": "Column",
+                "width": "stretch",
+                "items": [
+                  {
+                    "type": "TextBlock",
+                    "text": "Valid from\n2026-11-03 21:24 UTC",
+                    "wrap": true,
+                    "isSubtle": true,
+                    "size": "Small"
+                  }
+                ]
+              },
+              {
+                "type": "Column",
+                "width": "stretch",
+                "items": [
+                  {
+                    "type": "TextBlock",
+                    "text": "Expires\n2026-11-03 23:24 UTC",
+                    "wrap": true,
+                    "isSubtle": true,
+                    "size": "Small"
+                  }
+                ]
+              },
+              {
+                "type": "Column",
+                "width": "auto",
+                "items": [
+                  {
+                    "type": "TextBlock",
+                    "text": "One-time\nYes",
+                    "wrap": true,
+                    "isSubtle": true,
+                    "size": "Small"
+                  }
+                ]
+              }
+            ]
           }
         ]
       },
       {
         "type": "TextBlock",
-        "text": "Credential",
-        "weight": "Bolder",
+        "text": "Confidential \u2014 do not forward or share outside the intended recipient.",
+        "isSubtle": true,
+        "wrap": true,
         "spacing": "Medium"
       },
       {
         "type": "TextBlock",
-        "text": "SYNTH-CARD-TEST-0001",
-        "fontType": "Monospace",
-        "weight": "Bolder",
-        "color": "Accent",
-        "wrap": true,
-        "spacing": "Small"
-      },
-      {
-        "type": "FactSet",
-        "spacing": "Medium",
-        "facts": [
-          {
-            "title": "Valid from",
-            "value": "2026-10-31 14:01 UTC"
-          },
-          {
-            "title": "Expiration",
-            "value": "2026-10-31 16:01 UTC"
-          },
-          {
-            "title": "Timezone",
-            "value": "UTC (display)"
-          },
-          {
-            "title": "One-time use",
-            "value": "Yes"
-          }
-        ]
-      },
-      {
-        "type": "TextBlock",
-        "text": " ",
-        "separator": true,
-        "spacing": "Large"
-      },
-      {
-        "type": "TextBlock",
-        "text": "Confidential credential — do not forward.",
-        "isSubtle": true,
-        "wrap": true,
-        "spacing": "Small"
-      },
-      {
-        "type": "TextBlock",
-        "text": "This message may be removed after TAP expiration.",
+        "text": "Passes expire at the time shown. This chat message may be removed afterward.",
         "isSubtle": true,
         "wrap": true,
         "spacing": "None"

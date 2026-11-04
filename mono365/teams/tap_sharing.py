@@ -23,8 +23,19 @@ from mono365.teams.tap_card import (
     TapAdaptiveCardError,
     build_tap_adaptive_card,
     build_teams_graph_adaptive_message_body,
+    is_synthetic_tap_card_test_bundle,
+    is_synthetic_tap_hybrid_two_account_test_bundle,
     synthetic_tap_card_test_credentials,
+    synthetic_tap_card_two_account_test_credentials,
     validate_tap_card_graph_payload_size,
+)
+from mono365.teams.tap_graph_message import (
+    TapGraphHtmlMessageError,
+    build_tap_graph_html_message_body,
+)
+from mono365.teams.tap_hybrid_message import (
+    TapHybridMessageError,
+    build_tap_hybrid_graph_message_body,
 )
 from mono365.teams.tap_message import format_tap_teams_message
 from mono365.teams.tap_presentation import TapTeamsPresentationFormat
@@ -98,6 +109,10 @@ def send_tap_share_message(
     def deliver() -> TeamsGraphMessageResult:
         if presentation_format is TapTeamsPresentationFormat.RICH_ADAPTIVE_CARD:
             return _send_adaptive_card_message(client, destination, taps)
+        if presentation_format is TapTeamsPresentationFormat.NATIVE_GRAPH_HTML:
+            return _send_graph_html_message(client, destination, taps)
+        if presentation_format is TapTeamsPresentationFormat.HYBRID_ADAPTIVE_CARD_COPY:
+            return _send_hybrid_message(client, destination, taps)
         content = format_tap_teams_message(taps)
         return client.send_teams_chat_text_message(destination, content=content)
 
@@ -126,6 +141,10 @@ def send_synthetic_tap_adaptive_card_test_message(
         )
     _prepare_verified_destination(client, destination, session)
     synthetic = synthetic_tap_card_test_credentials()
+    if not is_synthetic_tap_card_test_bundle(synthetic):
+        raise TeamsDestinationSessionError(
+            "Synthetic Adaptive Card test credentials are misconfigured."
+        )
 
     def deliver() -> TeamsGraphMessageResult:
         return _send_adaptive_card_message(client, destination, synthetic)
@@ -136,6 +155,122 @@ def send_synthetic_tap_adaptive_card_test_message(
         graph_result=graph_result,
         delivery_note=(
             "Synthetic Adaptive Card test accepted by Microsoft Graph (HTTP 201). "
+            "No real TAP credentials were transmitted."
+        ),
+        tap_count=0,
+    )
+
+
+def send_synthetic_tap_graph_codeblock_test_message(
+    client: TeamsGraphClient,
+    destination: TeamsDestination,
+    session: GraphSession,
+) -> TeamsTapShareSendResult:
+    """Send the synthetic native Graph HTML TAP layout (Settings experiment)."""
+
+    return send_synthetic_tap_native_graph_message_test_message(
+        client,
+        destination,
+        session,
+    )
+
+
+def send_synthetic_tap_native_graph_message_test_message(
+    client: TeamsGraphClient,
+    destination: TeamsDestination,
+    session: GraphSession,
+) -> TeamsTapShareSendResult:
+    """Send synthetic native Graph HTML TAP message for Teams layout validation."""
+
+    if destination.kind is not TeamsDestinationKind.VERIFIED_COWORKER_ONE_TO_ONE:
+        raise TeamsDestinationSessionError(
+            "Synthetic native Graph HTML tests require a verified one-to-one coworker chat."
+        )
+    _prepare_verified_destination(client, destination, session)
+    synthetic = synthetic_tap_card_test_credentials()
+    if not is_synthetic_tap_card_test_bundle(synthetic):
+        raise TeamsDestinationSessionError(
+            "Synthetic native Graph HTML test credentials are misconfigured."
+        )
+
+    def deliver() -> TeamsGraphMessageResult:
+        return _send_graph_html_message(client, destination, synthetic)
+
+    graph_result = _post_with_delivery_safety(deliver)
+    return TeamsTapShareSendResult(
+        destination=destination,
+        graph_result=graph_result,
+        delivery_note=(
+            "Synthetic native Graph HTML TAP message accepted by Microsoft Graph (HTTP 201). "
+            "Confirm native Copy on each code block in Teams. "
+            "No real TAP credentials were transmitted."
+        ),
+        tap_count=0,
+    )
+
+
+def send_synthetic_tap_hybrid_card_copy_test_message(
+    client: TeamsGraphClient,
+    destination: TeamsDestination,
+    session: GraphSession,
+) -> TeamsTapShareSendResult:
+    """Send synthetic Adaptive Card + native codeblock hybrid (Settings experiment)."""
+
+    if destination.kind is not TeamsDestinationKind.VERIFIED_COWORKER_ONE_TO_ONE:
+        raise TeamsDestinationSessionError(
+            "Synthetic hybrid tests require a verified one-to-one coworker chat."
+        )
+    _prepare_verified_destination(client, destination, session)
+    synthetic = synthetic_tap_card_test_credentials()
+    if not is_synthetic_tap_card_test_bundle(synthetic):
+        raise TeamsDestinationSessionError(
+            "Synthetic hybrid test credentials are misconfigured."
+        )
+
+    def deliver() -> TeamsGraphMessageResult:
+        return _send_hybrid_message(client, destination, synthetic)
+
+    graph_result = _post_with_delivery_safety(deliver)
+    return TeamsTapShareSendResult(
+        destination=destination,
+        graph_result=graph_result,
+        delivery_note=(
+            "Synthetic hybrid TAP message accepted by Microsoft Graph (HTTP 201). "
+            "Confirm Adaptive Card layout and native Copy on the credential block. "
+            "No real TAP credentials were transmitted."
+        ),
+        tap_count=0,
+    )
+
+
+def send_synthetic_tap_hybrid_two_account_test_message(
+    client: TeamsGraphClient,
+    destination: TeamsDestination,
+    session: GraphSession,
+) -> TeamsTapShareSendResult:
+    """Send two-account synthetic hybrid message for pairing validation."""
+
+    if destination.kind is not TeamsDestinationKind.VERIFIED_COWORKER_ONE_TO_ONE:
+        raise TeamsDestinationSessionError(
+            "Synthetic hybrid two-account tests require a verified one-to-one coworker chat."
+        )
+    _prepare_verified_destination(client, destination, session)
+    synthetic = synthetic_tap_card_two_account_test_credentials()
+    if not is_synthetic_tap_hybrid_two_account_test_bundle(synthetic):
+        raise TeamsDestinationSessionError(
+            "Synthetic hybrid two-account test credentials are misconfigured."
+        )
+
+    def deliver() -> TeamsGraphMessageResult:
+        return _send_hybrid_message(client, destination, synthetic)
+
+    graph_result = _post_with_delivery_safety(deliver)
+    return TeamsTapShareSendResult(
+        destination=destination,
+        graph_result=graph_result,
+        delivery_note=(
+            "Synthetic two-account hybrid TAP message accepted by Microsoft Graph (HTTP 201). "
+            "Confirm each numbered Copy block matches its account on the card. "
             "No real TAP credentials were transmitted."
         ),
         tap_count=0,
@@ -158,6 +293,30 @@ def _prepare_verified_destination(
         destination,
         operator_object_id=operator_id,
     )
+
+
+def _send_graph_html_message(
+    client: TeamsGraphClient,
+    destination: TeamsDestination,
+    credentials: tuple[EphemeralCredential, ...],
+) -> TeamsGraphMessageResult:
+    try:
+        body = build_tap_graph_html_message_body(credentials)
+    except TapGraphHtmlMessageError as error:
+        raise TeamsDestinationSessionError(str(error)) from error
+    return client.send_teams_chat_message_body(destination, body=body)
+
+
+def _send_hybrid_message(
+    client: TeamsGraphClient,
+    destination: TeamsDestination,
+    credentials: tuple[EphemeralCredential, ...],
+) -> TeamsGraphMessageResult:
+    try:
+        body = build_tap_hybrid_graph_message_body(credentials)
+    except TapHybridMessageError as error:
+        raise TeamsDestinationSessionError(str(error)) from error
+    return client.send_teams_chat_message_body(destination, body=body)
 
 
 def _send_adaptive_card_message(
@@ -209,5 +368,9 @@ def _post_with_delivery_safety(
 __all__ = [
     "TeamsTapShareSendResult",
     "send_synthetic_tap_adaptive_card_test_message",
+    "send_synthetic_tap_graph_codeblock_test_message",
+    "send_synthetic_tap_hybrid_card_copy_test_message",
+    "send_synthetic_tap_hybrid_two_account_test_message",
+    "send_synthetic_tap_native_graph_message_test_message",
     "send_tap_share_message",
 ]
