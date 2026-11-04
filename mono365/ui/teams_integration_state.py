@@ -27,6 +27,7 @@ from mono365.teams.tap_sharing import (
     TeamsTapShareSendResult,
     send_synthetic_tap_adaptive_card_test_message,
     send_synthetic_tap_graph_codeblock_test_message,
+    send_synthetic_tap_hybrid_card_copy_test_message,
 )
 
 
@@ -263,6 +264,34 @@ class TeamsIntegrationController(QObject):
         self._send_in_flight = True
         worker = _TeamsWorker(
             lambda: send_synthetic_tap_graph_codeblock_test_message(
+                TeamsGraphClient(auth),
+                destination,
+                session,
+            ),
+            session_generation=generation,
+        )
+        worker.signals.completed.connect(self._synthetic_card_test_done)
+        worker.signals.failed.connect(self._send_failed)
+        self._workers.add(worker)
+        self._pool.start(worker)
+
+    def send_synthetic_hybrid_card_copy_test(self) -> None:
+        if self._send_in_flight:
+            raise ValueError("A Teams send is already in progress.")
+        destination = self._destination
+        if destination is None:
+            raise ValueError("Discover a verified destination before sending.")
+        session = self._require_session()
+        try:
+            destination_matches_session(destination, session)
+        except TeamsDestinationSessionError as error:
+            self._destination = None
+            raise ValueError(str(error)) from error
+        auth = self._require_auth()
+        generation = self._service.generation
+        self._send_in_flight = True
+        worker = _TeamsWorker(
+            lambda: send_synthetic_tap_hybrid_card_copy_test_message(
                 TeamsGraphClient(auth),
                 destination,
                 session,

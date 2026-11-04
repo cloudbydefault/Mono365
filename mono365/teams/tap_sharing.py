@@ -31,6 +31,10 @@ from mono365.teams.tap_graph_message import (
     TapGraphHtmlMessageError,
     build_tap_graph_html_message_body,
 )
+from mono365.teams.tap_hybrid_message import (
+    TapHybridMessageError,
+    build_tap_hybrid_graph_message_body,
+)
 from mono365.teams.tap_message import format_tap_teams_message
 from mono365.teams.tap_presentation import TapTeamsPresentationFormat
 from mono365.teams.tap_sharing_policy import require_real_tap_teams_transmission_allowed
@@ -201,6 +205,40 @@ def send_synthetic_tap_native_graph_message_test_message(
     )
 
 
+def send_synthetic_tap_hybrid_card_copy_test_message(
+    client: TeamsGraphClient,
+    destination: TeamsDestination,
+    session: GraphSession,
+) -> TeamsTapShareSendResult:
+    """Send synthetic Adaptive Card + native codeblock hybrid (Settings experiment)."""
+
+    if destination.kind is not TeamsDestinationKind.VERIFIED_COWORKER_ONE_TO_ONE:
+        raise TeamsDestinationSessionError(
+            "Synthetic hybrid tests require a verified one-to-one coworker chat."
+        )
+    _prepare_verified_destination(client, destination, session)
+    synthetic = synthetic_tap_card_test_credentials()
+    if not is_synthetic_tap_card_test_bundle(synthetic):
+        raise TeamsDestinationSessionError(
+            "Synthetic hybrid test credentials are misconfigured."
+        )
+
+    def deliver() -> TeamsGraphMessageResult:
+        return _send_hybrid_message(client, destination, synthetic)
+
+    graph_result = _post_with_delivery_safety(deliver)
+    return TeamsTapShareSendResult(
+        destination=destination,
+        graph_result=graph_result,
+        delivery_note=(
+            "Synthetic hybrid TAP message accepted by Microsoft Graph (HTTP 201). "
+            "Confirm Adaptive Card layout and native Copy on the credential block. "
+            "No real TAP credentials were transmitted."
+        ),
+        tap_count=0,
+    )
+
+
 def _prepare_verified_destination(
     client: TeamsGraphClient,
     destination: TeamsDestination,
@@ -227,6 +265,18 @@ def _send_graph_html_message(
     try:
         body = build_tap_graph_html_message_body(credentials)
     except TapGraphHtmlMessageError as error:
+        raise TeamsDestinationSessionError(str(error)) from error
+    return client.send_teams_chat_message_body(destination, body=body)
+
+
+def _send_hybrid_message(
+    client: TeamsGraphClient,
+    destination: TeamsDestination,
+    credentials: tuple[EphemeralCredential, ...],
+) -> TeamsGraphMessageResult:
+    try:
+        body = build_tap_hybrid_graph_message_body(credentials)
+    except TapHybridMessageError as error:
         raise TeamsDestinationSessionError(str(error)) from error
     return client.send_teams_chat_message_body(destination, body=body)
 
@@ -281,6 +331,7 @@ __all__ = [
     "TeamsTapShareSendResult",
     "send_synthetic_tap_adaptive_card_test_message",
     "send_synthetic_tap_graph_codeblock_test_message",
+    "send_synthetic_tap_hybrid_card_copy_test_message",
     "send_synthetic_tap_native_graph_message_test_message",
     "send_tap_share_message",
 ]

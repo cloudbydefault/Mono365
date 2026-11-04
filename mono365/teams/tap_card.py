@@ -27,6 +27,7 @@ class TapAdaptiveCardCredentialDisplay(str, Enum):
     CODE_BLOCK = "code_block"
     INPUT_TEXT = "input_text"
     TEXT_BLOCK = "text_block"
+    EXTERNAL_NATIVE_CODEBLOCK = "external_native_codeblock"
 
 
 # Production: bordered monospace TextBlock (non-editable, schema-valid, selectable in Teams).
@@ -116,10 +117,7 @@ def build_tap_adaptive_card(
         },
         {
             "type": "TextBlock",
-            "text": (
-                "Each section below belongs to one account. Copy only the pass "
-                "shown in that account's box."
-            ),
+            "text": _card_intro_text(credential_display),
             "isSubtle": True,
             "spacing": "Small",
             "wrap": True,
@@ -257,7 +255,9 @@ def _account_container(
 ) -> dict[str, Any]:
     display_name = _card_text(item.target_display_name or "—")
     upn = _card_text(item.target_upn or "—")
-    tap = _exact_tap_secret(item.secret_value)
+    tap: str | None = None
+    if credential_display is not TapAdaptiveCardCredentialDisplay.EXTERNAL_NATIVE_CODEBLOCK:
+        tap = _exact_tap_secret(item.secret_value)
     valid_from = (
         format_datetime_for_display(item.starts_at)
         if item.starts_at is not None
@@ -281,6 +281,7 @@ def _account_container(
             "type": "ColumnSet",
             "spacing": "Small",
             "columns": [
+                _column_block(f"Account\n{display_name}", width="stretch"),
                 _column_block(f"UPN\n{upn}", width="stretch"),
             ],
         },
@@ -335,11 +336,27 @@ def _column_block(text: str, *, width: str) -> dict[str, Any]:
 
 
 def _credential_display_blocks(
-    tap: str,
+    tap: str | None,
     *,
     index: int,
     credential_display: TapAdaptiveCardCredentialDisplay,
 ) -> list[dict[str, Any]]:
+    if credential_display is TapAdaptiveCardCredentialDisplay.EXTERNAL_NATIVE_CODEBLOCK:
+        return [
+            _credential_external_placeholder_container(),
+            {
+                "type": "TextBlock",
+                "text": (
+                    "The pass appears below this card with a Teams Copy control."
+                ),
+                "isSubtle": True,
+                "spacing": "None",
+                "wrap": True,
+                "size": "Small",
+            },
+        ]
+    if tap is None:
+        raise TapAdaptiveCardError("Credential value is required for this card display mode.")
     if credential_display is TapAdaptiveCardCredentialDisplay.CODE_BLOCK:
         return [
             {
@@ -380,6 +397,40 @@ def _credential_display_blocks(
             "size": "Small",
         },
     ]
+
+
+def _credential_external_placeholder_container() -> dict[str, Any]:
+    """Visual credential box without the secret (paired Graph HTML codeblock)."""
+
+    return {
+        "type": "Container",
+        "style": "emphasis",
+        "showBorder": True,
+        "spacing": "Small",
+        "items": [
+            {
+                "type": "TextBlock",
+                "text": "················",
+                "fontType": "Monospace",
+                "isSubtle": True,
+                "wrap": True,
+            }
+        ],
+    }
+
+
+def _card_intro_text(
+    credential_display: TapAdaptiveCardCredentialDisplay,
+) -> str:
+    if credential_display is TapAdaptiveCardCredentialDisplay.EXTERNAL_NATIVE_CODEBLOCK:
+        return (
+            "Each section below belongs to one account. Use Copy on the matching "
+            "credential shown below this card."
+        )
+    return (
+        "Each section below belongs to one account. Copy only the pass "
+        "shown in that account's box."
+    )
 
 
 def _credential_value_container(tap: str) -> dict[str, Any]:

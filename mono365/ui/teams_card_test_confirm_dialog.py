@@ -357,6 +357,20 @@ class TeamsCardTestConfirmDialog(QDialog):
                 "No real Temporary Access Pass values will be transmitted."
             )
             send_label = "Send native TAP test"
+        elif test_kind == "hybrid_card_copy":
+            window_title = "Send hybrid card + Copy test"
+            heading = "Send hybrid card + Copy test"
+            subtitle = (
+                "Adaptive Card layout without embedded pass; credential in native "
+                "Graph HTML with Copy."
+            )
+            security = (
+                "Synthetic test only\n"
+                "Uses SYNTH-CARD-TEST-* once in a native code block only. "
+                "The Adaptive Card JSON does not contain the pass. "
+                "No real Temporary Access Pass values will be transmitted."
+            )
+            send_label = "Send hybrid test"
         else:
             window_title = "Send Teams test card"
             heading = "Send Teams test card"
