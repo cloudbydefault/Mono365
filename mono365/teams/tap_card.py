@@ -19,6 +19,10 @@ MAX_TAP_CARD_GRAPH_PAYLOAD_BYTES = 28_000
 
 _SYNTHETIC_TAP_PREFIX = "SYNTH-CARD-TEST-"
 _ACCOUNT_CONTAINER_ID_PREFIX = "Mono365TapAccount"
+_CARD_TITLE_TEXT = "🔐 Mono365"
+_EXTERNAL_COPY_INSTRUCTION = (
+    "Copy the Temporary Access Pass from the code block immediately below this card."
+)
 
 
 class TapAdaptiveCardCredentialDisplay(str, Enum):
@@ -101,20 +105,7 @@ def build_tap_adaptive_card(
         )
 
     body: list[dict[str, Any]] = [
-        {
-            "type": "TextBlock",
-            "text": "Mono365",
-            "weight": "Bolder",
-            "size": "Large",
-            "wrap": True,
-        },
-        {
-            "type": "TextBlock",
-            "text": "Temporary Access Pass",
-            "isSubtle": True,
-            "spacing": "None",
-            "wrap": True,
-        },
+        *_card_header_blocks(),
         {
             "type": "TextBlock",
             "text": _card_intro_text(credential_display),
@@ -282,6 +273,12 @@ def _account_container(
             "spacing": "Small",
             "columns": [
                 _column_block(f"Account\n{display_name}", width="stretch"),
+            ],
+        },
+        {
+            "type": "ColumnSet",
+            "spacing": "None",
+            "columns": [
                 _column_block(f"UPN\n{upn}", width="stretch"),
             ],
         },
@@ -343,14 +340,11 @@ def _credential_display_blocks(
 ) -> list[dict[str, Any]]:
     if credential_display is TapAdaptiveCardCredentialDisplay.EXTERNAL_NATIVE_CODEBLOCK:
         return [
-            _credential_external_placeholder_container(),
             {
                 "type": "TextBlock",
-                "text": (
-                    "The pass appears below this card with a Teams Copy control."
-                ),
+                "text": _EXTERNAL_COPY_INSTRUCTION,
                 "isSubtle": True,
-                "spacing": "None",
+                "spacing": "Small",
                 "wrap": True,
                 "size": "Small",
             },
@@ -399,34 +393,30 @@ def _credential_display_blocks(
     ]
 
 
-def _credential_external_placeholder_container() -> dict[str, Any]:
-    """Visual credential box without the secret (paired Graph HTML codeblock)."""
-
-    return {
-        "type": "Container",
-        "style": "emphasis",
-        "showBorder": True,
-        "spacing": "Small",
-        "items": [
-            {
-                "type": "TextBlock",
-                "text": "················",
-                "fontType": "Monospace",
-                "isSubtle": True,
-                "wrap": True,
-            }
-        ],
-    }
+def _card_header_blocks() -> list[dict[str, Any]]:
+    return [
+        {
+            "type": "TextBlock",
+            "text": _CARD_TITLE_TEXT,
+            "weight": "Bolder",
+            "size": "Large",
+            "wrap": True,
+        },
+        {
+            "type": "TextBlock",
+            "text": "Temporary Access Pass",
+            "isSubtle": True,
+            "spacing": "None",
+            "wrap": True,
+        },
+    ]
 
 
 def _card_intro_text(
     credential_display: TapAdaptiveCardCredentialDisplay,
 ) -> str:
     if credential_display is TapAdaptiveCardCredentialDisplay.EXTERNAL_NATIVE_CODEBLOCK:
-        return (
-            "Each section below belongs to one account. Use Copy on the matching "
-            "credential shown below this card."
-        )
+        return "Each section below belongs to one account."
     return (
         "Each section below belongs to one account. Copy only the pass "
         "shown in that account's box."

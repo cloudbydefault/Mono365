@@ -153,7 +153,7 @@ def test_production_default_uses_bordered_monospace_textblock() -> None:
         )
     ]
     assert len(credential_boxes) == 1
-    assert card["body"][0]["text"] == "Mono365"
+    assert card["body"][0]["text"] == "🔐 Mono365"
     assert card["body"][1]["text"] == "Temporary Access Pass"
 
 

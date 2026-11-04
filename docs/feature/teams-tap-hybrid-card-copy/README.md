@@ -2,7 +2,7 @@
 
 One Microsoft Graph `chatMessage` combines:
 
-1. **Adaptive Card attachment** — full Mono365 TAP panel (emphasis containers, Account/UPN rows, validity columns, footer). Credential **values are not** in the card JSON; a placeholder box marks where the pass appears.
+1. **Adaptive Card attachment** — full Mono365 TAP panel (🔐 header, emphasis containers, full-width Account and UPN rows, validity columns, footer). Credential **values are not** in the card JSON; a subtle line directs operators to the native code block below.
 2. **Native Graph HTML `<codeblock>`** — exact `SYNTH-CARD-TEST-*` with Teams **Copy** (credential appears **once** in the payload).
 
 ## Settings test

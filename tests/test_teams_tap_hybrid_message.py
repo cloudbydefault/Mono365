@@ -78,10 +78,15 @@ def test_hybrid_card_uses_external_credential_display() -> None:
     body = build_tap_hybrid_graph_message_body(bundle)
     card = json.loads(str(body["attachments"][0]["content"]))
     card_text = json.dumps(card)
-    assert "Mono365" in card_text
-    assert "Temporary Access Pass" in card_text
+    assert card["body"][0]["text"] == "🔐 Mono365"
+    assert card["body"][1]["text"] == "Temporary Access Pass"
     assert "Account\\n" in card_text or "Account\n" in card_text
-    assert "Shown below with Copy" in card_text or "Teams Copy" in card_text
+    assert (
+        "Copy the Temporary Access Pass from the code block immediately below this card."
+        in card_text
+    )
+    assert "····" not in card_text
+    assert "Shown below with Copy" not in card_text
 
 
 def test_hybrid_placement_after_attachment_default() -> None:
