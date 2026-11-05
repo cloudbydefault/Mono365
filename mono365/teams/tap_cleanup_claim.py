@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from enum import Enum
+from uuid import uuid4
 
 from mono365.graph.models import GraphSession
-from mono365.teams.tap_cleanup_models import TapCleanupStatus, TapMessageCleanupRecord
+from mono365.teams.tap_cleanup_models import (
+    TapCleanupErrorCategory,
+    TapCleanupStatus,
+    TapMessageCleanupRecord,
+)
 from mono365.teams.tap_cleanup_slots import canonical_tap_slots_digest
 from mono365.teams.tap_cleanup_store import TapMessageCleanupStore
 
@@ -30,6 +35,7 @@ class TapCleanupClaimOutcome(str, Enum):
     ALREADY_COMPLETED = "already_completed"
     REJECTED = "rejected"
     STALE = "stale"
+    IN_PROGRESS = "in_progress"
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,6 +50,8 @@ class TapCleanupExecutionSnapshot:
     cleanup_due_at: datetime
     retry_not_before: datetime | None
     tap_slots_digest: str
+    active_claim_token: str | None
+    claim_started_at: datetime | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,6 +75,8 @@ def execution_snapshot_from_record(
         cleanup_due_at=record.cleanup_due_at,
         retry_not_before=record.retry_not_before,
         tap_slots_digest=canonical_tap_slots_digest(record.tap_slots),
+        active_claim_token=record.active_claim_token,
+        claim_started_at=record.claim_started_at,
     )
 
 
@@ -86,7 +96,57 @@ def record_matches_execution_snapshot(
         == snapshot.cleanup_due_at.astimezone(timezone.utc)
         and _optional_instant_equal(record.retry_not_before, snapshot.retry_not_before)
         and canonical_tap_slots_digest(record.tap_slots) == snapshot.tap_slots_digest
+        and (record.active_claim_token or None) == snapshot.active_claim_token
+        and _optional_instant_equal(record.claim_started_at, snapshot.claim_started_at)
     )
+
+
+def reconcile_orphaned_in_progress_claims(
+    store: TapMessageCleanupStore,
+    *,
+    now: datetime,
+    minimum_age: timedelta = timedelta(0),
+) -> int:
+    pending = 0
+    for record in store.load_records():
+        if record.status is not TapCleanupStatus.IN_PROGRESS:
+            continue
+        started = record.claim_started_at
+        if started is not None and now - started.astimezone(timezone.utc) < minimum_age:
+            continue
+        pending += 1
+    if pending == 0:
+        return 0
+
+    reconciled = 0
+
+    def mutate(
+        records: tuple[TapMessageCleanupRecord, ...],
+    ) -> tuple[TapMessageCleanupRecord, ...]:
+        nonlocal reconciled
+        updated: list[TapMessageCleanupRecord] = []
+        for record in records:
+            if record.status is not TapCleanupStatus.IN_PROGRESS:
+                updated.append(record)
+                continue
+            started = record.claim_started_at
+            if started is not None and now - started.astimezone(timezone.utc) < minimum_age:
+                updated.append(record)
+                continue
+            reconciled += 1
+            updated.append(
+                replace(
+                    record,
+                    status=TapCleanupStatus.UNCERTAIN,
+                    active_claim_token=None,
+                    claim_started_at=None,
+                    last_error_category=TapCleanupErrorCategory.PERSISTENCE,
+                )
+            )
+        return tuple(updated)
+
+    store.replace_all(mutate)
+    return reconciled
 
 
 def claim_tap_message_cleanup(
@@ -141,9 +201,17 @@ def finalize_tap_message_cleanup_claim(
     *,
     record_id: str,
     claimed_attempt_count: int,
+    claim_token: str,
     session: GraphSession,
     finalize: TapMessageCleanupRecord,
 ) -> TapMessageCleanupRecord:
+    cleared = replace(
+        finalize,
+        active_claim_token=None,
+        claim_started_at=None,
+        attempt_count=claimed_attempt_count,
+    )
+
     def mutate(
         records: tuple[TapMessageCleanupRecord, ...],
     ) -> tuple[TapMessageCleanupRecord, ...]:
@@ -158,24 +226,29 @@ def finalize_tap_message_cleanup_claim(
             if existing.attempt_count != claimed_attempt_count:
                 updated.append(existing)
                 continue
-            if finalize.attempt_count != claimed_attempt_count:
-                updated.append(
-                    replace(finalize, attempt_count=claimed_attempt_count)
-                )
-            else:
-                updated.append(finalize)
+            if existing.status is not TapCleanupStatus.IN_PROGRESS:
+                updated.append(existing)
+                continue
+            if (existing.active_claim_token or "").casefold() != claim_token.casefold():
+                updated.append(existing)
+                continue
+            updated.append(cleared)
         return tuple(updated)
 
     current = store.get(record_id)
     if current is None:
-        return finalize
+        return cleared
     if not _record_matches_session(current, session):
         return current
     if current.attempt_count != claimed_attempt_count:
         return current
+    if current.status is not TapCleanupStatus.IN_PROGRESS:
+        return current
+    if (current.active_claim_token or "").casefold() != claim_token.casefold():
+        return current
     store.replace_all(mutate)
     refreshed = store.get(record_id)
-    return refreshed or finalize
+    return refreshed or cleared
 
 
 def _claim_locked_record(
@@ -190,6 +263,12 @@ def _claim_locked_record(
         return TapCleanupClaimResult(
             outcome=TapCleanupClaimOutcome.REJECTED,
             detail="Cleanup record does not belong to this tenant and operator.",
+        )
+    if record.status is TapCleanupStatus.IN_PROGRESS:
+        return TapCleanupClaimResult(
+            outcome=TapCleanupClaimOutcome.IN_PROGRESS,
+            record=record,
+            detail="A Teams message soft-delete is already in progress for this record.",
         )
     if not record_matches_execution_snapshot(record, snapshot):
         return TapCleanupClaimResult(
@@ -221,10 +300,13 @@ def _claim_locked_record(
             detail="Cleanup retry is not yet allowed.",
         )
 
+    claim_token = str(uuid4())
     claimed = replace(
         record,
-        status=TapCleanupStatus.DUE,
+        status=TapCleanupStatus.IN_PROGRESS,
         attempt_count=record.attempt_count + 1,
+        active_claim_token=claim_token,
+        claim_started_at=now.astimezone(timezone.utc),
     )
     return TapCleanupClaimResult(
         outcome=TapCleanupClaimOutcome.CLAIMED,

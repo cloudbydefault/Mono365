@@ -745,7 +745,7 @@ def test_execute_aborts_when_session_unavailable_before_delete(
 
     def resolve_live_session():
         state["calls"] += 1
-        if state["calls"] >= 2:
+        if state["calls"] >= 3:
             return None, state["generation"]
         return state["session"], state["generation"]
 
@@ -762,6 +762,52 @@ def test_execute_aborts_when_session_unavailable_before_delete(
     )
     assert deleted == []
     assert "no longer available" in (result.review.detail or "").casefold()
+
+
+def test_execute_aborts_when_tenant_switches_after_final_eligibility(
+    signed_store,
+    graph_client,
+    monkeypatch,
+) -> None:
+    record = _record(slots=(_slot(),))
+    signed_store.upsert(record)
+    monkeypatch.setattr(
+        "mono365.teams.tap_cleanup_early.get_user_tap_method",
+        lambda _c, _u, _m: _tap_method(is_usable=False),
+    )
+    deleted: list[str] = []
+
+    class _FakeTeams:
+        def soft_delete_chat_message(self, *, message_id: str, **_kwargs):
+            deleted.append(message_id)
+
+    monkeypatch.setattr(
+        "mono365.teams.tap_cleanup.TeamsGraphClient",
+        lambda _auth: _FakeTeams(),
+    )
+    original_session = _session()
+    switched = _session(tenant=OTHER_TENANT)
+    state = {"session": original_session, "generation": 1, "calls": 0}
+
+    def resolve_live_session():
+        state["calls"] += 1
+        if state["calls"] >= 3:
+            return switched, state["generation"]
+        return state["session"], state["generation"]
+
+    def resolve_live_auth():
+        return _TokenAuth()
+
+    result = execute_early_cleanup(
+        store=signed_store,
+        read_client=graph_client,
+        binding=binding_from_record(record),
+        expected_session_generation=1,
+        resolve_live_session=resolve_live_session,
+        resolve_live_auth=resolve_live_auth,
+    )
+    assert deleted == []
+    assert "tenant" in (result.review.detail or "").casefold()
 
 
 def test_load_verified_record_requires_binding_match(signed_store) -> None:

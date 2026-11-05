@@ -59,6 +59,38 @@ def _legacy_canonical_string(record: TapMessageCleanupRecord) -> str:
     )
 
 
+def _claim_canonical_suffix(record: TapMessageCleanupRecord) -> str:
+    token = (record.active_claim_token or "").casefold()
+    started = (
+        record.claim_started_at.astimezone(timezone.utc).isoformat()
+        if record.claim_started_at is not None
+        else ""
+    )
+    if not token and not started:
+        return ""
+    return "|".join((token, started))
+
+
+def _integrity_canonical_variants(record: TapMessageCleanupRecord) -> tuple[str, ...]:
+    base = _legacy_canonical_string(record)
+    slots = canonical_tap_slots_digest(record.tap_slots)
+    claim = _claim_canonical_suffix(record)
+    variants: list[str] = []
+    if slots:
+        variants.append("|".join((base, slots)))
+        if claim:
+            variants.append("|".join((base, slots, claim)))
+    elif claim:
+        variants.append("|".join((base, claim)))
+    else:
+        variants.extend((base, "|".join((base, ""))))
+    deduped: list[str] = []
+    for item in variants:
+        if item not in deduped:
+            deduped.append(item)
+    return tuple(deduped)
+
+
 def legacy_record_integrity_digest(
     record: TapMessageCleanupRecord,
     *,
@@ -92,9 +124,15 @@ def record_integrity_digest(
     *,
     key: bytes,
 ) -> str:
-    if record.tap_slots:
-        return record_integrity_digest_with_tap_slots(record, key=key)
-    return legacy_record_integrity_digest(record, key=key)
+    if (
+        not record.tap_slots
+        and record.active_claim_token is None
+        and record.claim_started_at is None
+    ):
+        return legacy_record_integrity_digest(record, key=key)
+    canonical = _integrity_canonical_variants(record)[-1]
+    digest = hmac.new(key, canonical.encode("utf-8"), hashlib.sha256).hexdigest()
+    return digest
 
 
 def verify_record_integrity(
@@ -106,14 +144,15 @@ def verify_record_integrity(
     if not isinstance(integrity, str) or not integrity.strip():
         return False
     normalized = integrity.strip().casefold()
-    if record.tap_slots:
-        expected = record_integrity_digest_with_tap_slots(record, key=key)
-        return hmac.compare_digest(expected, normalized)
-    legacy = legacy_record_integrity_digest(record, key=key)
-    if hmac.compare_digest(legacy, normalized):
-        return True
-    slots_variant = record_integrity_digest_with_tap_slots(record, key=key)
-    return hmac.compare_digest(slots_variant, normalized)
+    for canonical in _integrity_canonical_variants(record):
+        expected = hmac.new(
+            key,
+            canonical.encode("utf-8"),
+            hashlib.sha256,
+        ).hexdigest()
+        if hmac.compare_digest(expected, normalized):
+            return True
+    return False
 
 
 def _restrict_key_permissions(path: Path) -> None:

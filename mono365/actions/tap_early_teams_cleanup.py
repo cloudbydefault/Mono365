@@ -154,6 +154,10 @@ def load_verified_record_for_execution(
             "This cleanup is in an uncertain state after a prior attempt. "
             "Resolve manually before retrying."
         )
+    if record.status is TapCleanupStatus.IN_PROGRESS:
+        raise ValueError(
+            "A Teams message soft-delete is already in progress for this record."
+        )
     return record
 
 
@@ -305,10 +309,20 @@ def execute_early_cleanup(
     if not review.eligible:
         return TapEarlyCleanupExecuteResult(review=review, record=fresh)
 
+    final_context = _resolve_live_cleanup_context(
+        resolve_live_session=resolve_live_session,
+        resolve_live_auth=resolve_live_auth,
+        expected_session_generation=expected_session_generation,
+        binding=binding,
+    )
+    if isinstance(final_context, TapEarlyCleanupExecuteResult):
+        return final_context
+    final_session, final_auth = final_context
+
     updated = attempt_tap_message_cleanup(
         store=store,
-        session=live_session,
-        auth=live_auth,
+        session=final_session,
+        auth=final_auth,
         record=fresh,
         allow_before_due_at=True,
     )

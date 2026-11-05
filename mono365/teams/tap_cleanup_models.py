@@ -20,6 +20,7 @@ _CHAT_ID_PATTERN = re.compile(r"^[A-Za-z0-9@._:-]{8,512}$")
 class TapCleanupStatus(str, Enum):
     SCHEDULED = "scheduled"
     DUE = "due"
+    IN_PROGRESS = "in_progress"
     COMPLETED = "completed"
     PENDING_AUTHORIZATION = "pending_authorization"
     FAILED = "failed"
@@ -51,6 +52,8 @@ class TapMessageCleanupRecord:
     last_error_category: TapCleanupErrorCategory = TapCleanupErrorCategory.NONE
     retry_not_before: datetime | None = None
     tap_slots: tuple[TapCleanupTapSlot, ...] = ()
+    active_claim_token: str | None = None
+    claim_started_at: datetime | None = None
 
     def to_mapping(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -70,6 +73,12 @@ class TapMessageCleanupRecord:
             ).isoformat()
         if self.tap_slots:
             payload["tap_slots"] = [slot.to_mapping() for slot in self.tap_slots]
+        if self.active_claim_token is not None:
+            payload["active_claim_token"] = self.active_claim_token
+        if self.claim_started_at is not None:
+            payload["claim_started_at"] = self.claim_started_at.astimezone(
+                timezone.utc
+            ).isoformat()
         return payload
 
     @classmethod
@@ -86,6 +95,8 @@ class TapMessageCleanupRecord:
             last_error_category=_parse_error_category(values.get("last_error_category")),
             retry_not_before=_parse_optional_utc_datetime(values.get("retry_not_before")),
             tap_slots=_parse_tap_slots(values.get("tap_slots")),
+            active_claim_token=_parse_optional_uuid(values.get("active_claim_token")),
+            claim_started_at=_parse_optional_utc_datetime(values.get("claim_started_at")),
         )
 
 
@@ -95,6 +106,7 @@ def cleanup_status_display(status: TapCleanupStatus | None) -> str:
     labels = {
         TapCleanupStatus.SCHEDULED: "Scheduled",
         TapCleanupStatus.DUE: "Due",
+        TapCleanupStatus.IN_PROGRESS: "Delete in progress",
         TapCleanupStatus.COMPLETED: "Completed (soft-delete accepted)",
         TapCleanupStatus.PENDING_AUTHORIZATION: "Pending authorization",
         TapCleanupStatus.FAILED: "Failed",
@@ -197,3 +209,9 @@ def _parse_tap_slots(value: object) -> tuple[TapCleanupTapSlot, ...]:
             raise ValueError("Each tap_slots entry must be an object.")
         slots.append(TapCleanupTapSlot.from_mapping(item))
     return tuple(slots)
+
+
+def _parse_optional_uuid(value: object) -> str | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    return _canonical_uuid(value, "claim")

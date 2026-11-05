@@ -133,11 +133,16 @@ def attempt_tap_message_cleanup(
     )
     if claim.outcome is TapCleanupClaimOutcome.ALREADY_COMPLETED:
         return claim.record or record
+    if claim.outcome is TapCleanupClaimOutcome.IN_PROGRESS:
+        return claim.record or record
     if claim.outcome is not TapCleanupClaimOutcome.CLAIMED or claim.record is None:
         return claim.record or record
 
     claimed = claim.record
     attempt = claimed.attempt_count
+    claim_token = claimed.active_claim_token
+    if not claim_token:
+        return claimed
     client = TeamsGraphClient(auth)
 
     try:
@@ -156,6 +161,7 @@ def attempt_tap_message_cleanup(
             store,
             record_id=claimed.record_id,
             claimed_attempt_count=attempt,
+            claim_token=claim_token,
             session=session,
             finalize=completed,
         )
@@ -169,6 +175,7 @@ def attempt_tap_message_cleanup(
             store,
             record_id=claimed.record_id,
             claimed_attempt_count=attempt,
+            claim_token=claim_token,
             session=session,
             finalize=updated,
         )
@@ -182,6 +189,7 @@ def attempt_tap_message_cleanup(
             store,
             record_id=claimed.record_id,
             claimed_attempt_count=attempt,
+            claim_token=claim_token,
             session=session,
             finalize=updated,
         )
@@ -195,6 +203,7 @@ def attempt_tap_message_cleanup(
             store,
             record_id=claimed.record_id,
             claimed_attempt_count=attempt,
+            claim_token=claim_token,
             session=session,
             finalize=updated,
         )
@@ -208,6 +217,7 @@ def attempt_tap_message_cleanup(
             store,
             record_id=claimed.record_id,
             claimed_attempt_count=attempt,
+            claim_token=claim_token,
             session=session,
             finalize=updated,
         )
@@ -221,6 +231,7 @@ def attempt_tap_message_cleanup(
             store,
             record_id=claimed.record_id,
             claimed_attempt_count=attempt,
+            claim_token=claim_token,
             session=session,
             finalize=updated,
         )
@@ -239,6 +250,7 @@ def attempt_tap_message_cleanup(
                     store,
                     record_id=claimed.record_id,
                     claimed_attempt_count=attempt,
+                    claim_token=claim_token,
                     session=session,
                     finalize=updated,
                 )
@@ -251,6 +263,7 @@ def attempt_tap_message_cleanup(
                 store,
                 record_id=claimed.record_id,
                 claimed_attempt_count=attempt,
+                claim_token=claim_token,
                 session=session,
                 finalize=updated,
             )
@@ -263,6 +276,7 @@ def attempt_tap_message_cleanup(
             store,
             record_id=claimed.record_id,
             claimed_attempt_count=attempt,
+            claim_token=claim_token,
             session=session,
             finalize=updated,
         )
@@ -277,6 +291,7 @@ def attempt_tap_message_cleanup(
             store,
             record_id=claimed.record_id,
             claimed_attempt_count=attempt,
+            claim_token=claim_token,
             session=session,
             finalize=updated,
         )
