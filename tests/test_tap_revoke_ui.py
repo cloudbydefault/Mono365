@@ -290,6 +290,30 @@ def test_graph_policy_change_invalidates_selection(qapp) -> None:
     view.close()
 
 
+def test_verify_without_prepared_user_starts_resolve(qapp) -> None:
+    view = TapRevokeView()
+    controller = MagicMock()
+    view.bind_graph(MagicMock(service=MagicMock()))
+    view._controller = controller
+    view._search.setText("adele@contoso.com")
+    view._start_verify()
+    controller.resolve_user.assert_called_once_with("adele@contoso.com")
+    assert view._pending_inspect_after_resolve
+    view.close()
+
+
+def test_verify_with_prepared_user_inspects_directly(qapp) -> None:
+    view = TapRevokeView()
+    controller = MagicMock()
+    view.bind_graph(MagicMock(service=MagicMock()))
+    view._controller = controller
+    view._prepared_user = _user_a()
+    view._start_verify()
+    controller.resolve_user.assert_not_called()
+    controller.inspect_user.assert_called_once_with(view._prepared_user)
+    view.close()
+
+
 def test_confirm_dialog_plain_text_injection(qapp) -> None:
     from PyQt6.QtWidgets import QLabel
 

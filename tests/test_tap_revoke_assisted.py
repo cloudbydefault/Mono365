@@ -109,6 +109,71 @@ def test_confirm_user_by_id_uses_graph_get(qapp, qtbot) -> None:
     assert payloads[0].live is live
 
 
+def test_confirm_selected_user_rejects_stale_session(qapp) -> None:
+    service = MagicMock()
+    service.session = _session()
+    service.generation = 2
+    controller = TapRevokeController(service)
+    with pytest.raises(ValueError, match="session changed"):
+        controller.confirm_selected_user(
+            TARGET,
+            input_token="Adele",
+            search_generation=1,
+            search_tenant_id=TENANT,
+        )
+
+
+def test_resolve_user_unresolved(qapp, qtbot) -> None:
+    service = MagicMock()
+    service.session = _session()
+    service.generation = 1
+    service.graph_client.return_value = MagicMock()
+    target = MagicMock()
+    target.is_resolved = False
+    target.live_user = None
+    target.resolution_error = "No matching live user was found in the connected tenant."
+
+    controller = TapRevokeController(service)
+    payloads: list = []
+    controller.resolve_completed.connect(payloads.append)
+
+    with patch(
+        "mono365.ui.tap_revoke_state.resolve_manual_users",
+        return_value=(target,),
+    ):
+        controller.resolve_user("unknown@contoso.com")
+        qtbot.waitUntil(lambda: not controller.busy, timeout=5000)
+
+    assert payloads[0].live is None
+    assert payloads[0].message is not None
+
+
+def test_resolve_user_by_object_id_token(qapp, qtbot) -> None:
+    service = MagicMock()
+    service.session = _session()
+    service.generation = 1
+    users_api = MagicMock()
+    service.graph_client.return_value = MagicMock()
+    live = _user()
+    target = MagicMock()
+    target.is_resolved = True
+    target.live_user = live
+    target.resolution_error = None
+    users_api.get.return_value = live
+
+    controller = TapRevokeController(service)
+    with patch(
+        "mono365.ui.tap_revoke_state.resolve_manual_users",
+        return_value=(target,),
+    ) as resolve_mock:
+        with patch("mono365.ui.tap_revoke_state.GraphUsers", return_value=users_api):
+            controller.resolve_user(TARGET)
+            qtbot.waitUntil(lambda: not controller.busy, timeout=5000)
+
+    resolve_mock.assert_called_once()
+    assert resolve_mock.call_args.args[0] == (TARGET,)
+
+
 def test_search_done_drops_stale_token(qapp) -> None:
     service = MagicMock()
     service.generation = 1
