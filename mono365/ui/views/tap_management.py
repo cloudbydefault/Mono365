@@ -624,15 +624,10 @@ class TapManagementView(QWidget):
     def _on_cleanup_loaded(self, payload: TapManagementCleanupPayload) -> None:
         if payload.session_generation != self._graph_generation:
             return
+        selected = self._selected_cleanup_record()
+        previous_id = selected.record_id if selected is not None else None
         self._associated_records = payload.associated
         self._legacy_records = payload.legacy
-        previous = self._active_cleanup_table
-        previous_row = previous.currentRow() if previous is not None else -1
-        previous_id: str | None = None
-        if previous is self._associated_table and 0 <= previous_row < len(payload.associated):
-            previous_id = payload.associated[previous_row].record_id
-        elif previous is self._legacy_table and 0 <= previous_row < len(payload.legacy):
-            previous_id = payload.legacy[previous_row].record_id
         self._clear_cleanup_table_selection()
         self._populate_table(self._associated_table, payload.associated)
         self._populate_table(self._legacy_table, payload.legacy)
@@ -645,7 +640,7 @@ class TapManagementView(QWidget):
 
     def _on_cleanup_table_selection_changed(self, table: QTableWidget) -> None:
         row = table.currentRow()
-        if row < 0:
+        if row < 0 or not self._cleanup_table_row_selected(table, row):
             if self._active_cleanup_table is table:
                 self._active_cleanup_table = None
             self._sync_buttons()
@@ -724,17 +719,27 @@ class TapManagementView(QWidget):
                 item.setData(Qt.ItemDataRole.UserRole, record.record_id)
                 table.setItem(row, column, item)
 
+    def _cleanup_table_row_selected(self, table: QTableWidget, row: int) -> bool:
+        if row < 0 or row >= table.rowCount():
+            return False
+        model = table.selectionModel()
+        if model is None or not model.hasSelection():
+            return False
+        return any(index.row() == row for index in model.selectedRows())
+
     def _selected_cleanup_record(self) -> TapMessageCleanupRecord | None:
         table = self._active_cleanup_table
         if table is None:
             return None
         row = table.currentRow()
+        if not self._cleanup_table_row_selected(table, row):
+            return None
         records = (
             self._associated_records
             if table is self._associated_table
             else self._legacy_records
         )
-        if row < 0 or row >= len(records):
+        if row >= len(records):
             return None
         return records[row]
 

@@ -331,6 +331,8 @@ def test_cleanup_selection_restored_after_refresh(qapp) -> None:
     view = TapManagementView()
     view._graph_generation = 1
     associated, legacy = _sample_cleanup_records()
+    view._associated_records = (associated,)
+    view._legacy_records = (legacy,)
     view._populate_table(view._associated_table, (associated,))
     view._populate_table(view._legacy_table, (legacy,))
     view._associated_table.selectRow(0)
@@ -342,6 +344,112 @@ def test_cleanup_selection_restored_after_refresh(qapp) -> None:
         session_generation=1,
     )
     view._on_cleanup_loaded(payload)
+    assert view._selected_cleanup_record() is associated
+    view.close()
+
+
+def test_cleanup_selection_restored_when_rows_reordered(qapp) -> None:
+    from mono365.ui.views.tap_management import TapManagementView
+    from mono365.ui.tap_management_state import TapManagementCleanupPayload
+
+    first = _record(
+        record_id="11111111-1111-4111-8111-111111111111",
+        slots=(TapCleanupTapSlot(user_object_id=USER, authentication_method_id=METHOD),),
+    )
+    second = _record(
+        record_id="22222222-2222-4222-8222-222222222222",
+        slots=(TapCleanupTapSlot(user_object_id=USER, authentication_method_id=METHOD),),
+    )
+    view = TapManagementView()
+    view._graph_generation = 1
+    view._associated_records = (first, second)
+    view._populate_table(view._associated_table, (first, second))
+    view._associated_table.selectRow(1)
+    view._on_cleanup_table_selection_changed(view._associated_table)
+    assert view._selected_cleanup_record() is second
+
+    payload = TapManagementCleanupPayload(
+        associated=(second, first),
+        legacy=(),
+        cleanup_token=2,
+        session_generation=1,
+    )
+    view._on_cleanup_loaded(payload)
+    selected = view._selected_cleanup_record()
+    assert selected is not None
+    assert selected.record_id == second.record_id
+    assert view._associated_table.currentRow() == 0
+    view.close()
+
+
+def test_cleanup_selection_cleared_when_record_removed(qapp) -> None:
+    from mono365.ui.views.tap_management import TapManagementView
+    from mono365.ui.tap_management_state import TapManagementCleanupPayload
+
+    associated, legacy = _sample_cleanup_records()
+    view = TapManagementView()
+    view._graph_generation = 1
+    view._associated_records = (associated,)
+    view._legacy_records = (legacy,)
+    view._populate_table(view._associated_table, (associated,))
+    view._populate_table(view._legacy_table, (legacy,))
+    view._associated_table.selectRow(0)
+    view._on_cleanup_table_selection_changed(view._associated_table)
+    view._sync_buttons()
+    assert view._inspect_cleanup.isEnabled()
+
+    payload = TapManagementCleanupPayload(
+        associated=(),
+        legacy=(legacy,),
+        cleanup_token=3,
+        session_generation=1,
+    )
+    view._on_cleanup_loaded(payload)
+    assert view._selected_cleanup_record() is None
+    assert not view._inspect_cleanup.isEnabled()
+    view.close()
+
+
+def test_inspect_disabled_when_current_row_not_selected(qapp) -> None:
+    from mono365.ui.views.tap_management import TapManagementView
+
+    view = TapManagementView()
+    associated, legacy = _sample_cleanup_records()
+    view._associated_records = (associated,)
+    view._populate_table(view._associated_table, (associated,))
+    view._associated_table.selectRow(0)
+    view._on_cleanup_table_selection_changed(view._associated_table)
+    view._sync_buttons()
+    assert view._inspect_cleanup.isEnabled()
+
+    view._associated_table.clearSelection()
+    view._sync_buttons()
+    assert view._associated_table.currentRow() == 0
+    assert view._selected_cleanup_record() is None
+    assert not view._inspect_cleanup.isEnabled()
+    view.close()
+
+
+def test_switching_cleanup_tables_updates_inspect_target(qapp) -> None:
+    from mono365.ui.views.tap_management import TapManagementView
+
+    view = TapManagementView()
+    associated, legacy = _sample_cleanup_records()
+    view._associated_records = (associated,)
+    view._legacy_records = (legacy,)
+    view._populate_table(view._associated_table, (associated,))
+    view._populate_table(view._legacy_table, (legacy,))
+
+    view._associated_table.selectRow(0)
+    view._on_cleanup_table_selection_changed(view._associated_table)
+    assert view._selected_cleanup_record() is associated
+
+    view._legacy_table.selectRow(0)
+    view._on_cleanup_table_selection_changed(view._legacy_table)
+    assert view._selected_cleanup_record() is legacy
+
+    view._associated_table.selectRow(0)
+    view._on_cleanup_table_selection_changed(view._associated_table)
     assert view._selected_cleanup_record() is associated
     view.close()
 
