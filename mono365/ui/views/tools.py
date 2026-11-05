@@ -17,6 +17,7 @@ from mono365.ui.views.compare_entra_roles import CompareEntraRolesView
 from mono365.ui.views.compare_user_groups import CompareUserGroupsView
 from mono365.ui.views.resolve_devices import ResolveDevicesView
 from mono365.ui.views.resolve_upns import ResolveUpnsView
+from mono365.ui.views.tap_revoke import TapRevokeView
 from mono365.ui.widgets import ActionCard, PageHeader
 
 
@@ -25,6 +26,7 @@ class ToolsHubPage(QWidget):
     compare_entra_roles_requested = pyqtSignal()
     resolve_upns_requested = pyqtSignal()
     resolve_devices_requested = pyqtSignal()
+    revoke_tap_requested = pyqtSignal()
 
     def __init__(self) -> None:
         super().__init__()
@@ -63,6 +65,14 @@ class ToolsHubPage(QWidget):
             accent=COLORS["accent_secondary"],
         )
         self.compare_roles_card.clicked.connect(self.compare_entra_roles_requested.emit)
+        self.revoke_tap_card = ActionCard(
+            "Revoke Temporary Access Pass",
+            "Verify a user, review TAP metadata, and revoke the authentication "
+            "method through Microsoft Graph.",
+            icon_name="key",
+            accent=COLORS["warning"],
+        )
+        self.revoke_tap_card.clicked.connect(self.revoke_tap_requested.emit)
         grid = QGridLayout()
         grid.setSpacing(12)
         grid.setColumnStretch(0, 1)
@@ -71,6 +81,7 @@ class ToolsHubPage(QWidget):
         grid.addWidget(self.resolve_devices_card, 0, 1)
         grid.addWidget(self.compare_groups_card, 1, 0)
         grid.addWidget(self.compare_roles_card, 1, 1)
+        grid.addWidget(self.revoke_tap_card, 2, 0, 1, 2)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 22, 24, 24)
         layout.setSpacing(12)
@@ -94,13 +105,16 @@ class ToolsView(QWidget):
         self.resolve_devices_view = ResolveDevicesView()
         self.compare_groups_view = CompareUserGroupsView()
         self.compare_entra_roles_view = CompareEntraRolesView()
+        self.tap_revoke_view = TapRevokeView()
         self._stack.addWidget(self._hub)
         self._stack.addWidget(self.resolve_upns_view)
         self._stack.addWidget(self.resolve_devices_view)
         self._stack.addWidget(self.compare_groups_view)
         self._stack.addWidget(self.compare_entra_roles_view)
+        self._stack.addWidget(self.tap_revoke_view)
         self._hub.resolve_upns_requested.connect(self.open_resolve_upns)
         self._hub.resolve_devices_requested.connect(self.open_resolve_devices)
+        self._hub.revoke_tap_requested.connect(self.open_revoke_tap)
         self._hub.compare_groups_requested.connect(
             lambda: self._show_page(self.compare_groups_view)
         )
@@ -109,6 +123,7 @@ class ToolsView(QWidget):
         self.resolve_devices_view.back_requested.connect(self._leave_resolve_devices)
         self.compare_groups_view.back_requested.connect(self._show_hub)
         self.compare_entra_roles_view.back_requested.connect(self._show_hub)
+        self.tap_revoke_view.back_requested.connect(self._show_hub)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self._stack)
@@ -123,6 +138,8 @@ class ToolsView(QWidget):
             return "Compare User Groups"
         if current is self.compare_entra_roles_view:
             return "Compare Entra Roles"
+        if current is self.tap_revoke_view:
+            return "Revoke TAP"
         return ""
 
     def set_leave_resolve_upns_hook(self, hook: Callable[[], None] | None) -> None:
@@ -163,3 +180,6 @@ class ToolsView(QWidget):
 
     def open_compare_entra_roles(self) -> None:
         self._show_page(self.compare_entra_roles_view)
+
+    def open_revoke_tap(self) -> None:
+        self._show_page(self.tap_revoke_view)

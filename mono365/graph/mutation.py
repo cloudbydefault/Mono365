@@ -64,6 +64,10 @@ _USER_DELETE_PATTERN = re.compile(
     r"^/users/[^/]+$",
     re.IGNORECASE,
 )
+_TAP_METHOD_DELETE_PATTERN = re.compile(
+    r"^/users/[^/]+/authentication/temporaryAccessPassMethods/[^/]+$",
+    re.IGNORECASE,
+)
 
 
 class HttpMutationSession(Protocol):
@@ -346,6 +350,46 @@ class GraphMutationClient:
             "DELETE",
             path,
             capability=GraphCapability.USER_DELETE,
+            json_body=None,
+        )
+
+    def delete_temporary_access_pass_method(
+        self,
+        user_id: str,
+        method_id: str,
+    ) -> GraphMutationResult:
+        object_id = user_id.strip()
+        method = method_id.strip()
+        if not object_id or "/" in object_id:
+            raise ValueError("User object ID is required.")
+        if not method or "/" in method:
+            raise ValueError("TAP method ID is required.")
+        from urllib.parse import quote
+
+        path = (
+            f"/users/{quote(object_id, safe='')}/authentication/"
+            f"temporaryAccessPassMethods/{quote(method, safe='')}"
+        )
+        if _TAP_METHOD_DELETE_PATTERN.fullmatch(path) is None:
+            raise ValueError("Only Temporary Access Pass method deletion is permitted.")
+        return self._request(
+            "DELETE",
+            path,
+            capability=GraphCapability.USER_TAP_READWRITE,
+            json_body=None,
+        )
+
+    def delete(
+        self,
+        path: str,
+        *,
+        capability: GraphCapability,
+    ) -> GraphMutationResult:
+        safe_path = "/" + path.lstrip("/")
+        return self._request(
+            "DELETE",
+            safe_path,
+            capability=capability,
             json_body=None,
         )
 

@@ -255,6 +255,7 @@ def test_exchange_and_tools_hubs_use_action_cards(qapp) -> None:
         "Resolve Devices / Serials",
         "Compare User Groups",
         "Compare Entra Roles",
+        "Revoke Temporary Access Pass",
     ]
     exchange.close()
     tools.close()
