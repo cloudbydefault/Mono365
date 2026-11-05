@@ -623,7 +623,7 @@ def test_tap_management_cleanup_tables_independent_column_widths(
     view._legacy_table.horizontalHeader().resizeSection(2, 180)
     for table in (view._associated_table, view._legacy_table):
         controller = _active_layout_controller(table.horizontalHeader())
-        assert controller is not None
+        assert controller is not None, "expected column layout controller on cleanup table"
         controller.flush_now()
     view.close()
 

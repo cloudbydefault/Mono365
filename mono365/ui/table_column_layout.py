@@ -22,6 +22,7 @@ from mono365.core.paths import get_app_paths
 _LAYOUT_VERSION = 1
 _SETTINGS_GROUP = "tables"
 _CONTROLLER_TYPE_NAME = "_TableColumnLayoutController"
+_ACTIVE_CONTROLLER_PROPERTY = "mono365_table_column_layout_controller"
 
 
 class ColumnResizeKind(str, Enum):
@@ -125,6 +126,8 @@ class _TableColumnLayoutController(QObject):
             self._header.customContextMenuRequested.disconnect(self._show_header_menu)
         except TypeError:
             pass
+        if _active_layout_controller(self._header) is self:
+            self._header.setProperty(_ACTIVE_CONTROLLER_PROPERTY, None)
         self.deleteLater()
 
     def flush_now(self) -> None:
@@ -175,11 +178,10 @@ class TableColumnLayoutHandle:
 
 
 def _active_layout_controller(header: QHeaderView) -> _TableColumnLayoutController | None:
-    active: _TableColumnLayoutController | None = None
-    for child in header.children():
-        if isinstance(child, _TableColumnLayoutController) and not child._retired:
-            active = child
-    return active
+    value = header.property(_ACTIVE_CONTROLLER_PROPERTY)
+    if isinstance(value, _TableColumnLayoutController) and not value._retired:
+        return value
+    return None
 
 
 def _retire_layout_controller(header: QHeaderView, *, flush: bool = True) -> None:
@@ -262,6 +264,7 @@ def attach_table_column_layout(
     )
     controller._handle = handle
     controller.setObjectName(_CONTROLLER_TYPE_NAME)
+    header.setProperty(_ACTIVE_CONTROLLER_PROPERTY, controller)
     return handle
 
 
