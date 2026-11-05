@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from mono365.graph.auth_provider import GraphTokenProvider
 from mono365.graph.models import GraphSession
@@ -13,6 +13,7 @@ from mono365.teams.tap_cleanup import (
     reconcile_cleanup_records,
     record_matches_session,
 )
+from mono365.teams.tap_cleanup_claim import reconcile_orphaned_in_progress_claims
 from mono365.teams.tap_cleanup_models import TapCleanupStatus
 from mono365.teams.tap_cleanup_pass_backoff import (
     apply_stalled_pass_backoff,
@@ -34,6 +35,11 @@ def run_due_tap_message_cleanups(
     reference = now or datetime.now(timezone.utc)
     try:
         reconcile_cleanup_records(target_store, now=reference)
+        reconcile_orphaned_in_progress_claims(
+            target_store,
+            now=reference,
+            minimum_age=timedelta(minutes=30),
+        )
     except RuntimeError:
         logger.warning("TAP cleanup reconciliation skipped", exc_info=True)
         return 0

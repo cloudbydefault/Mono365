@@ -10,6 +10,7 @@ from PyQt6.QtCore import QObject, QThreadPool, QTimer, Qt, pyqtSignal
 from mono365.graph.auth_mode import GraphAuthMode
 from mono365.graph.models import GraphConnection, GraphConnectionState
 from mono365.graph.session import GraphSessionService
+from mono365.teams.tap_cleanup_claim import reconcile_orphaned_in_progress_claims
 from mono365.teams.tap_cleanup_runner import run_due_tap_message_cleanups
 from mono365.teams.tap_cleanup_store import TapMessageCleanupStore, default_tap_cleanup_store
 from mono365.teams.tap_cleanup_timing import next_cleanup_wake_at, timer_delay_ms
@@ -61,6 +62,7 @@ class TapCleanupScheduler(QObject):
         now = datetime.now(timezone.utc)
         try:
             reconcile_cleanup_records(self._store, now=now)
+            reconcile_orphaned_in_progress_claims(self._store, now=now)
         except RuntimeError:
             logger.warning("TAP cleanup reconciliation failed", exc_info=True)
         self._start_background_run()

@@ -363,6 +363,7 @@ def test_format_cleanup_compact_for_every_status(status, qapp) -> None:
     expected_by_status = {
         TapCleanupStatus.SCHEDULED: f"Cleanup scheduled · {stamp}",
         TapCleanupStatus.DUE: f"Cleanup due · {stamp}",
+        TapCleanupStatus.IN_PROGRESS: f"Cleanup in progress · {stamp}",
         TapCleanupStatus.COMPLETED: "Cleanup completed · soft-delete accepted",
         TapCleanupStatus.PENDING_AUTHORIZATION: (
             f"Cleanup pending authorization · {stamp}"

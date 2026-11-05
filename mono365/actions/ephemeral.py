@@ -25,6 +25,8 @@ class EphemeralCredential:
     status_note: str | None = None
     lifetime_minutes: int | None = None
     starts_at: datetime | None = None
+    authentication_method_id: str | None = None
+    method_created_at: datetime | None = None
 
     def __repr__(self) -> str:
         return (

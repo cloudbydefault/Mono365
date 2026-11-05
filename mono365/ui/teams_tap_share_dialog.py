@@ -361,6 +361,8 @@ class TeamsTapShareDialog(QDialog):
             return f"Cleanup failed · {stamp}"
         if status is TapCleanupStatus.UNCERTAIN:
             return f"Cleanup uncertain · {stamp}"
+        if status is TapCleanupStatus.IN_PROGRESS:
+            return f"Cleanup in progress · {stamp}"
         raise ValueError(f"Unsupported cleanup status: {status!r}")
 
     def _cleanup_technical_details(self, record: TapMessageCleanupRecord | None) -> str:
