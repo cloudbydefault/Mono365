@@ -272,6 +272,16 @@ class MainWindow(QMainWindow):
             self._graph_controller,
             cleanup_store=self._tap_cleanup_store,
         )
+        self._tools_view.tap_management_view.bind_graph(
+            self._graph_controller,
+            cleanup_store=self._tap_cleanup_store,
+        )
+        self._tools_view.tap_management_view.open_revoke_tap_requested.connect(
+            self._open_revoke_tap_from_dashboard
+        )
+        self._tools_view.tap_management_view.open_create_tap_requested.connect(
+            lambda: self._start_action(ACTION_CREATE_TAP)
+        )
         self._tools_view.set_leave_resolve_upns_hook(self._leave_resolve_upns_tool)
         self._tools_view.set_leave_resolve_devices_hook(
             self._leave_resolve_devices_tool
@@ -512,6 +522,14 @@ class MainWindow(QMainWindow):
                     "jira",
                     "resolve",
                 ),
+            )
+        )
+        self._commands.register(
+            Command(
+                command_id="tools.tap_management",
+                label="TAP Management dashboard",
+                handler=self._open_tap_management_tool,
+                keywords=("tools", "tap", "management", "dashboard", "cleanup", "teams"),
             )
         )
         self._commands.register(
@@ -950,6 +968,14 @@ class MainWindow(QMainWindow):
         self.navigate_to("tools")
         self._tools_view.open_revoke_tap()
 
+    def _open_revoke_tap_from_dashboard(self, upn: str) -> None:
+        self.navigate_to("tools")
+        self._tools_view.open_revoke_tap(prefill_upn=upn.strip())
+
+    def _open_tap_management_tool(self) -> None:
+        self.navigate_to("tools")
+        self._tools_view.open_tap_management()
+
     def navigate_to(self, section: str) -> None:
         if section not in self._view_indexes:
             raise KeyError(f"Unknown section: {section}")
@@ -1311,6 +1337,17 @@ class MainWindow(QMainWindow):
             tenant_id=session.tenant_id if session else None,
         )
         self._tools_view.tap_revoke_view.set_graph_policy(
+            connected=connected,
+            tap_readwrite=tap_readwrite,
+            tenant_id=session.tenant_id if session else None,
+            graph_generation=self._graph_controller.service.generation,
+            operator_object_id=(
+                session.operator.object_id.strip()
+                if session is not None and session.operator is not None
+                else None
+            ),
+        )
+        self._tools_view.tap_management_view.set_graph_policy(
             connected=connected,
             tap_readwrite=tap_readwrite,
             tenant_id=session.tenant_id if session else None,
