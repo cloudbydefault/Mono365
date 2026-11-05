@@ -16,6 +16,7 @@ from mono365.teams.tap_cleanup_models import (
     TapMessageCleanupRecord,
     latest_tap_expiration_utc,
 )
+from mono365.teams.tap_cleanup_slots import tap_slots_from_credentials
 from mono365.teams.tap_cleanup_store import TapMessageCleanupStore
 from mono365.teams.tap_sharing import TeamsTapShareSendResult
 
@@ -75,6 +76,7 @@ def schedule_tap_message_cleanup(
             if reference >= cleanup_due_at
             else TapCleanupStatus.SCHEDULED
         ),
+        tap_slots=tap_slots_from_credentials(credentials),
     )
     try:
         store.upsert(record)

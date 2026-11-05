@@ -268,7 +268,10 @@ class MainWindow(QMainWindow):
         self._tools_view = ToolsView()
         self._tools_view.resolve_upns_view.bind_services(self._upn_resolver)
         self._tools_view.resolve_devices_view.bind_services(self._device_resolver)
-        self._tools_view.tap_revoke_view.bind_graph(self._graph_controller)
+        self._tools_view.tap_revoke_view.bind_graph(
+            self._graph_controller,
+            cleanup_store=self._tap_cleanup_store,
+        )
         self._tools_view.set_leave_resolve_upns_hook(self._leave_resolve_upns_tool)
         self._tools_view.set_leave_resolve_devices_hook(
             self._leave_resolve_devices_tool

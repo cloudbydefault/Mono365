@@ -225,6 +225,8 @@ def execute_create_tap(
         )
     lifetime_minutes = _int_field(result.payload, "lifetimeInMinutes")
     starts_at = _graph_utc_datetime(result.payload, "startDateTime")
+    created_at = _graph_utc_datetime(result.payload, "createdDateTime") or starts_at
+    method_id = _text_field(result.payload, "id")
     expires_at = _compute_tap_expires_at(
         result.payload,
         starts_at=starts_at,
@@ -242,6 +244,8 @@ def execute_create_tap(
         starts_at=starts_at,
         expires_at=expires_at,
         status_note="Created in Microsoft 365",
+        authentication_method_id=method_id,
+        method_created_at=created_at,
     )
     return CredentialTargetOutcome(
         ActionTargetResult(
@@ -330,6 +334,15 @@ def _bool_field(payload: dict[str, object] | None, key: str) -> bool | None:
         return None
     value = payload.get(key)
     return value if isinstance(value, bool) else None
+
+
+def _text_field(payload: dict[str, object] | None, key: str) -> str | None:
+    if not isinstance(payload, dict):
+        return None
+    value = payload.get(key)
+    if not isinstance(value, str) or not value.strip():
+        return None
+    return value.strip()
 
 
 def _datetime_field(payload: dict[str, object] | None, key: str) -> datetime | None:

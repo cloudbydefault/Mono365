@@ -109,6 +109,7 @@ def attempt_tap_message_cleanup(
     auth: GraphTokenProvider,
     record: TapMessageCleanupRecord,
     now: datetime | None = None,
+    allow_before_due_at: bool = False,
 ) -> TapMessageCleanupRecord:
     reference = now or datetime.now(timezone.utc)
     if not record_matches_session(record, session):
@@ -121,7 +122,7 @@ def attempt_tap_message_cleanup(
         return updated
     if record.status is TapCleanupStatus.COMPLETED:
         return record
-    if reference < record.cleanup_due_at:
+    if not allow_before_due_at and reference < record.cleanup_due_at:
         return record
     if record.retry_not_before is not None and reference < record.retry_not_before:
         return record

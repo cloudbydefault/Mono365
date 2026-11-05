@@ -11,6 +11,7 @@ from pathlib import Path
 
 from mono365.core.paths import get_app_paths
 from mono365.teams.tap_cleanup_models import TapMessageCleanupRecord
+from mono365.teams.tap_cleanup_slots import canonical_tap_slots_digest
 
 _KEY_BYTES = 32
 
@@ -40,6 +41,7 @@ def record_integrity_digest(
     record: TapMessageCleanupRecord,
     *,
     key: bytes,
+    include_tap_slots: bool = True,
 ) -> str:
     canonical = "|".join(
         (
@@ -57,6 +59,11 @@ def record_integrity_digest(
                 if record.retry_not_before is not None
                 else ""
             ),
+            (
+                canonical_tap_slots_digest(record.tap_slots)
+                if include_tap_slots
+                else ""
+            ),
         )
     )
     digest = hmac.new(key, canonical.encode("utf-8"), hashlib.sha256).hexdigest()
@@ -71,8 +78,13 @@ def verify_record_integrity(
 ) -> bool:
     if not isinstance(integrity, str) or not integrity.strip():
         return False
-    expected = record_integrity_digest(record, key=key)
-    return hmac.compare_digest(expected, integrity.strip().casefold())
+    expected = record_integrity_digest(record, key=key, include_tap_slots=True)
+    if hmac.compare_digest(expected, integrity.strip().casefold()):
+        return True
+    if record.tap_slots:
+        return False
+    legacy = record_integrity_digest(record, key=key, include_tap_slots=False)
+    return hmac.compare_digest(legacy, integrity.strip().casefold())
 
 
 def _restrict_key_permissions(path: Path) -> None:

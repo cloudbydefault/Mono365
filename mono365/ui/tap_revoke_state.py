@@ -9,6 +9,11 @@ from PyQt6.QtCore import QObject, QRunnable, QThreadPool, pyqtSignal, pyqtSlot
 
 from mono365.actions.assisted_resolution import AssistedResolutionResult, rank_assisted_candidates
 from mono365.actions.resolution import resolve_manual_users
+from mono365.actions.tap_early_teams_cleanup import (
+    TapEarlyCleanupExecuteResult,
+    build_early_cleanup_review,
+    execute_early_cleanup,
+)
 from mono365.actions.tap_revocation import (
     TapRevokeOutcome,
     TapRevokeResult,
@@ -18,11 +23,14 @@ from mono365.actions.tap_revocation import (
     revoke_temporary_access_pass,
     verify_tap_revoke_session_binding,
 )
+from mono365.graph.auth_provider import GraphTokenProvider
 from mono365.graph.errors import GraphNotFoundError, GraphRequestError
 from mono365.graph.models import GraphSession, LiveUser
 from mono365.graph.session import GraphSessionService
 from mono365.graph.tap_methods import TapAuthenticationMethod
 from mono365.graph.users import GraphUsers
+from mono365.teams.tap_cleanup_early import TapEarlyCleanupReview
+from mono365.teams.tap_cleanup_store import TapMessageCleanupStore
 
 
 class _Signals(QObject):
@@ -92,6 +100,20 @@ class TapRevokeResolvePayload:
     resolve_token: int
 
 
+@dataclass(frozen=True, slots=True)
+class TapEarlyCleanupReviewPayload:
+    review: TapEarlyCleanupReview | None
+    user_object_id: str
+    authentication_method_id: str
+    early_token: int
+
+
+@dataclass(frozen=True, slots=True)
+class TapEarlyCleanupExecutePayload:
+    result: TapEarlyCleanupExecuteResult
+    early_token: int
+
+
 class TapRevokeController(QObject):
     inspect_completed = pyqtSignal(object)
     revoke_completed = pyqtSignal(object)
@@ -102,16 +124,32 @@ class TapRevokeController(QObject):
     confirm_user_failed = pyqtSignal(str)
     resolve_completed = pyqtSignal(object)
     resolve_failed = pyqtSignal(str)
+    early_review_completed = pyqtSignal(object)
+    early_cleanup_completed = pyqtSignal(object)
 
-    def __init__(self, service: GraphSessionService) -> None:
+    def __init__(
+        self,
+        service: GraphSessionService,
+        *,
+        cleanup_store: TapMessageCleanupStore | None = None,
+    ) -> None:
         super().__init__()
         self._service = service
+        self._cleanup_store = cleanup_store
         self._pool = QThreadPool.globalInstance()
         self._workers: set[_Worker] = set()
         self._busy = False
         self._search_token = 0
         self._confirm_token = 0
         self._resolve_token = 0
+        self._early_token = 0
+
+    def set_cleanup_store(self, store: TapMessageCleanupStore | None) -> None:
+        self._cleanup_store = store
+
+    @property
+    def has_cleanup_store(self) -> bool:
+        return self._cleanup_store is not None
 
     @property
     def busy(self) -> bool:
@@ -121,6 +159,95 @@ class TapRevokeController(QObject):
         self._search_token += 1
         self._confirm_token += 1
         self._resolve_token += 1
+        self._early_token += 1
+
+    def review_early_teams_cleanup(
+        self,
+        *,
+        user_object_id: str,
+        authentication_method_id: str,
+    ) -> None:
+        if self._busy:
+            raise ValueError("A TAP revoke operation is already in progress.")
+        if self._cleanup_store is None:
+            raise ValueError("Teams cleanup store is not available.")
+        session = self._require_session()
+        service = self._service
+        self._early_token += 1
+        token = self._early_token
+        generation = service.generation
+        self._busy = True
+
+        def run() -> TapEarlyCleanupReviewPayload:
+            review = build_early_cleanup_review(
+                self._cleanup_store,
+                service.graph_client(),
+                user_object_id=user_object_id,
+                authentication_method_id=authentication_method_id,
+            )
+            return TapEarlyCleanupReviewPayload(
+                review=review,
+                user_object_id=user_object_id,
+                authentication_method_id=authentication_method_id,
+                early_token=token,
+            )
+
+        worker = _Worker(run, session_generation=generation)
+        worker.signals.completed.connect(self._early_review_done)
+        worker.signals.failed.connect(self._failed)
+        self._workers.add(worker)
+        self._pool.start(worker)
+
+    def execute_early_teams_cleanup(
+        self,
+        *,
+        user_object_id: str,
+        authentication_method_id: str,
+    ) -> None:
+        if self._busy:
+            raise ValueError("A TAP revoke operation is already in progress.")
+        if self._cleanup_store is None:
+            raise ValueError("Teams cleanup store is not available.")
+        session = self._require_session()
+        service = self._service
+        auth = self._require_auth()
+        self._early_token += 1
+        token = self._early_token
+        generation = service.generation
+        self._busy = True
+
+        def run() -> TapEarlyCleanupExecutePayload:
+            review = build_early_cleanup_review(
+                self._cleanup_store,
+                service.graph_client(),
+                user_object_id=user_object_id,
+                authentication_method_id=authentication_method_id,
+            )
+            if review is None:
+                raise ValueError(
+                    "No Teams cleanup record is associated with this Temporary Access Pass."
+                )
+            if not review.eligible:
+                return TapEarlyCleanupExecutePayload(
+                    result=TapEarlyCleanupExecuteResult(
+                        review=review,
+                        record=review.record,
+                    )
+                )
+            result = execute_early_cleanup(
+                store=self._cleanup_store,
+                session=session,
+                auth=auth,
+                read_client=service.graph_client(),
+                record=review.record,
+            )
+            return TapEarlyCleanupExecutePayload(result=result, early_token=token)
+
+        worker = _Worker(run, session_generation=generation)
+        worker.signals.completed.connect(self._early_cleanup_done)
+        worker.signals.failed.connect(self._failed)
+        self._workers.add(worker)
+        self._pool.start(worker)
 
     def search_live_users(self, search_text: str) -> None:
         if self._busy:
@@ -447,6 +574,34 @@ class TapRevokeController(QObject):
             return
         assert isinstance(value, TapRevokeExecutePayload)
         self.revoke_completed.emit(value)
+
+    @pyqtSlot(object, object, int)
+    def _early_review_done(self, worker: _Worker, value: object, generation: int) -> None:
+        self._workers.discard(worker)
+        self._busy = False
+        if generation != self._service.generation:
+            return
+        assert isinstance(value, TapEarlyCleanupReviewPayload)
+        if value.early_token != self._early_token:
+            return
+        self.early_review_completed.emit(value)
+
+    @pyqtSlot(object, object, int)
+    def _early_cleanup_done(self, worker: _Worker, value: object, generation: int) -> None:
+        self._workers.discard(worker)
+        self._busy = False
+        if generation != self._service.generation:
+            return
+        assert isinstance(value, TapEarlyCleanupExecutePayload)
+        if value.early_token != self._early_token:
+            return
+        self.early_cleanup_completed.emit(value)
+
+    def _require_auth(self) -> GraphTokenProvider:
+        auth = getattr(self._service, "_auth", None)
+        if auth is None:
+            raise ValueError("Deployment Graph sign-in is required for Teams cleanup.")
+        return auth
 
     @pyqtSlot(object, str, int)
     def _failed(self, worker: _Worker, message: str, generation: int) -> None:

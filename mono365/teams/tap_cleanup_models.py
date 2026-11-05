@@ -10,6 +10,7 @@ from typing import Any
 from uuid import UUID
 
 from mono365.actions.ephemeral import EphemeralCredential
+from mono365.teams.tap_cleanup_slots import TapCleanupTapSlot
 from mono365.teams.tap_validation import require_timezone_aware_utc
 
 _MESSAGE_ID_PATTERN = re.compile(r"^[A-Za-z0-9._:-]{8,512}$")
@@ -49,6 +50,7 @@ class TapMessageCleanupRecord:
     attempt_count: int = 0
     last_error_category: TapCleanupErrorCategory = TapCleanupErrorCategory.NONE
     retry_not_before: datetime | None = None
+    tap_slots: tuple[TapCleanupTapSlot, ...] = ()
 
     def to_mapping(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -66,6 +68,8 @@ class TapMessageCleanupRecord:
             payload["retry_not_before"] = self.retry_not_before.astimezone(
                 timezone.utc
             ).isoformat()
+        if self.tap_slots:
+            payload["tap_slots"] = [slot.to_mapping() for slot in self.tap_slots]
         return payload
 
     @classmethod
@@ -81,6 +85,7 @@ class TapMessageCleanupRecord:
             attempt_count=_non_negative_int(values.get("attempt_count")),
             last_error_category=_parse_error_category(values.get("last_error_category")),
             retry_not_before=_parse_optional_utc_datetime(values.get("retry_not_before")),
+            tap_slots=_parse_tap_slots(values.get("tap_slots")),
         )
 
 
@@ -179,3 +184,16 @@ def _non_negative_int(value: object) -> int:
     if not isinstance(value, int) or value < 0:
         return 0
     return value
+
+
+def _parse_tap_slots(value: object) -> tuple[TapCleanupTapSlot, ...]:
+    if value is None:
+        return ()
+    if not isinstance(value, list):
+        raise ValueError("tap_slots must be a list when present.")
+    slots: list[TapCleanupTapSlot] = []
+    for item in value:
+        if not isinstance(item, dict):
+            raise ValueError("Each tap_slots entry must be an object.")
+        slots.append(TapCleanupTapSlot.from_mapping(item))
+    return tuple(slots)
