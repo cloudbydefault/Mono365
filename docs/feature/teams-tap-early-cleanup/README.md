@@ -50,7 +50,7 @@ Scheduled expiration cleanup is unchanged and remains the fallback.
 - Early delete never targets the first matching record by default when multiple exist.
 - Scheduled cleanup runner and manual early cleanup share atomic store claims under the cleanup file lock; Graph DELETE runs only after a successful claim and never while the lock is held.
 - A successful claim sets status **`in_progress`** with an **`active_claim_token`**; another worker cannot claim the same record until the owner finalizes or orphan reconciliation marks it **uncertain** (stale in-progress claims are not blindly retried—Graph may already have accepted DELETE).
-- Legacy cleanup HMAC uses the original ten-field canonical string; records with `tap_slots` use an eleventh digest segment. Claim fields extend the digest when present. Empty-slot records verify against both legacy formats.
+- Legacy cleanup HMAC uses the original ten-field canonical string; records with `tap_slots` use an eleventh digest segment. When `active_claim_token` and `claim_started_at` are present, verification accepts **only** the digest that includes both claim fields (slotted in-progress records cannot verify with a slots-only signature). Empty-slot records without claim metadata verify against both legacy formats.
 - Early delete re-resolves the live Graph session, generation, operator, tenant, and auth after the last eligibility evaluation and immediately before Teams soft-delete.
 
 Mono365 does **not** promise exactly-once Teams deletion across process crashes when Graph cannot participate in a local atomic transaction; uncertain outcomes require scheduled fallback or operator review.
