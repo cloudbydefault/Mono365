@@ -32,7 +32,11 @@ from mono365.teams.tap_cleanup_early import (
     evaluate_early_cleanup_review,
     find_associated_cleanup_records,
 )
-from mono365.teams.tap_cleanup_integrity import record_integrity_digest
+from mono365.teams.tap_cleanup_integrity import (
+    legacy_record_integrity_digest,
+    record_integrity_digest,
+    record_integrity_digest_with_tap_slots,
+)
 from mono365.teams.tap_cleanup_models import TapCleanupStatus, TapMessageCleanupRecord
 from mono365.teams.tap_cleanup_slots import TapCleanupTapSlot, tap_slots_from_credentials
 from mono365.teams.tap_cleanup_store import TapMessageCleanupStore
@@ -179,6 +183,35 @@ def _tap_method(
 class _TokenAuth:
     def acquire_access_token(self, capabilities):  # noqa: ANN001
         return "synthetic-token"
+
+
+def _run_early_execute(
+    *,
+    store: TapMessageCleanupStore,
+    graph_client,
+    binding,
+    session: GraphSession | None = None,
+    generation: int = 1,
+    expected_generation: int | None = None,
+):
+    session = session or _session()
+    expected = expected_generation if expected_generation is not None else generation
+    state = {"session": session, "generation": generation}
+
+    def resolve_live_session():
+        return state["session"], state["generation"]
+
+    def resolve_live_auth():
+        return _TokenAuth()
+
+    return execute_early_cleanup(
+        store=store,
+        read_client=graph_client,
+        binding=binding,
+        expected_session_generation=expected,
+        resolve_live_session=resolve_live_session,
+        resolve_live_auth=resolve_live_auth,
+    ), state
 
 
 def test_tap_slots_from_credentials_omits_secrets() -> None:
@@ -362,9 +395,11 @@ def test_integrity_round_trip_with_slots(signed_store) -> None:
 def test_integrity_includes_tap_slots(signed_store) -> None:
     record = _record(slots=(_slot(),))
     key = signed_store._signing_key()  # noqa: SLF001
-    digest_with = record_integrity_digest(record, key=key, include_tap_slots=True)
-    digest_without = record_integrity_digest(record, key=key, include_tap_slots=False)
-    assert digest_with != digest_without
+    digest_with = record_integrity_digest(record, key=key)
+    digest_legacy = legacy_record_integrity_digest(record, key=key)
+    digest_slots_only = record_integrity_digest_with_tap_slots(record, key=key)
+    assert digest_with == digest_slots_only
+    assert digest_with != digest_legacy
 
 
 def test_execute_early_wrong_tenant_does_not_delete(
@@ -385,17 +420,13 @@ def test_execute_early_wrong_tenant_does_not_delete(
         authentication_method_id=METHOD_A,
     )
     assert review is not None and review.eligible
-    result = execute_early_cleanup(
+    result, _state = _run_early_execute(
         store=signed_store,
-        session=_session(),
-        auth=_TokenAuth(),
-        read_client=graph_client,
+        graph_client=graph_client,
         binding=binding_from_record(review.record),
-        expected_session_generation=1,
-        live_session_generation=1,
     )
-    assert result.record.status is TapCleanupStatus.FAILED
-    assert result.record.last_error_category.value == "identity_mismatch"
+    assert result.record.status is TapCleanupStatus.SCHEDULED
+    assert "tenant" in (result.review.detail or "").casefold()
 
 
 def test_allow_before_due_at_enables_early_soft_delete(
@@ -587,14 +618,10 @@ def test_execute_deletes_bound_message_not_first_match(
         lambda _auth: _FakeTeams(),
     )
     binding = binding_from_record(second)
-    execute_early_cleanup(
+    _run_early_execute(
         store=signed_store,
-        session=_session(),
-        auth=_TokenAuth(),
-        read_client=graph_client,
+        graph_client=graph_client,
         binding=binding,
-        expected_session_generation=1,
-        live_session_generation=1,
     )
     assert deleted == [MESSAGE_ID_B]
 
@@ -613,14 +640,10 @@ def test_execute_rejects_tampered_binding(signed_store, graph_client, monkeypatc
         chat_id=record.chat_id,
         message_id="tampered-message-id",
     )
-    result = execute_early_cleanup(
+    result, _state = _run_early_execute(
         store=signed_store,
-        session=_session(),
-        auth=_TokenAuth(),
-        read_client=graph_client,
+        graph_client=graph_client,
         binding=binding,
-        expected_session_generation=1,
-        live_session_generation=1,
     )
     assert result.review.eligible is False
     assert "changed since confirmation" in (result.review.detail or "").casefold()
@@ -633,14 +656,12 @@ def test_execute_rejects_stale_session_generation(signed_store, graph_client, mo
         "mono365.teams.tap_cleanup_early.get_user_tap_method",
         lambda _c, _u, _m: _tap_method(is_usable=False),
     )
-    result = execute_early_cleanup(
+    result, _state = _run_early_execute(
         store=signed_store,
-        session=_session(),
-        auth=_TokenAuth(),
-        read_client=graph_client,
+        graph_client=graph_client,
         binding=binding_from_record(record),
-        expected_session_generation=1,
-        live_session_generation=2,
+        generation=2,
+        expected_generation=1,
     )
     assert "session changed" in (result.review.detail or "").casefold()
 
@@ -680,14 +701,10 @@ def test_execute_rejects_record_mutation_between_checks(
         "mono365.actions.tap_early_teams_cleanup.evaluate_early_cleanup_review",
         eval_then_mutate,
     )
-    result = execute_early_cleanup(
+    result, _state = _run_early_execute(
         store=signed_store,
-        session=_session(),
-        auth=_TokenAuth(),
-        read_client=graph_client,
+        graph_client=graph_client,
         binding=binding,
-        expected_session_generation=1,
-        live_session_generation=1,
     )
     assert "changed while eligibility" in (result.review.detail or "").casefold()
 
@@ -695,16 +712,56 @@ def test_execute_rejects_record_mutation_between_checks(
 def test_execute_rejects_uncertain_record_status(signed_store, graph_client) -> None:
     record = _record(slots=(_slot(),), status=TapCleanupStatus.UNCERTAIN)
     signed_store.upsert(record)
+    result, _state = _run_early_execute(
+        store=signed_store,
+        graph_client=graph_client,
+        binding=binding_from_record(record),
+    )
+    assert "uncertain state" in (result.review.detail or "").casefold()
+
+
+def test_execute_aborts_when_session_unavailable_before_delete(
+    signed_store,
+    graph_client,
+    monkeypatch,
+) -> None:
+    record = _record(slots=(_slot(),))
+    signed_store.upsert(record)
+    monkeypatch.setattr(
+        "mono365.teams.tap_cleanup_early.get_user_tap_method",
+        lambda _c, _u, _m: _tap_method(is_usable=False),
+    )
+    deleted: list[str] = []
+
+    class _FakeTeams:
+        def soft_delete_chat_message(self, *, message_id: str, **_kwargs):
+            deleted.append(message_id)
+
+    monkeypatch.setattr(
+        "mono365.teams.tap_cleanup.TeamsGraphClient",
+        lambda _auth: _FakeTeams(),
+    )
+    state = {"session": _session(), "generation": 1, "calls": 0}
+
+    def resolve_live_session():
+        state["calls"] += 1
+        if state["calls"] >= 2:
+            return None, state["generation"]
+        return state["session"], state["generation"]
+
+    def resolve_live_auth():
+        return _TokenAuth()
+
     result = execute_early_cleanup(
         store=signed_store,
-        session=_session(),
-        auth=_TokenAuth(),
         read_client=graph_client,
         binding=binding_from_record(record),
         expected_session_generation=1,
-        live_session_generation=1,
+        resolve_live_session=resolve_live_session,
+        resolve_live_auth=resolve_live_auth,
     )
-    assert "uncertain state" in (result.review.detail or "").casefold()
+    assert deleted == []
+    assert "no longer available" in (result.review.detail or "").casefold()
 
 
 def test_load_verified_record_requires_binding_match(signed_store) -> None:

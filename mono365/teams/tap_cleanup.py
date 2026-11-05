@@ -17,6 +17,12 @@ from mono365.graph.errors import (
 )
 from mono365.graph.models import GraphSession
 from mono365.teams.messaging import TeamsGraphClient
+from mono365.teams.tap_cleanup_claim import (
+    TapCleanupClaimOutcome,
+    claim_tap_message_cleanup,
+    execution_snapshot_from_record,
+    finalize_tap_message_cleanup_claim,
+)
 from mono365.teams.tap_cleanup_models import (
     TapCleanupErrorCategory,
     TapCleanupStatus,
@@ -113,128 +119,164 @@ def attempt_tap_message_cleanup(
 ) -> TapMessageCleanupRecord:
     reference = now or datetime.now(timezone.utc)
     if not record_matches_session(record, session):
-        updated = replace(
-            record,
-            status=TapCleanupStatus.FAILED,
-            last_error_category=TapCleanupErrorCategory.IDENTITY_MISMATCH,
-        )
-        store.upsert(updated)
-        return updated
+        return record
     if record.status is TapCleanupStatus.COMPLETED:
         return record
-    if not allow_before_due_at and reference < record.cleanup_due_at:
-        return record
-    if record.retry_not_before is not None and reference < record.retry_not_before:
-        return record
-    if record.status is TapCleanupStatus.SCHEDULED:
-        record = replace(record, status=TapCleanupStatus.DUE)
 
-    client = TeamsGraphClient(auth)
-    attempt = record.attempt_count + 1
-    current = replace(
-        record,
-        status=TapCleanupStatus.DUE,
-        attempt_count=record.attempt_count,
+    snapshot = execution_snapshot_from_record(record)
+    claim = claim_tap_message_cleanup(
+        store,
+        session=session,
+        snapshot=snapshot,
+        allow_before_due_at=allow_before_due_at,
+        now=reference,
     )
-    store.upsert(current)
+    if claim.outcome is TapCleanupClaimOutcome.ALREADY_COMPLETED:
+        return claim.record or record
+    if claim.outcome is not TapCleanupClaimOutcome.CLAIMED or claim.record is None:
+        return claim.record or record
+
+    claimed = claim.record
+    attempt = claimed.attempt_count
+    client = TeamsGraphClient(auth)
 
     try:
         client.soft_delete_chat_message(
-            sender_user_id=current.sender_object_id,
-            chat_id=current.chat_id,
-            message_id=current.message_id,
+            sender_user_id=claimed.sender_object_id,
+            chat_id=claimed.chat_id,
+            message_id=claimed.message_id,
         )
         completed = replace(
-            current,
+            claimed,
             status=TapCleanupStatus.COMPLETED,
-            attempt_count=attempt,
             last_error_category=TapCleanupErrorCategory.NONE,
             retry_not_before=None,
         )
-        store.upsert(completed)
-        return completed
+        return finalize_tap_message_cleanup_claim(
+            store,
+            record_id=claimed.record_id,
+            claimed_attempt_count=attempt,
+            session=session,
+            finalize=completed,
+        )
     except GraphNotConnectedError:
         updated = replace(
-            current,
+            claimed,
             status=TapCleanupStatus.PENDING_AUTHORIZATION,
-            attempt_count=attempt,
             last_error_category=TapCleanupErrorCategory.AUTHORIZATION,
         )
-        store.upsert(updated)
-        return updated
+        return finalize_tap_message_cleanup_claim(
+            store,
+            record_id=claimed.record_id,
+            claimed_attempt_count=attempt,
+            session=session,
+            finalize=updated,
+        )
     except GraphPermissionError:
         updated = replace(
-            current,
+            claimed,
             status=TapCleanupStatus.PENDING_AUTHORIZATION,
-            attempt_count=attempt,
             last_error_category=TapCleanupErrorCategory.AUTHORIZATION,
         )
-        store.upsert(updated)
-        return updated
+        return finalize_tap_message_cleanup_claim(
+            store,
+            record_id=claimed.record_id,
+            claimed_attempt_count=attempt,
+            session=session,
+            finalize=updated,
+        )
     except GraphAuthenticationExpiredError:
         updated = replace(
-            current,
+            claimed,
             status=TapCleanupStatus.PENDING_AUTHORIZATION,
-            attempt_count=attempt,
             last_error_category=TapCleanupErrorCategory.AUTHORIZATION,
         )
-        store.upsert(updated)
-        return updated
+        return finalize_tap_message_cleanup_claim(
+            store,
+            record_id=claimed.record_id,
+            claimed_attempt_count=attempt,
+            session=session,
+            finalize=updated,
+        )
     except GraphNotFoundError:
         updated = replace(
-            current,
+            claimed,
             status=TapCleanupStatus.UNCERTAIN,
-            attempt_count=attempt,
             last_error_category=TapCleanupErrorCategory.NOT_FOUND,
         )
-        store.upsert(updated)
-        return updated
+        return finalize_tap_message_cleanup_claim(
+            store,
+            record_id=claimed.record_id,
+            claimed_attempt_count=attempt,
+            session=session,
+            finalize=updated,
+        )
     except GraphNetworkError:
         updated = replace(
-            current,
+            claimed,
             status=TapCleanupStatus.UNCERTAIN,
-            attempt_count=attempt,
             last_error_category=TapCleanupErrorCategory.NETWORK,
         )
-        store.upsert(updated)
-        return updated
+        return finalize_tap_message_cleanup_claim(
+            store,
+            record_id=claimed.record_id,
+            claimed_attempt_count=attempt,
+            session=session,
+            finalize=updated,
+        )
     except GraphRequestError as error:
         if error.details.status == 429:
             retry_after = error.details.retry_after or 0.0
             if retry_after > 0 and attempt < _MAX_RATE_LIMIT_ATTEMPTS:
                 retry_at = reference + timedelta(seconds=retry_after)
                 updated = replace(
-                    current,
+                    claimed,
                     status=TapCleanupStatus.DUE,
-                    attempt_count=attempt,
                     last_error_category=TapCleanupErrorCategory.RATE_LIMIT,
                     retry_not_before=retry_at,
                 )
-                store.upsert(updated)
-                return updated
+                return finalize_tap_message_cleanup_claim(
+                    store,
+                    record_id=claimed.record_id,
+                    claimed_attempt_count=attempt,
+                    session=session,
+                    finalize=updated,
+                )
             updated = replace(
-                current,
+                claimed,
                 status=TapCleanupStatus.UNCERTAIN,
-                attempt_count=attempt,
                 last_error_category=TapCleanupErrorCategory.RATE_LIMIT,
             )
-            store.upsert(updated)
-            return updated
+            return finalize_tap_message_cleanup_claim(
+                store,
+                record_id=claimed.record_id,
+                claimed_attempt_count=attempt,
+                session=session,
+                finalize=updated,
+            )
         updated = replace(
-            current,
+            claimed,
             status=TapCleanupStatus.FAILED,
-            attempt_count=attempt,
             last_error_category=TapCleanupErrorCategory.GRAPH,
         )
-        store.upsert(updated)
-        return updated
+        return finalize_tap_message_cleanup_claim(
+            store,
+            record_id=claimed.record_id,
+            claimed_attempt_count=attempt,
+            session=session,
+            finalize=updated,
+        )
     except Exception:
         logger.exception("Unexpected TAP cleanup failure")
         updated = replace(
-            current,
+            claimed,
             status=TapCleanupStatus.FAILED,
-            attempt_count=attempt,
             last_error_category=TapCleanupErrorCategory.GRAPH,
         )
-        store.upsert(updated)
-        return updated
+        return finalize_tap_message_cleanup_claim(
+            store,
+            record_id=claimed.record_id,
+            claimed_attempt_count=attempt,
+            session=session,
+            finalize=updated,
+        )

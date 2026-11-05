@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from mono365.graph.auth_provider import GraphTokenProvider
@@ -9,6 +10,10 @@ from mono365.graph.capabilities import GraphCapability
 from mono365.graph.client import GraphClient
 from mono365.graph.models import GraphSession
 from mono365.teams.tap_cleanup import attempt_tap_message_cleanup, record_matches_session
+from mono365.teams.tap_cleanup_claim import (
+    execution_snapshot_from_record,
+    record_matches_execution_snapshot,
+)
 from mono365.teams.tap_cleanup_early import (
     TapEarlyCleanupReview,
     evaluate_early_cleanup_review,
@@ -16,6 +21,9 @@ from mono365.teams.tap_cleanup_early import (
 )
 from mono365.teams.tap_cleanup_models import TapCleanupStatus, TapMessageCleanupRecord
 from mono365.teams.tap_cleanup_store import TapMessageCleanupStore
+
+LiveSessionResolver = Callable[[], tuple[GraphSession | None, int]]
+LiveAuthResolver = Callable[[], GraphTokenProvider | None]
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,6 +104,7 @@ def require_early_cleanup_session(
     *,
     expected_generation: int,
     live_generation: int,
+    binding: TapEarlyCleanupRecordBinding | None = None,
 ) -> str | None:
     if live_generation != expected_generation:
         return (
@@ -104,6 +113,14 @@ def require_early_cleanup_session(
         )
     if session.operator is None or not session.operator.object_id.strip():
         return "Operator identity is unavailable for Teams cleanup."
+    if binding is not None:
+        if session.tenant_id.strip().casefold() != binding.tenant_id.casefold():
+            return "The signed-in tenant no longer matches the confirmed cleanup record."
+        if (
+            session.operator.object_id.strip().casefold()
+            != binding.sender_object_id.casefold()
+        ):
+            return "The signed-in operator no longer matches the original message sender."
     if GraphCapability.USER_TAP_READWRITE not in session.granted_capabilities:
         return (
             "This session is missing UserAuthMethod-TAP.ReadWrite.All required to "
@@ -140,132 +157,149 @@ def load_verified_record_for_execution(
     return record
 
 
-def _record_execution_snapshot_unchanged(
-    before: TapMessageCleanupRecord,
-    after: TapMessageCleanupRecord,
-) -> bool:
-    return (
-        before.record_id == after.record_id
-        and before.status == after.status
-        and before.attempt_count == after.attempt_count
-        and before.message_id == after.message_id
-        and before.chat_id == after.chat_id
-        and before.tenant_id == after.tenant_id
-        and before.sender_object_id == after.sender_object_id
+def _resolve_live_cleanup_context(
+    *,
+    resolve_live_session: LiveSessionResolver,
+    resolve_live_auth: LiveAuthResolver,
+    expected_session_generation: int,
+    binding: TapEarlyCleanupRecordBinding,
+) -> tuple[GraphSession, GraphTokenProvider] | TapEarlyCleanupExecuteResult:
+    session, generation = resolve_live_session()
+    if session is None:
+        return _abort_result(
+            binding,
+            summary="Early cleanup aborted",
+            detail="The Microsoft Graph session is no longer available.",
+        )
+    session_error = require_early_cleanup_session(
+        session,
+        expected_generation=expected_session_generation,
+        live_generation=generation,
+        binding=binding,
     )
+    if session_error is not None:
+        return _abort_result(binding, summary="Early cleanup aborted", detail=session_error)
+    auth = resolve_live_auth()
+    if auth is None:
+        return _abort_result(
+            binding,
+            summary="Early cleanup aborted",
+            detail="Deployment Graph sign-in is required for Teams cleanup.",
+        )
+    return session, auth
+
+
+def _abort_result(
+    binding: TapEarlyCleanupRecordBinding,
+    *,
+    summary: str,
+    detail: str,
+    record: TapMessageCleanupRecord | None = None,
+    tap_count: int = 0,
+) -> TapEarlyCleanupExecuteResult:
+    placeholder = record or TapMessageCleanupRecord(
+        record_id=binding.record_id,
+        tenant_id=binding.tenant_id,
+        sender_object_id=binding.sender_object_id,
+        chat_id=binding.chat_id,
+        message_id=binding.message_id,
+        cleanup_due_at=_placeholder_now(),
+        status=TapCleanupStatus.SCHEDULED,
+    )
+    review = TapEarlyCleanupReview(
+        record=placeholder,
+        tap_count=tap_count or len(placeholder.tap_slots),
+        eligible=False,
+        summary=summary,
+        detail=detail,
+    )
+    return TapEarlyCleanupExecuteResult(review=review, record=placeholder)
+
+
+def _placeholder_now():
+    from datetime import datetime, timezone
+
+    return datetime.now(timezone.utc)
 
 
 def execute_early_cleanup(
     *,
     store: TapMessageCleanupStore,
-    session: GraphSession,
-    auth: GraphTokenProvider,
     read_client: GraphClient,
     binding: TapEarlyCleanupRecordBinding,
     expected_session_generation: int,
-    live_session_generation: int,
+    resolve_live_session: LiveSessionResolver,
+    resolve_live_auth: LiveAuthResolver,
 ) -> TapEarlyCleanupExecuteResult:
-    session_error = require_early_cleanup_session(
-        session,
-        expected_generation=expected_session_generation,
-        live_generation=live_session_generation,
+    initial = _resolve_live_cleanup_context(
+        resolve_live_session=resolve_live_session,
+        resolve_live_auth=resolve_live_auth,
+        expected_session_generation=expected_session_generation,
+        binding=binding,
     )
-    if session_error is not None:
-        record = store.get(binding.record_id)
-        placeholder = record or TapMessageCleanupRecord(
-            record_id=binding.record_id,
-            tenant_id=binding.tenant_id,
-            sender_object_id=binding.sender_object_id,
-            chat_id=binding.chat_id,
-            message_id=binding.message_id,
-            cleanup_due_at=session.connected_at,
-            status=TapCleanupStatus.SCHEDULED,
-        )
-        review = TapEarlyCleanupReview(
-            record=placeholder,
-            tap_count=len(placeholder.tap_slots),
-            eligible=False,
-            summary="Early cleanup aborted",
-            detail=session_error,
-        )
-        return TapEarlyCleanupExecuteResult(review=review, record=placeholder)
+    if isinstance(initial, TapEarlyCleanupExecuteResult):
+        return initial
+    session, _auth = initial
 
     try:
         record = load_verified_record_for_execution(store, binding)
     except ValueError as error:
         stale = store.get(binding.record_id)
-        placeholder = stale or TapMessageCleanupRecord(
-            record_id=binding.record_id,
-            tenant_id=binding.tenant_id,
-            sender_object_id=binding.sender_object_id,
-            chat_id=binding.chat_id,
-            message_id=binding.message_id,
-            cleanup_due_at=session.connected_at,
-            status=TapCleanupStatus.SCHEDULED,
-        )
-        review = TapEarlyCleanupReview(
-            record=placeholder,
-            tap_count=len(placeholder.tap_slots),
-            eligible=False,
+        return _abort_result(
+            binding,
             summary="Early cleanup aborted",
             detail=str(error),
+            record=stale,
         )
-        return TapEarlyCleanupExecuteResult(review=review, record=placeholder)
+
+    if not record_matches_session(record, session):
+        return _abort_result(
+            binding,
+            summary="Early cleanup aborted",
+            detail="Cleanup record does not belong to this tenant and operator.",
+            record=record,
+            tap_count=len(record.tap_slots),
+        )
 
     review = evaluate_early_cleanup_review(record, read_client)
     if not review.eligible:
         return TapEarlyCleanupExecuteResult(review=review, record=record)
 
-    if not record_matches_session(record, session):
-        updated = attempt_tap_message_cleanup(
-            store=store,
-            session=session,
-            auth=auth,
-            record=record,
-            allow_before_due_at=True,
-        )
-        return TapEarlyCleanupExecuteResult(review=review, record=updated)
+    eligibility_snapshot = execution_snapshot_from_record(record)
+
+    before_delete = _resolve_live_cleanup_context(
+        resolve_live_session=resolve_live_session,
+        resolve_live_auth=resolve_live_auth,
+        expected_session_generation=expected_session_generation,
+        binding=binding,
+    )
+    if isinstance(before_delete, TapEarlyCleanupExecuteResult):
+        return before_delete
+    live_session, live_auth = before_delete
 
     try:
         fresh = load_verified_record_for_execution(store, binding)
     except ValueError as error:
-        review = TapEarlyCleanupReview(
-            record=record,
-            tap_count=review.tap_count,
-            eligible=False,
+        return _abort_result(
+            binding,
             summary="Early cleanup aborted",
             detail=str(error),
-        )
-        return TapEarlyCleanupExecuteResult(review=review, record=record)
-
-    if not _record_execution_snapshot_unchanged(record, fresh):
-        review = TapEarlyCleanupReview(
-            record=fresh,
+            record=record,
             tap_count=review.tap_count,
-            eligible=False,
+        )
+
+    if not record_matches_execution_snapshot(fresh, eligibility_snapshot):
+        return _abort_result(
+            binding,
             summary="Early cleanup aborted",
             detail=(
                 "The cleanup record changed while eligibility was verified "
                 "(for example scheduled cleanup or another operator action). "
                 "Review again before deleting the Teams message."
             ),
-        )
-        return TapEarlyCleanupExecuteResult(review=review, record=fresh)
-
-    session_error = require_early_cleanup_session(
-        session,
-        expected_generation=expected_session_generation,
-        live_generation=live_session_generation,
-    )
-    if session_error is not None:
-        review = TapEarlyCleanupReview(
             record=fresh,
             tap_count=review.tap_count,
-            eligible=False,
-            summary="Early cleanup aborted",
-            detail=session_error,
         )
-        return TapEarlyCleanupExecuteResult(review=review, record=fresh)
 
     review = evaluate_early_cleanup_review(fresh, read_client)
     if not review.eligible:
@@ -273,8 +307,8 @@ def execute_early_cleanup(
 
     updated = attempt_tap_message_cleanup(
         store=store,
-        session=session,
-        auth=auth,
+        session=live_session,
+        auth=live_auth,
         record=fresh,
         allow_before_due_at=True,
     )

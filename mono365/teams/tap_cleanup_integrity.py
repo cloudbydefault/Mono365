@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import hmac
 import hashlib
+import hmac
 import os
 import sys
 from datetime import timezone
@@ -37,13 +37,9 @@ def load_or_create_cleanup_signing_key(path: Path | None = None) -> bytes:
     return key
 
 
-def record_integrity_digest(
-    record: TapMessageCleanupRecord,
-    *,
-    key: bytes,
-    include_tap_slots: bool = True,
-) -> str:
-    canonical = "|".join(
+def _legacy_canonical_string(record: TapMessageCleanupRecord) -> str:
+    """Byte-compatible with pre-tap_slots HMAC (ten fields, no trailing delimiter)."""
+    return "|".join(
         (
             record.record_id.casefold(),
             record.tenant_id.casefold(),
@@ -59,15 +55,46 @@ def record_integrity_digest(
                 if record.retry_not_before is not None
                 else ""
             ),
-            (
-                canonical_tap_slots_digest(record.tap_slots)
-                if include_tap_slots
-                else ""
-            ),
+        )
+    )
+
+
+def legacy_record_integrity_digest(
+    record: TapMessageCleanupRecord,
+    *,
+    key: bytes,
+) -> str:
+    digest = hmac.new(
+        key,
+        _legacy_canonical_string(record).encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+    return digest
+
+
+def record_integrity_digest_with_tap_slots(
+    record: TapMessageCleanupRecord,
+    *,
+    key: bytes,
+) -> str:
+    canonical = "|".join(
+        (
+            _legacy_canonical_string(record),
+            canonical_tap_slots_digest(record.tap_slots),
         )
     )
     digest = hmac.new(key, canonical.encode("utf-8"), hashlib.sha256).hexdigest()
     return digest
+
+
+def record_integrity_digest(
+    record: TapMessageCleanupRecord,
+    *,
+    key: bytes,
+) -> str:
+    if record.tap_slots:
+        return record_integrity_digest_with_tap_slots(record, key=key)
+    return legacy_record_integrity_digest(record, key=key)
 
 
 def verify_record_integrity(
@@ -78,13 +105,15 @@ def verify_record_integrity(
 ) -> bool:
     if not isinstance(integrity, str) or not integrity.strip():
         return False
-    expected = record_integrity_digest(record, key=key, include_tap_slots=True)
-    if hmac.compare_digest(expected, integrity.strip().casefold()):
-        return True
+    normalized = integrity.strip().casefold()
     if record.tap_slots:
-        return False
-    legacy = record_integrity_digest(record, key=key, include_tap_slots=False)
-    return hmac.compare_digest(legacy, integrity.strip().casefold())
+        expected = record_integrity_digest_with_tap_slots(record, key=key)
+        return hmac.compare_digest(expected, normalized)
+    legacy = legacy_record_integrity_digest(record, key=key)
+    if hmac.compare_digest(legacy, normalized):
+        return True
+    slots_variant = record_integrity_digest_with_tap_slots(record, key=key)
+    return hmac.compare_digest(slots_variant, normalized)
 
 
 def _restrict_key_permissions(path: Path) -> None:

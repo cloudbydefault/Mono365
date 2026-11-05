@@ -213,23 +213,25 @@ class TapRevokeController(QObject):
             raise ValueError("Teams cleanup store is not available.")
         service = self._service
         self._require_session()
-        auth = self._require_auth()
         self._early_token += 1
         token = self._early_token
         generation = service.generation
         self._busy = True
 
         def run() -> TapEarlyCleanupExecutePayload:
-            live_session = self._require_session()
-            live_generation = service.generation
+            def resolve_live_session() -> tuple[GraphSession | None, int]:
+                return service.session, service.generation
+
+            def resolve_live_auth() -> GraphTokenProvider | None:
+                return getattr(service, "_auth", None)
+
             result = execute_early_cleanup(
                 store=self._cleanup_store,
-                session=live_session,
-                auth=auth,
                 read_client=service.graph_client(),
                 binding=binding,
                 expected_session_generation=session_generation,
-                live_session_generation=live_generation,
+                resolve_live_session=resolve_live_session,
+                resolve_live_auth=resolve_live_auth,
             )
             return TapEarlyCleanupExecutePayload(result=result, early_token=token)
 

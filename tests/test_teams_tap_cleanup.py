@@ -405,8 +405,8 @@ def test_identity_mismatch_marks_failed_without_graph_call(signed_store, monkeyp
         record=record,
         now=NOW,
     )
-    assert updated.status is TapCleanupStatus.FAILED
-    assert updated.last_error_category is TapCleanupErrorCategory.IDENTITY_MISMATCH
+    assert updated.status is record.status
+    assert updated.attempt_count == record.attempt_count
     assert not called
 
 

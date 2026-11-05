@@ -48,7 +48,9 @@ Scheduled expiration cleanup is unchanged and remains the fallback.
 
 - Contradictory Graph GET/LIST TAP reads fail closed unless LIST data proves the recorded method is unusable with matching identity metadata.
 - Early delete never targets the first matching record by default when multiple exist.
-- Scheduled cleanup runner and manual early cleanup share the same store locks; stale or mutated records abort instead of blind retry.
+- Scheduled cleanup runner and manual early cleanup share atomic store claims under the cleanup file lock; Graph DELETE runs only after a successful claim and never while the lock is held.
+- Legacy cleanup HMAC uses the original ten-field canonical string; records with `tap_slots` use an eleventh digest segment. Empty-slot records verify against both formats.
+- Early delete re-resolves the live Graph session, generation, operator, tenant, and auth immediately before Teams soft-delete.
 
 ## Soft-delete vs retention
 
