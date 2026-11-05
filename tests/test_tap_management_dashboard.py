@@ -594,3 +594,129 @@ def test_tap_management_screenshot_920x720(qapp) -> None:
     assert pixmap.save(str(target), "PNG")
     assert view._scroll.verticalScrollBar().maximum() > 0
     view.close()
+
+
+def test_tap_management_cleanup_tables_independent_column_widths(
+    qapp, tmp_path, monkeypatch
+) -> None:
+    from PyQt6.QtCore import QSettings
+
+    from mono365.ui.table_column_layout import (
+        _active_layout_controller,
+        reset_table_layout_settings_cache,
+    )
+    from mono365.ui.views.tap_management import TapManagementView
+
+    reset_table_layout_settings_cache()
+    ini_path = tmp_path / "table_columns.ini"
+    settings = QSettings(str(ini_path), QSettings.Format.IniFormat)
+    monkeypatch.setattr(
+        "mono365.ui.table_column_layout.get_table_layout_settings",
+        lambda: settings,
+    )
+    view = TapManagementView()
+    associated, legacy = _sample_cleanup_records()
+    view._populate_table(view._associated_table, (associated,))
+    view._populate_table(view._legacy_table, (legacy,))
+    view._associated_table.horizontalHeader().resizeSection(2, 260)
+    view._associated_table.horizontalHeader().resizeSection(3, 300)
+    view._legacy_table.horizontalHeader().resizeSection(2, 180)
+    for table in (view._associated_table, view._legacy_table):
+        controller = _active_layout_controller(table.horizontalHeader())
+        assert controller is not None
+        controller.flush_now()
+    view.close()
+
+    reloaded = TapManagementView()
+    reloaded._populate_table(reloaded._associated_table, (associated,))
+    reloaded._populate_table(reloaded._legacy_table, (legacy,))
+    assert reloaded._associated_table.horizontalHeader().sectionSize(2) == 260
+    assert reloaded._associated_table.horizontalHeader().sectionSize(3) == 300
+    assert reloaded._legacy_table.horizontalHeader().sectionSize(2) == 180
+    reloaded.close()
+
+
+def test_tap_management_cleanup_selection_after_refresh_with_resized_columns(
+    qapp, tmp_path, monkeypatch
+) -> None:
+    from PyQt6.QtCore import QSettings
+
+    from mono365.ui.table_column_layout import reset_table_layout_settings_cache
+    from mono365.ui.views.tap_management import TapManagementView
+    from mono365.ui.tap_management_state import TapManagementCleanupPayload
+
+    reset_table_layout_settings_cache()
+    ini_path = tmp_path / "table_columns.ini"
+    settings = QSettings(str(ini_path), QSettings.Format.IniFormat)
+    monkeypatch.setattr(
+        "mono365.ui.table_column_layout.get_table_layout_settings",
+        lambda: settings,
+    )
+    view = TapManagementView()
+    view._graph_generation = 1
+    associated, legacy = _sample_cleanup_records()
+    view._associated_records = (associated,)
+    view._legacy_records = (legacy,)
+    view._populate_table(view._associated_table, (associated,))
+    view._populate_table(view._legacy_table, (legacy,))
+    view._associated_table.horizontalHeader().resizeSection(1, 220)
+    view._legacy_table.selectRow(0)
+    view._on_cleanup_table_selection_changed(view._legacy_table)
+    payload = TapManagementCleanupPayload(
+        associated=(associated,),
+        legacy=(legacy,),
+        cleanup_token=1,
+        session_generation=1,
+    )
+    view._on_cleanup_loaded(payload)
+    selected = view._selected_cleanup_record()
+    assert selected is not None
+    assert selected.record_id == legacy.record_id
+    view.close()
+
+
+def test_tap_management_resized_cleanup_columns_screenshot(qapp) -> None:
+    from PyQt6.QtCore import QSize
+    from PyQt6.QtGui import QPixmap
+
+    from mono365.ui.views.tap_management import TapManagementView
+
+    view = TapManagementView()
+    view.set_graph_policy(
+        connected=True,
+        tap_readwrite=True,
+        tenant_id=TENANT,
+        graph_generation=1,
+        operator_object_id=OPERATOR,
+    )
+    view._apply_resolved_user(_user(), input_token="adele@contoso.com")
+    associated, legacy = _sample_cleanup_records()
+    view._populate_table(view._associated_table, (associated,))
+    view._populate_table(view._legacy_table, (legacy,))
+    view._summary_cleanup.setText("Cleanup: 2 record(s)")
+    default_dir = (
+        Path(__file__).resolve().parents[1]
+        / "docs/feature/resizable-table-columns"
+    )
+    default_dir.mkdir(parents=True, exist_ok=True)
+    view.resize(920, 720)
+    view.show()
+    qapp.processEvents()
+    before = QPixmap(QSize(920, 720))
+    view.render(before)
+    assert before.save(str(default_dir / "screenshot-tap-management-before.png"), "PNG")
+    header = view._associated_table.horizontalHeader()
+    header.resizeSection(0, 120)
+    header.resizeSection(2, 280)
+    header.resizeSection(4, 240)
+    legacy_header = view._legacy_table.horizontalHeader()
+    legacy_header.resizeSection(1, 200)
+    legacy_header.resizeSection(3, 260)
+    qapp.processEvents()
+    after = QPixmap(QSize(920, 720))
+    view.render(after)
+    assert after.save(
+        str(default_dir / "screenshot-tap-management-after-resized.png"),
+        "PNG",
+    )
+    view.close()

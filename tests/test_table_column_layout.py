@@ -460,3 +460,76 @@ def test_teams_tap_preview_tap_column_is_interactive(qapp, layout_settings) -> N
     header.resizeSection(2, 220)
     assert header.sectionSize(2) == 220
     table.close()
+
+
+def test_debounced_save_persisted_on_schema_switch_before_timer(qapp, layout_settings) -> None:
+    """Resize, reconfigure before 250 ms debounce, restore original schema widths."""
+    table = QTableWidget(0, 7)
+    table.setHorizontalHeaderLabels([f"C{i}" for i in range(7)])
+    columns = uniform_data_columns(7, default_width=100)
+
+    def apply_schema(schema: str):
+        return reconfigure_table_column_layout(
+            table,
+            settings_key=f"tests.debounce.{schema}",
+            columns=columns,
+            schema_id=schema,
+            settings=layout_settings,
+        )
+
+    apply_schema("alpha")
+    table.horizontalHeader().resizeSection(0, 292)
+    apply_schema("beta")
+    assert table.horizontalHeader().sectionSize(0) == 100
+    table.horizontalHeader().resizeSection(0, 155)
+    apply_schema("alpha")
+    assert table.horizontalHeader().sectionSize(0) == 292
+    table.close()
+
+
+def test_stale_debounce_timer_does_not_overwrite_other_schema(qapp, layout_settings) -> None:
+    table = QTableWidget(0, 7)
+    table.setHorizontalHeaderLabels([f"C{i}" for i in range(7)])
+    columns = uniform_data_columns(7, default_width=100)
+
+    reconfigure_table_column_layout(
+        table,
+        settings_key="tests.stale.alpha",
+        columns=columns,
+        schema_id="alpha",
+        settings=layout_settings,
+    )
+    table.horizontalHeader().resizeSection(0, 280)
+    reconfigure_table_column_layout(
+        table,
+        settings_key="tests.stale.beta",
+        columns=columns,
+        schema_id="beta",
+        settings=layout_settings,
+    )
+    table.horizontalHeader().resizeSection(0, 120)
+    handle = reconfigure_table_column_layout(
+        table,
+        settings_key="tests.stale.alpha",
+        columns=columns,
+        schema_id="alpha",
+        settings=layout_settings,
+    )
+    assert table.horizontalHeader().sectionSize(0) == 280
+    qapp.processEvents()
+    QTest.qWait(300)
+    qapp.processEvents()
+    assert table.horizontalHeader().sectionSize(0) == 280
+    handle.save_now()
+    reloaded = QTableWidget(0, 7)
+    reloaded.setHorizontalHeaderLabels([f"C{i}" for i in range(7)])
+    attach_table_column_layout(
+        reloaded,
+        settings_key="tests.stale.beta",
+        columns=columns,
+        schema_id="beta",
+        settings=layout_settings,
+    )
+    assert reloaded.horizontalHeader().sectionSize(0) == 120
+    table.close()
+    reloaded.close()

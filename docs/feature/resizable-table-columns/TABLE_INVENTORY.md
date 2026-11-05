@@ -43,8 +43,8 @@ All keys are stored under `config/table_columns.ini` → `[tables/…]`.
 | `dialogs.offboarding_options.enterprise_apps` | Offboarding options (apps) |
 | `dialogs.offboarding_options.access_packages` | Offboarding options (access packages) |
 | `dialogs.offboarding_options.directory_roles` | Offboarding options (directory roles) |
-| `tap_management.associated` | TAP Management associated cleanup (PR #68) |
-| `tap_management.legacy` | TAP Management legacy cleanup (PR #68) |
+| `tap_management.associated` | Tools → TAP Management — Associated Teams cleanup |
+| `tap_management.legacy` | Tools → TAP Management — Legacy cleanup |
 
 ## Prior resize modes (replaced)
 

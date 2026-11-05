@@ -18,11 +18,13 @@ This change affects data tables across Tools, Identity, Devices, Exchange, Acces
 
 ## TAP Management (PR #68)
 
-When **Tools → TAP Management** is available (PR #68), its **Associated** and **Legacy** cleanup tables use settings keys `tap_management.associated` and `tap_management.legacy` with the same resize and reset behavior.
+**Tools → TAP Management** **Associated** and **Legacy** cleanup tables use settings keys `tap_management.associated` and `tap_management.legacy` with the same resize and reset behavior.
 
-Screenshots (Teams TAP cleanup panel — same header interaction as TAP Management tables):
+Screenshots (TAP Management with manually resized cleanup columns):
 
-- [screenshot-tap-cleanup-before.png](./screenshot-tap-cleanup-before.png)
-- [screenshot-tap-cleanup-after-resized.png](./screenshot-tap-cleanup-after-resized.png)
+- [screenshot-tap-management-before.png](./screenshot-tap-management-before.png)
+- [screenshot-tap-management-after-resized.png](./screenshot-tap-management-after-resized.png)
+
+Teams TAP cleanup panel (Settings) uses the same helper — see [screenshot-tap-cleanup-before.png](./screenshot-tap-cleanup-before.png).
 
 See [TABLE_INVENTORY.md](./TABLE_INVENTORY.md) for the full list of settings keys.

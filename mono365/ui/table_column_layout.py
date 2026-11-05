@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Protocol
 
-from PyQt6.QtCore import QByteArray, QSettings, QTimer, Qt
+from PyQt6.QtCore import QByteArray, QObject, QSettings, QTimer, Qt
 from PyQt6.QtGui import QAction
 from PyQt6.QtWidgets import (
     QAbstractItemView,
@@ -21,6 +21,7 @@ from mono365.core.paths import get_app_paths
 
 _LAYOUT_VERSION = 1
 _SETTINGS_GROUP = "tables"
+_CONTROLLER_TYPE_NAME = "_TableColumnLayoutController"
 
 
 class ColumnResizeKind(str, Enum):
@@ -81,6 +82,81 @@ def reset_table_layout_settings_cache() -> None:
     _layout_settings = None
 
 
+class _TableColumnLayoutController(QObject):
+    """Owns debounced persistence and header signal wiring for one layout binding."""
+
+    def __init__(
+        self,
+        *,
+        header: QHeaderView,
+        store: QSettings,
+        settings_key: str,
+        schema_id: str,
+        columns: tuple[TableColumnSpec, ...],
+        handle: TableColumnLayoutHandle | None = None,
+    ) -> None:
+        super().__init__(header)
+        self._header = header
+        self._store = store
+        self._settings_key = settings_key
+        self._schema_id = schema_id
+        self._columns = columns
+        self._handle = handle
+        self._retired = False
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.setInterval(250)
+        self._timer.timeout.connect(self._flush_save)
+        header.sectionResized.connect(self._on_section_resized)
+        header.customContextMenuRequested.connect(self._show_header_menu)
+
+    def retire(self, *, flush: bool = True) -> None:
+        if self._retired:
+            return
+        self._timer.stop()
+        if flush:
+            self._flush_save()
+        self._retired = True
+        try:
+            self._header.sectionResized.disconnect(self._on_section_resized)
+        except TypeError:
+            pass
+        try:
+            self._header.customContextMenuRequested.disconnect(self._show_header_menu)
+        except TypeError:
+            pass
+        self.deleteLater()
+
+    def flush_now(self) -> None:
+        self._timer.stop()
+        self._flush_save()
+
+    def _on_section_resized(self, *_args: object) -> None:
+        if self._retired:
+            return
+        self._timer.start()
+
+    def _flush_save(self) -> None:
+        if self._retired:
+            return
+        _persist_header_state(
+            self._store,
+            self._settings_key,
+            self._header,
+            column_count=len(self._columns),
+            schema_id=self._schema_id,
+        )
+
+    def _show_header_menu(self, position) -> None:  # noqa: ANN001
+        if self._retired or self._handle is None:
+            return
+        menu = QMenu(self._header)
+        reset_action = QAction("Reset column widths", menu)
+        reset_action.triggered.connect(self._handle.reset_to_defaults)
+        menu.addAction(reset_action)
+        menu.exec(self._header.mapToGlobal(position))
+
+
 @dataclass(slots=True)
 class TableColumnLayoutHandle:
     settings_key: str
@@ -88,37 +164,28 @@ class TableColumnLayoutHandle:
     _header: QHeaderView
     _columns: tuple[TableColumnSpec, ...]
     _settings: QSettings
-    _save_timer: QTimer
+    _controller: _TableColumnLayoutController
 
     def reset_to_defaults(self) -> None:
         _apply_default_widths(self._header, self._columns)
-        _persist_header_state(
-            self._settings,
-            self.settings_key,
-            self._header,
-            column_count=len(self._columns),
-            schema_id=self.schema_id,
-        )
+        self._controller.flush_now()
 
     def save_now(self) -> None:
-        _persist_header_state(
-            self._settings,
-            self.settings_key,
-            self._header,
-            column_count=len(self._columns),
-            schema_id=self.schema_id,
-        )
+        self._controller.flush_now()
 
 
-def _disconnect_header_layout(header: QHeaderView) -> None:
-    try:
-        header.customContextMenuRequested.disconnect()
-    except TypeError:
-        pass
-    try:
-        header.sectionResized.disconnect()
-    except TypeError:
-        pass
+def _active_layout_controller(header: QHeaderView) -> _TableColumnLayoutController | None:
+    active: _TableColumnLayoutController | None = None
+    for child in header.children():
+        if isinstance(child, _TableColumnLayoutController) and not child._retired:
+            active = child
+    return active
+
+
+def _retire_layout_controller(header: QHeaderView, *, flush: bool = True) -> None:
+    controller = _active_layout_controller(header)
+    if controller is not None:
+        controller.retire(flush=flush)
 
 
 def reconfigure_table_column_layout(
@@ -130,7 +197,8 @@ def reconfigure_table_column_layout(
     settings: QSettings | None = None,
 ) -> TableColumnLayoutHandle:
     """Replace column layout wiring (e.g. when table schema changes)."""
-    _disconnect_header_layout(table.horizontalHeader())
+    header = table.horizontalHeader()
+    _retire_layout_controller(header, flush=True)
     return attach_table_column_layout(
         table,
         settings_key=settings_key,
@@ -158,6 +226,8 @@ def attach_table_column_layout(
             f"({table.columnCount()}) for {settings_key!r}."
         )
 
+    _retire_layout_controller(header, flush=True)
+
     table.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
     header.setStretchLastSection(False)
     header.setSectionsMovable(False)
@@ -175,42 +245,23 @@ def attach_table_column_layout(
     if not restored:
         _apply_default_widths(header, columns)
 
-    save_timer = QTimer(header)
-    save_timer.setSingleShot(True)
-    save_timer.setInterval(250)
-
-    def _schedule_save() -> None:
-        save_timer.start()
-
-    def _flush_save() -> None:
-        _persist_header_state(
-            store,
-            settings_key,
-            header,
-            column_count=len(columns),
-            schema_id=schema_id,
-        )
-
-    save_timer.timeout.connect(_flush_save)
-    header.sectionResized.connect(lambda *_args: _schedule_save())
-
+    controller = _TableColumnLayoutController(
+        header=header,
+        store=store,
+        settings_key=settings_key,
+        schema_id=schema_id,
+        columns=columns,
+    )
     handle = TableColumnLayoutHandle(
         settings_key=settings_key,
         schema_id=schema_id,
         _header=header,
         _columns=columns,
         _settings=store,
-        _save_timer=save_timer,
+        _controller=controller,
     )
-
-    def _show_header_menu(position) -> None:  # noqa: ANN001
-        menu = QMenu(header)
-        reset_action = QAction("Reset column widths", menu)
-        reset_action.triggered.connect(handle.reset_to_defaults)
-        menu.addAction(reset_action)
-        menu.exec(header.mapToGlobal(position))
-
-    header.customContextMenuRequested.connect(_show_header_menu)
+    controller._handle = handle
+    controller.setObjectName(_CONTROLLER_TYPE_NAME)
     return handle
 
 
