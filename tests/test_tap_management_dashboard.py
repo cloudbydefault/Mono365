@@ -248,6 +248,7 @@ def test_tap_management_view_clears_on_session_change(qapp) -> None:
         operator_object_id=OPERATOR,
     )
     view._apply_resolved_user(_user(), input_token="adele@contoso.com")
+    assert view._user_picker.input_text() == "adele@contoso.com"
     view.set_graph_policy(
         connected=True,
         tap_readwrite=True,
@@ -256,7 +257,180 @@ def test_tap_management_view_clears_on_session_change(qapp) -> None:
         operator_object_id=OPERATOR,
     )
     assert view._resolved_user is None
+    assert view._user_picker.input_text() == ""
     view.close()
+
+
+def test_editing_user_preserves_search_input(qapp) -> None:
+    from mono365.ui.views.tap_management import TapManagementView
+
+    view = TapManagementView()
+    view.set_graph_policy(
+        connected=True,
+        tap_readwrite=True,
+        tenant_id=TENANT,
+        graph_generation=1,
+        operator_object_id=OPERATOR,
+    )
+    view._apply_resolved_user(_user(), input_token="adele@contoso.com")
+    view._identity_name.setText("Adele Vance")
+    view._user_picker.selection_changed.connect(view._on_picker_selection_changed)
+    picker_input = view._user_picker._input
+    picker_input.setText("bob@contoso.com")
+    view._user_picker._on_text_edited("bob@contoso.com")
+    qapp.processEvents()
+    assert view._resolved_user is None
+    assert picker_input.text() == "bob@contoso.com"
+    assert view._identity_name.text() == "—"
+    assert view._summary_scope.text() == "Scope: single user"
+    view.close()
+
+
+def _sample_cleanup_records():
+    associated = _record(
+        record_id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        slots=(TapCleanupTapSlot(user_object_id=USER, authentication_method_id=METHOD),),
+    )
+    legacy = _record(record_id="bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb")
+    return associated, legacy
+
+
+def test_cleanup_table_selection_is_exclusive(qapp) -> None:
+    from mono365.ui.views.tap_management import TapManagementView
+
+    view = TapManagementView()
+    associated, legacy = _sample_cleanup_records()
+    view._associated_records = (associated,)
+    view._legacy_records = (legacy,)
+    view._populate_table(view._associated_table, (associated,))
+    view._populate_table(view._legacy_table, (legacy,))
+
+    view._associated_table.selectRow(0)
+    qapp.processEvents()
+    assert view._active_cleanup_table is view._associated_table
+    assert view._selected_cleanup_record() is associated
+
+    view._legacy_table.selectRow(0)
+    view._on_cleanup_table_selection_changed(view._legacy_table)
+    qapp.processEvents()
+    assert view._active_cleanup_table is view._legacy_table
+    assert view._selected_cleanup_record() is legacy
+    assert view._associated_table.currentRow() < 0
+
+    view._legacy_table.clearSelection()
+    view._legacy_table.setCurrentCell(-1, -1)
+    view._on_cleanup_table_selection_changed(view._legacy_table)
+    assert view._selected_cleanup_record() is None
+    view.close()
+
+
+def test_cleanup_selection_restored_after_refresh(qapp) -> None:
+    from mono365.ui.views.tap_management import TapManagementView
+    from mono365.ui.tap_management_state import TapManagementCleanupPayload
+
+    view = TapManagementView()
+    view._graph_generation = 1
+    associated, legacy = _sample_cleanup_records()
+    view._populate_table(view._associated_table, (associated,))
+    view._populate_table(view._legacy_table, (legacy,))
+    view._associated_table.selectRow(0)
+    view._on_cleanup_table_selection_changed(view._associated_table)
+    payload = TapManagementCleanupPayload(
+        associated=(associated,),
+        legacy=(legacy,),
+        cleanup_token=1,
+        session_generation=1,
+    )
+    view._on_cleanup_loaded(payload)
+    assert view._selected_cleanup_record() is associated
+    view.close()
+
+
+def test_stale_tap_status_does_not_apply_after_user_change(qapp) -> None:
+    from mono365.actions.tap_management_dashboard import TapDashboardTapSnapshot, TapDashboardTapState
+    from mono365.ui.tap_management_state import TapManagementStatusPayload
+    from mono365.ui.views.tap_management import TapManagementView
+
+    view = TapManagementView()
+    view._graph_generation = 1
+    view._apply_resolved_user(_user(), input_token="adele@contoso.com")
+    view._tap_status_user_id = USER
+    other = LiveUser(
+        id=OTHER,
+        display_name="Bob",
+        user_principal_name="bob@contoso.com",
+        mail=None,
+        account_enabled=True,
+        user_type="Member",
+        external_user_state=None,
+        on_premises_sync_enabled=None,
+        department=None,
+        company_name=None,
+        job_title=None,
+    )
+    view._apply_resolved_user(other, input_token="bob@contoso.com")
+    stale = TapManagementStatusPayload(
+        user=_user(),
+        snapshot=TapDashboardTapSnapshot(
+            TapDashboardTapState.LOADED,
+            None,
+            _method(),
+            NOW,
+        ),
+        status_token=1,
+        session_generation=1,
+    )
+    view._on_tap_status(stale)
+    assert view._tap_state.text() == "—"
+    view.close()
+
+
+def test_controller_releases_workers_after_resolve(qapp, qtbot) -> None:
+    from unittest.mock import MagicMock, patch
+
+    from mono365.ui.tap_management_state import TapManagementController
+
+    service = MagicMock()
+    service.session = _session()
+    service.generation = 1
+    users_api = MagicMock()
+    service.graph_client.return_value = MagicMock()
+    live = _user()
+    target = MagicMock()
+    target.is_resolved = True
+    target.live_user = live
+    target.resolution_error = None
+    users_api.get.return_value = live
+
+    controller = TapManagementController(service)
+    with patch(
+        "mono365.ui.tap_management_state.resolve_manual_users",
+        return_value=(target,),
+    ):
+        with patch("mono365.ui.tap_management_state.GraphUsers", return_value=users_api):
+            controller.resolve_user("adele@contoso.com")
+            qtbot.waitUntil(lambda: not controller.busy, timeout=5000)
+
+    assert controller.worker_count == 0
+
+
+def test_controller_releases_workers_after_failure(qapp, qtbot) -> None:
+    from unittest.mock import MagicMock
+
+    from mono365.ui.tap_management_state import TapManagementController
+
+    service = MagicMock()
+    service.session = _session()
+    service.generation = 1
+
+    def _boom() -> None:
+        raise RuntimeError("network down")
+
+    controller = TapManagementController(service)
+    controller._busy = True
+    controller._start_worker(_boom, 1, controller._search_done)
+    qtbot.waitUntil(lambda: not controller.busy, timeout=5000)
+    assert controller.worker_count == 0
 
 
 def test_tools_view_open_revoke_prefills_upn(qapp) -> None:
@@ -291,6 +465,11 @@ def test_tap_management_screenshot_920x720(qapp) -> None:
         operator_object_id=OPERATOR,
     )
     view._apply_resolved_user(_user(), input_token="adele@contoso.com")
+    associated, legacy = _sample_cleanup_records()
+    view._associated_records = (associated,)
+    view._legacy_records = (legacy,)
+    view._populate_table(view._associated_table, (associated,))
+    view._populate_table(view._legacy_table, (legacy,))
     view._tap_state.setText("TAP present")
     view._summary_tap.setText("TAP: TAP present")
     view._summary_cleanup.setText("Cleanup: 2 record(s)")
@@ -305,4 +484,5 @@ def test_tap_management_screenshot_920x720(qapp) -> None:
     )
     target.parent.mkdir(parents=True, exist_ok=True)
     assert pixmap.save(str(target), "PNG")
+    assert view._scroll.verticalScrollBar().maximum() > 0
     view.close()

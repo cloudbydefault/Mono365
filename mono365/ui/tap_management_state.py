@@ -105,6 +105,10 @@ class TapManagementController(QObject):
     def busy(self) -> bool:
         return self._busy
 
+    @property
+    def worker_count(self) -> int:
+        return len(self._workers)
+
     def invalidate_pending(self) -> None:
         self._search_token += 1
         self._confirm_token += 1
@@ -314,55 +318,70 @@ class TapManagementController(QObject):
         self,
         operation: Callable[[], object],
         generation: int,
-        handler: Callable[[object, int], None],
+        done_slot: Callable[[_Worker, object, int], None],
     ) -> None:
         worker = _Worker(operation, session_generation=generation)
-        worker.signals.completed.connect(
-            lambda worker_obj, payload, session_generation: handler(payload, session_generation)
-        )
+        worker.signals.completed.connect(done_slot)
         worker.signals.failed.connect(self._failed)
         self._workers.add(worker)
         self._pool.start(worker)
 
-    @pyqtSlot(object, int)
-    def _search_done(self, payload: TapRevokeSearchPayload, session_generation: int) -> None:
+    @pyqtSlot(object, object, int)
+    def _search_done(self, worker: _Worker, value: object, generation: int) -> None:
+        self._workers.discard(worker)
         self._busy = False
-        if session_generation != self._service.generation:
+        if generation != self._service.generation:
             return
-        self.search_completed.emit(payload)
+        assert isinstance(value, TapRevokeSearchPayload)
+        if value.search_token != self._search_token:
+            return
+        self.search_completed.emit(value)
 
     @pyqtSlot(object, str, int)
-    def _failed(self, _worker: object, message: str, session_generation: int) -> None:
+    def _failed(self, worker: _Worker, message: str, generation: int) -> None:
+        self._workers.discard(worker)
         self._busy = False
-        if session_generation != self._service.generation:
+        if generation != self._service.generation:
             return
         self.operation_failed.emit(message)
 
-    @pyqtSlot(object, int)
-    def _confirm_done(self, payload: TapRevokeConfirmUserPayload, session_generation: int) -> None:
+    @pyqtSlot(object, object, int)
+    def _confirm_done(self, worker: _Worker, value: object, generation: int) -> None:
+        self._workers.discard(worker)
         self._busy = False
-        if session_generation != self._service.generation:
+        if generation != self._service.generation:
             return
-        if payload.message is not None:
-            self.confirm_user_failed.emit(payload.message)
+        assert isinstance(value, TapRevokeConfirmUserPayload)
+        if value.confirm_token != self._confirm_token:
             return
-        self.confirm_user_completed.emit(payload)
+        if value.message is not None or value.live is None:
+            self.confirm_user_failed.emit(
+                value.message or "Could not confirm the selected user."
+            )
+            return
+        self.confirm_user_completed.emit(value)
 
-    @pyqtSlot(object, int)
-    def _resolve_done(self, payload: TapRevokeResolvePayload, session_generation: int) -> None:
+    @pyqtSlot(object, object, int)
+    def _resolve_done(self, worker: _Worker, value: object, generation: int) -> None:
+        self._workers.discard(worker)
         self._busy = False
-        if session_generation != self._service.generation:
+        if generation != self._service.generation:
             return
-        if payload.live is None:
-            self.resolve_failed.emit(payload.message or "Could not verify the user.")
+        assert isinstance(value, TapRevokeResolvePayload)
+        if value.resolve_token != self._resolve_token:
             return
-        self.resolve_completed.emit(payload)
+        if value.live is None:
+            self.resolve_failed.emit(value.message or "Could not verify the user.")
+            return
+        self.resolve_completed.emit(value)
 
-    @pyqtSlot(object, int)
-    def _status_done(self, payload: TapManagementStatusPayload, session_generation: int) -> None:
+    @pyqtSlot(object, object, int)
+    def _status_done(self, worker: _Worker, value: object, generation: int) -> None:
+        self._workers.discard(worker)
         self._busy = False
-        if session_generation != self._service.generation:
+        if generation != self._service.generation:
             return
-        if payload.status_token != self._status_token:
+        assert isinstance(value, TapManagementStatusPayload)
+        if value.status_token != self._status_token:
             return
-        self.tap_status_completed.emit(payload)
+        self.tap_status_completed.emit(value)

@@ -13,6 +13,7 @@ from PyQt6.QtWidgets import (
     QListWidgetItem,
     QProgressBar,
     QPushButton,
+    QScrollArea,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -68,6 +69,8 @@ class TapManagementView(QWidget):
         self._search_tenant_id = ""
         self._associated_records: tuple[TapMessageCleanupRecord, ...] = ()
         self._legacy_records: tuple[TapMessageCleanupRecord, ...] = ()
+        self._active_cleanup_table: QTableWidget | None = None
+        self._tap_status_user_id: str | None = None
 
         back = QPushButton("← Tools")
         back.setObjectName("SecondaryAction")
@@ -169,6 +172,8 @@ class TapManagementView(QWidget):
 
         self._associated_table = self._build_cleanup_table()
         self._legacy_table = self._build_cleanup_table()
+        self._associated_table.setMinimumHeight(140)
+        self._legacy_table.setMinimumHeight(140)
         self._legacy_note = QLabel(
             "Legacy cleanup records have no TAP slot association. Early cleanup and "
             "user linkage are unavailable; scheduled expiration cleanup may still apply."
@@ -188,28 +193,39 @@ class TapManagementView(QWidget):
         self._progress.setRange(0, 0)
         self._progress.hide()
 
+        self._scroll = QScrollArea()
+        self._scroll.setObjectName("TapManagementScroll")
+        self._scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._scroll.setWidgetResizable(True)
+        self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+
+        content = QWidget()
+        content_layout = QVBoxLayout(content)
+        content_layout.setContentsMargins(24, 22, 24, 24)
+        content_layout.setSpacing(12)
+        content_layout.addWidget(header)
+        content_layout.addWidget(self._policy)
+        content_layout.addLayout(summary_row)
+        content_layout.addWidget(self._user_picker)
+        content_layout.addWidget(self._candidates)
+        content_layout.addWidget(self._use_selected)
+        content_layout.addWidget(identity_frame)
+        content_layout.addWidget(QLabel("TAP metadata"))
+        content_layout.addWidget(tap_frame)
+        content_layout.addLayout(action_row)
+        content_layout.addWidget(QLabel("Associated Teams cleanup"))
+        content_layout.addWidget(self._associated_table)
+        content_layout.addWidget(QLabel("Legacy cleanup (no TAP association)"))
+        content_layout.addWidget(self._legacy_note)
+        content_layout.addWidget(self._legacy_table)
+        content_layout.addWidget(self._inspect_cleanup)
+        content_layout.addWidget(self._status)
+        content_layout.addWidget(self._progress)
+        self._scroll.setWidget(content)
+
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(24, 22, 24, 24)
-        layout.setSpacing(12)
-        layout.addWidget(header)
-        layout.addWidget(self._policy)
-        layout.addLayout(summary_row)
-        layout.addWidget(self._user_picker)
-        layout.addWidget(self._candidates)
-        layout.addWidget(self._use_selected)
-        layout.addWidget(identity_frame)
-        layout.addWidget(QLabel("TAP metadata"))
-        layout.addWidget(tap_frame)
-        layout.addLayout(action_row)
-        layout.addWidget(QLabel("Associated Teams cleanup"))
-        layout.addWidget(self._associated_table)
-        layout.addWidget(QLabel("Legacy cleanup (no TAP association)"))
-        layout.addWidget(self._legacy_note)
-        layout.addWidget(self._legacy_table)
-        layout.addWidget(self._inspect_cleanup)
-        layout.addWidget(self._status)
-        layout.addWidget(self._progress)
-        layout.addStretch()
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self._scroll)
         self._sync_policy()
         self._sync_buttons()
 
@@ -271,9 +287,7 @@ class TapManagementView(QWidget):
         self._graph_generation = graph_generation
         self._operator_object_id = operator_object_id
         if changed:
-            if self._controller is not None:
-                self._controller.invalidate_pending()
-            self._clear_resolved_state(clear_message=False)
+            self._reset_for_session_change(clear_message=False)
             self._set_status(
                 "Graph session changed. Resolve a user again to refresh TAP and cleanup data."
             )
@@ -298,7 +312,9 @@ class TapManagementView(QWidget):
         table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
         table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        table.itemSelectionChanged.connect(self._sync_buttons)
+        table.itemSelectionChanged.connect(
+            lambda table=table: self._on_cleanup_table_selection_changed(table)
+        )
         return table
 
     def _sync_policy(self) -> None:
@@ -340,28 +356,73 @@ class TapManagementView(QWidget):
         else:
             self._progress.hide()
 
-    def _clear_resolved_state(self, *, clear_message: bool) -> None:
+    def _reset_for_session_change(self, *, clear_message: bool) -> None:
+        if self._controller is not None:
+            self._controller.invalidate_pending()
+        self._tap_status_user_id = None
         self._resolved_user = None
         self._method = None
         self._tap_snapshot_state = None
         self._associated_records = ()
         self._legacy_records = ()
+        self._active_cleanup_table = None
         self._user_picker.reset_for_session_change()
         self._candidates.clear()
         self._candidates.hide()
         self._use_selected.hide()
-        self._identity_name.setText("—")
-        self._identity_upn.setText("—")
-        self._identity_object_id.setText("—")
-        self._clear_tap_form()
-        self._populate_table(self._associated_table, ())
-        self._populate_table(self._legacy_table, ())
+        self._clear_identity_and_tap_panels()
+        self._clear_cleanup_tables()
+        self._reset_summary_chips()
+        if clear_message:
+            self._status.clear()
+
+    def _invalidate_resolved_user(self) -> None:
+        if self._controller is not None:
+            self._controller.invalidate_pending()
+        self._tap_status_user_id = None
+        self._resolved_user = None
+        self._method = None
+        self._tap_snapshot_state = None
+        self._associated_records = ()
+        self._legacy_records = ()
+        self._active_cleanup_table = None
+        self._candidates.clear()
+        self._candidates.hide()
+        self._use_selected.hide()
+        self._clear_identity_and_tap_panels()
+        self._clear_cleanup_tables()
         self._summary_tap.setText("TAP: —")
         self._summary_tap.set_tone("idle")
         self._summary_cleanup.setText("Cleanup: —")
         self._summary_cleanup.set_tone("idle")
-        if clear_message:
-            self._status.clear()
+        self._summary_scope.setText("Scope: single user")
+
+    def _clear_identity_and_tap_panels(self) -> None:
+        self._identity_name.setText("—")
+        self._identity_upn.setText("—")
+        self._identity_object_id.setText("—")
+        self._clear_tap_form()
+
+    def _clear_cleanup_tables(self) -> None:
+        self._associated_table.blockSignals(True)
+        self._legacy_table.blockSignals(True)
+        self._associated_table.clearSelection()
+        self._legacy_table.clearSelection()
+        self._associated_table.blockSignals(False)
+        self._legacy_table.blockSignals(False)
+        self._populate_table(self._associated_table, ())
+        self._populate_table(self._legacy_table, ())
+
+    def _reset_summary_chips(self) -> None:
+        self._summary_tap.setText("TAP: —")
+        self._summary_tap.set_tone("idle")
+        self._summary_cleanup.setText("Cleanup: —")
+        self._summary_cleanup.set_tone("idle")
+        self._summary_scope.setText("Scope: single user")
+
+    def _clear_resolved_state(self, *, clear_message: bool) -> None:
+        """Backward-compatible alias for session reset."""
+        self._reset_for_session_change(clear_message=clear_message)
 
     def _clear_tap_form(self) -> None:
         for label in (
@@ -480,12 +541,13 @@ class TapManagementView(QWidget):
 
     def _on_picker_selection_changed(self) -> None:
         if self._user_picker.live_user() is None and self._resolved_user is not None:
-            self._clear_resolved_state(clear_message=False)
+            self._invalidate_resolved_user()
 
     def _refresh_tap_status(self) -> None:
         if self._controller is None or self._resolved_user is None:
             return
         try:
+            self._tap_status_user_id = self._resolved_user.id
             self._controller.refresh_tap_status(self._resolved_user)
         except ValueError as error:
             self._set_status(str(error))
@@ -504,6 +566,14 @@ class TapManagementView(QWidget):
 
     def _on_tap_status(self, payload: TapManagementStatusPayload) -> None:
         if payload.session_generation != self._graph_generation:
+            return
+        if self._resolved_user is None:
+            return
+        if payload.user.id.casefold() != self._resolved_user.id.casefold():
+            return
+        if self._tap_status_user_id is None or (
+            payload.user.id.casefold() != self._tap_status_user_id.casefold()
+        ):
             return
         self._tap_snapshot_state = payload.snapshot.state
         self._method = payload.snapshot.method
@@ -556,12 +626,76 @@ class TapManagementView(QWidget):
             return
         self._associated_records = payload.associated
         self._legacy_records = payload.legacy
+        previous = self._active_cleanup_table
+        previous_row = previous.currentRow() if previous is not None else -1
+        previous_id: str | None = None
+        if previous is self._associated_table and 0 <= previous_row < len(payload.associated):
+            previous_id = payload.associated[previous_row].record_id
+        elif previous is self._legacy_table and 0 <= previous_row < len(payload.legacy):
+            previous_id = payload.legacy[previous_row].record_id
+        self._clear_cleanup_table_selection()
         self._populate_table(self._associated_table, payload.associated)
         self._populate_table(self._legacy_table, payload.legacy)
+        if previous_id is not None:
+            self._restore_cleanup_selection(record_id=previous_id)
         total = len(payload.associated) + len(payload.legacy)
         self._summary_cleanup.setText(f"Cleanup: {total} record(s)")
         self._summary_cleanup.set_tone("ok" if total else "idle")
         self._sync_buttons()
+
+    def _on_cleanup_table_selection_changed(self, table: QTableWidget) -> None:
+        row = table.currentRow()
+        if row < 0:
+            if self._active_cleanup_table is table:
+                self._active_cleanup_table = None
+            self._sync_buttons()
+            return
+        other = (
+            self._legacy_table
+            if table is self._associated_table
+            else self._associated_table
+        )
+        other.blockSignals(True)
+        other.clearSelection()
+        other.setCurrentCell(-1, -1)
+        other.blockSignals(False)
+        self._active_cleanup_table = table
+        self._sync_buttons()
+
+    def _clear_cleanup_table_selection(self) -> None:
+        self._active_cleanup_table = None
+        self._associated_table.blockSignals(True)
+        self._legacy_table.blockSignals(True)
+        self._associated_table.clearSelection()
+        self._legacy_table.clearSelection()
+        self._associated_table.setCurrentCell(-1, -1)
+        self._legacy_table.setCurrentCell(-1, -1)
+        self._associated_table.blockSignals(False)
+        self._legacy_table.blockSignals(False)
+
+    def _restore_cleanup_selection(self, *, record_id: str) -> None:
+        target = record_id.casefold()
+        for table, records in (
+            (self._associated_table, self._associated_records),
+            (self._legacy_table, self._legacy_records),
+        ):
+            for row, record in enumerate(records):
+                if record.record_id.casefold() != target:
+                    continue
+                other = (
+                    self._legacy_table
+                    if table is self._associated_table
+                    else self._associated_table
+                )
+                other.blockSignals(True)
+                other.clearSelection()
+                other.setCurrentCell(-1, -1)
+                other.blockSignals(False)
+                table.blockSignals(True)
+                table.selectRow(row)
+                table.blockSignals(False)
+                self._active_cleanup_table = table
+                return
 
     def _populate_table(
         self,
@@ -591,15 +725,18 @@ class TapManagementView(QWidget):
                 table.setItem(row, column, item)
 
     def _selected_cleanup_record(self) -> TapMessageCleanupRecord | None:
-        for table, records in (
-            (self._associated_table, self._associated_records),
-            (self._legacy_table, self._legacy_records),
-        ):
-            row = table.currentRow()
-            if row < 0 or row >= len(records):
-                continue
-            return records[row]
-        return None
+        table = self._active_cleanup_table
+        if table is None:
+            return None
+        row = table.currentRow()
+        records = (
+            self._associated_records
+            if table is self._associated_table
+            else self._legacy_records
+        )
+        if row < 0 or row >= len(records):
+            return None
+        return records[row]
 
     def _inspect_selected_cleanup(self) -> None:
         record = self._selected_cleanup_record()
