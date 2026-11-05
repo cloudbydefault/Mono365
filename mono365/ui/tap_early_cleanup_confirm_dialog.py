@@ -49,6 +49,7 @@ class TapEarlyCleanupConfirmDialog(QDialog):
         outer.addLayout(header)
 
         meta = QLabel(
+            f"Cleanup record ID: {record.record_id}\n"
             f"Teams chat ID: {record.chat_id}\n"
             f"Message ID: {record.message_id}\n"
             f"Original sender object ID: {record.sender_object_id}\n"

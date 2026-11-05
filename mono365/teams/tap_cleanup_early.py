@@ -8,7 +8,12 @@ from enum import Enum
 
 from mono365.graph.client import GraphClient
 from mono365.graph.errors import GraphNetworkError, GraphNotFoundError, GraphPermissionError, GraphRequestError
-from mono365.graph.tap_methods import TapMethodReadError, get_user_tap_method, read_user_tap_method_state
+from mono365.graph.tap_methods import (
+    TapAuthenticationMethod,
+    TapMethodReadError,
+    get_user_tap_method,
+    read_user_tap_method_state,
+)
 from mono365.teams.tap_cleanup_models import TapCleanupStatus, TapMessageCleanupRecord
 from mono365.teams.tap_cleanup_slots import TapCleanupTapSlot, record_has_slot_association
 from mono365.teams.tap_cleanup_store import TapMessageCleanupStore
@@ -146,22 +151,7 @@ def _assess_slot(
             slot.authentication_method_id,
         )
     except GraphNotFoundError:
-        replacement, error = read_user_tap_method_state(client, slot.user_object_id)
-        if error is not None:
-            if "Multiple" in error:
-                return (
-                    TapSlotUsability.UNKNOWN,
-                    "Multiple TAP methods exist; cannot prove early cleanup is safe.",
-                )
-            return TapSlotUsability.UNKNOWN, error
-        if replacement is None:
-            return TapSlotUsability.SAFE, None
-        if replacement.method_id.casefold() != slot.authentication_method_id.casefold():
-            return (
-                TapSlotUsability.REPLACED,
-                "A different Temporary Access Pass method is present for a represented account.",
-            )
-        return TapSlotUsability.SAFE, None
+        return _assess_slot_after_get_not_found(client, slot, reference=reference)
     except GraphPermissionError:
         return TapSlotUsability.UNKNOWN, "Microsoft Graph denied TAP state verification."
     except GraphNetworkError:
@@ -171,23 +161,87 @@ def _assess_slot(
     except TapMethodReadError as error:
         return TapSlotUsability.UNKNOWN, str(error)
 
-    if current.is_usable is False:
+    return _assess_trusted_method(slot, current, reference=reference)
+
+
+def _assess_slot_after_get_not_found(
+    client: GraphClient,
+    slot: TapCleanupTapSlot,
+    *,
+    reference: datetime,
+) -> tuple[TapSlotUsability, str | None]:
+    replacement, error = read_user_tap_method_state(client, slot.user_object_id)
+    if error is not None:
+        if "Multiple" in error:
+            return (
+                TapSlotUsability.UNKNOWN,
+                "Multiple TAP methods exist; cannot prove early cleanup is safe.",
+            )
+        return TapSlotUsability.UNKNOWN, error
+    if replacement is None:
         return TapSlotUsability.SAFE, None
-    expires = current.expires_at
-    if expires is not None and expires <= reference:
-        return TapSlotUsability.SAFE, None
-    if slot.method_created_at is not None and not _created_at_matches(
-        slot.method_created_at,
-        current.created_at,
-    ):
+    if replacement.method_id.casefold() != slot.authentication_method_id.casefold():
         return (
             TapSlotUsability.REPLACED,
-            "The TAP method metadata changed since this message was sent.",
+            "A different Temporary Access Pass method is present for a represented account.",
         )
+    # GET returned 404 but LIST returned the same method ID — revalidate usability; never assume safe.
+    return _assess_trusted_method(
+        slot,
+        replacement,
+        reference=reference,
+        contradictory_get_list=True,
+    )
+
+
+def _assess_trusted_method(
+    slot: TapCleanupTapSlot,
+    method: TapAuthenticationMethod,
+    *,
+    reference: datetime,
+    contradictory_get_list: bool = False,
+) -> tuple[TapSlotUsability, str | None]:
+    identity_message = _slot_identity_conflict(slot, method)
+    if identity_message is not None:
+        return TapSlotUsability.REPLACED, identity_message
+
+    if method.is_usable is False:
+        return TapSlotUsability.SAFE, None
+
+    expires = method.expires_at
+    if expires is not None and expires <= reference:
+        return TapSlotUsability.SAFE, None
+
+    if contradictory_get_list:
+        return (
+            TapSlotUsability.UNKNOWN,
+            (
+                "Microsoft Graph returned inconsistent TAP read results; "
+                "early cleanup is blocked until state can be verified."
+            ),
+        )
+
     return (
         TapSlotUsability.ACTIVE,
         "A represented Temporary Access Pass is still usable.",
     )
+
+
+def _slot_identity_conflict(
+    slot: TapCleanupTapSlot,
+    method: TapAuthenticationMethod,
+) -> str | None:
+    expected_id = slot.authentication_method_id
+    if expected_id is None:
+        return "Legacy record slot without authentication method ID."
+    if method.method_id.casefold() != expected_id.casefold():
+        return "Method ID does not match the recorded association."
+    if slot.method_created_at is not None and not _created_at_matches(
+        slot.method_created_at,
+        method.created_at,
+    ):
+        return "The TAP method metadata changed since this message was sent."
+    return None
 
 
 def _created_at_matches(expected: datetime, actual: datetime | None) -> bool:

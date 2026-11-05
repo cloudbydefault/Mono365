@@ -39,11 +39,16 @@ Scheduled expiration cleanup is unchanged and remains the fallback.
 ## Operator workflow
 
 1. Revoke TAP (existing PR #66 flow).
-2. If a cleanup record is associated via `tap_slots`, **Remove associated Teams message…** appears.
-3. Review dialog shows destination chat ID, sender object ID, message ID, TAP count, eligibility, and retention disclaimer.
-4. Confirm performs `soft_delete_chat_message` via existing cleanup infrastructure with `allow_before_due_at=True`.
+2. If cleanup records are associated via `tap_slots`, **Remove associated Teams message…** appears.
+3. When several messages match, pick the exact cleanup **record ID** (message/chat binding) in a selection dialog.
+4. Review dialog shows record ID, destination chat ID, sender object ID, message ID, TAP count, eligibility, and retention disclaimer.
+5. Confirm performs a bound soft-delete: the same integrity-verified record is reloaded immediately before Graph deletion; session generation and capabilities are rechecked.
 
-Cancellation leaves the Teams message unchanged.
+## Security notes (PR #67 review)
+
+- Contradictory Graph GET/LIST TAP reads fail closed unless LIST data proves the recorded method is unusable with matching identity metadata.
+- Early delete never targets the first matching record by default when multiple exist.
+- Scheduled cleanup runner and manual early cleanup share the same store locks; stale or mutated records abort instead of blind retry.
 
 ## Soft-delete vs retention
 

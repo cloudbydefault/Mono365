@@ -11,7 +11,8 @@ from mono365.actions.assisted_resolution import AssistedResolutionResult, rank_a
 from mono365.actions.resolution import resolve_manual_users
 from mono365.actions.tap_early_teams_cleanup import (
     TapEarlyCleanupExecuteResult,
-    build_early_cleanup_review,
+    TapEarlyCleanupRecordBinding,
+    build_early_cleanup_reviews,
     execute_early_cleanup,
 )
 from mono365.actions.tap_revocation import (
@@ -102,10 +103,11 @@ class TapRevokeResolvePayload:
 
 @dataclass(frozen=True, slots=True)
 class TapEarlyCleanupReviewPayload:
-    review: TapEarlyCleanupReview | None
+    reviews: tuple[TapEarlyCleanupReview, ...]
     user_object_id: str
     authentication_method_id: str
     early_token: int
+    session_generation: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -179,17 +181,18 @@ class TapRevokeController(QObject):
         self._busy = True
 
         def run() -> TapEarlyCleanupReviewPayload:
-            review = build_early_cleanup_review(
+            reviews = build_early_cleanup_reviews(
                 self._cleanup_store,
                 service.graph_client(),
                 user_object_id=user_object_id,
                 authentication_method_id=authentication_method_id,
             )
             return TapEarlyCleanupReviewPayload(
-                review=review,
+                reviews=reviews,
                 user_object_id=user_object_id,
                 authentication_method_id=authentication_method_id,
                 early_token=token,
+                session_generation=generation,
             )
 
         worker = _Worker(run, session_generation=generation)
@@ -201,15 +204,15 @@ class TapRevokeController(QObject):
     def execute_early_teams_cleanup(
         self,
         *,
-        user_object_id: str,
-        authentication_method_id: str,
+        binding: TapEarlyCleanupRecordBinding,
+        session_generation: int,
     ) -> None:
         if self._busy:
             raise ValueError("A TAP revoke operation is already in progress.")
         if self._cleanup_store is None:
             raise ValueError("Teams cleanup store is not available.")
-        session = self._require_session()
         service = self._service
+        self._require_session()
         auth = self._require_auth()
         self._early_token += 1
         token = self._early_token
@@ -217,29 +220,16 @@ class TapRevokeController(QObject):
         self._busy = True
 
         def run() -> TapEarlyCleanupExecutePayload:
-            review = build_early_cleanup_review(
-                self._cleanup_store,
-                service.graph_client(),
-                user_object_id=user_object_id,
-                authentication_method_id=authentication_method_id,
-            )
-            if review is None:
-                raise ValueError(
-                    "No Teams cleanup record is associated with this Temporary Access Pass."
-                )
-            if not review.eligible:
-                return TapEarlyCleanupExecutePayload(
-                    result=TapEarlyCleanupExecuteResult(
-                        review=review,
-                        record=review.record,
-                    )
-                )
+            live_session = self._require_session()
+            live_generation = service.generation
             result = execute_early_cleanup(
                 store=self._cleanup_store,
-                session=session,
+                session=live_session,
                 auth=auth,
                 read_client=service.graph_client(),
-                record=review.record,
+                binding=binding,
+                expected_session_generation=session_generation,
+                live_session_generation=live_generation,
             )
             return TapEarlyCleanupExecutePayload(result=result, early_token=token)
 
@@ -583,6 +573,8 @@ class TapRevokeController(QObject):
             return
         assert isinstance(value, TapEarlyCleanupReviewPayload)
         if value.early_token != self._early_token:
+            return
+        if value.session_generation != generation:
             return
         self.early_review_completed.emit(value)
 

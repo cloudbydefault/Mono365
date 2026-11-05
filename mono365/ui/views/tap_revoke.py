@@ -26,7 +26,9 @@ from mono365.teams.tap_message import format_datetime_for_display
 from mono365.ui.assisted_user_resolution import format_assisted_user_candidate
 from mono365.ui.graph_state import GraphStateController
 from mono365.ui.tap_early_cleanup_confirm_dialog import TapEarlyCleanupConfirmDialog
+from mono365.ui.tap_early_cleanup_record_picker_dialog import TapEarlyCleanupRecordPickerDialog
 from mono365.ui.tap_revoke_confirm_dialog import TapRevokeConfirmDialog
+from mono365.actions.tap_early_teams_cleanup import binding_from_record
 from mono365.ui.tap_revoke_state import (
     TapEarlyCleanupExecutePayload,
     TapEarlyCleanupReviewPayload,
@@ -63,7 +65,9 @@ class TapRevokeView(QWidget):
         self._pending_inspect_after_resolve = False
         self._early_revoke_user_id: str | None = None
         self._early_revoke_method_id: str | None = None
+        self._early_reviews: tuple[TapEarlyCleanupReview, ...] = ()
         self._early_review: TapEarlyCleanupReview | None = None
+        self._early_review_session_generation: int | None = None
         self._early_review_pending = False
 
         back = QPushButton("← Tools")
@@ -321,7 +325,9 @@ class TapRevokeView(QWidget):
     def _clear_early_cleanup(self) -> None:
         self._early_revoke_user_id = None
         self._early_revoke_method_id = None
+        self._early_reviews = ()
         self._early_review = None
+        self._early_review_session_generation = None
         self._early_review_pending = False
         self._remove_teams.hide()
 
@@ -350,26 +356,42 @@ class TapRevokeView(QWidget):
     def _start_early_teams_cleanup(self) -> None:
         if self._controller is None or self._early_revoke_user_id is None:
             return
-        if self._early_revoke_method_id is None:
+        if self._early_review_session_generation is None:
+            self._message.setText(
+                "Teams message association review is stale. Revoke again or wait for review to finish."
+            )
             return
-        if self._early_review is None:
+        review = self._early_review
+        if review is None and self._early_reviews:
+            review = TapEarlyCleanupRecordPickerDialog.pick(
+                reviews=self._early_reviews,
+                parent=self,
+            )
+            if review is None:
+                self._message.setText(
+                    "Teams message removal cancelled. Scheduled expiration cleanup still applies."
+                )
+                return
+            self._early_review = review
+        if review is None:
             self._message.setText(
                 "No associated Teams cleanup record was found for this TAP."
             )
             return
         if not TapEarlyCleanupConfirmDialog.confirm(
             parent=self,
-            review=self._early_review,
+            review=review,
         ):
             self._message.setText(
                 "Teams message removal cancelled. Scheduled expiration cleanup still applies."
             )
             return
+        binding = binding_from_record(review.record)
         self._set_busy(True, "Soft-deleting Teams TAP message…")
         try:
             self._controller.execute_early_teams_cleanup(
-                user_object_id=self._early_revoke_user_id,
-                authentication_method_id=self._early_revoke_method_id,
+                binding=binding,
+                session_generation=self._early_review_session_generation,
             )
         except ValueError as error:
             self._set_busy(False)
@@ -381,13 +403,32 @@ class TapRevokeView(QWidget):
             return
         if payload.authentication_method_id != self._early_revoke_method_id:
             return
+        if self._graph_generation is not None and payload.session_generation != self._graph_generation:
+            self._early_review_pending = False
+            self._set_busy(False)
+            self._message.setText(
+                "The Microsoft Graph session changed during review. "
+                "Try Remove associated Teams message again."
+            )
+            self._sync_buttons()
+            return
         self._early_review_pending = False
-        self._early_review = payload.review
+        self._early_reviews = payload.reviews
+        self._early_review_session_generation = payload.session_generation
         self._set_busy(False)
-        if payload.review is None:
+        if not payload.reviews:
+            self._early_review = None
             self._remove_teams.hide()
-        else:
+        elif len(payload.reviews) == 1:
+            self._early_review = payload.reviews[0]
             self._remove_teams.show()
+        else:
+            self._early_review = None
+            self._remove_teams.show()
+            self._message.setText(
+                f"{len(payload.reviews)} Teams messages contain this TAP. "
+                "Choose Remove associated Teams message… to pick the record to soft-delete."
+            )
         self._sync_buttons()
 
     def _on_early_cleanup_completed(self, payload: object) -> None:
