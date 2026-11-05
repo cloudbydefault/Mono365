@@ -18,8 +18,13 @@ from mono365.ui.table_column_layout import (
     attach_table_column_layout,
     checkbox_column,
     get_table_layout_settings,
+    reconfigure_table_column_layout,
     reset_table_layout_settings_cache,
     uniform_data_columns,
+)
+from mono365.ui.views.action_center import (
+    _action_center_results_column_specs,
+    _action_center_results_schema,
 )
 
 
@@ -290,4 +295,168 @@ def test_fixed_checkbox_column_stays_narrow(qapp, layout_settings) -> None:
     header = table.horizontalHeader()
     assert header.sectionResizeMode(0) == QHeaderView.ResizeMode.Fixed
     assert header.sectionSize(0) == 36
+    table.close()
+
+
+def test_schema_id_prevents_cross_schema_restore(qapp, layout_settings) -> None:
+    """Same column count but different schema_id must not share persisted widths."""
+    columns = uniform_data_columns(7, default_width=100)
+    key = "tests.seven_col_a"
+    first = QTableWidget(0, 7)
+    first.setHorizontalHeaderLabels([f"C{i}" for i in range(7)])
+    handle = attach_table_column_layout(
+        first,
+        settings_key=key,
+        columns=columns,
+        schema_id="schema_a",
+        settings=layout_settings,
+    )
+    first.horizontalHeader().resizeSection(0, 310)
+    handle.save_now()
+    first.close()
+
+    second = QTableWidget(0, 7)
+    second.setHorizontalHeaderLabels([f"C{i}" for i in range(7)])
+    attach_table_column_layout(
+        second,
+        settings_key=key,
+        columns=columns,
+        schema_id="schema_b",
+        settings=layout_settings,
+    )
+    assert second.horizontalHeader().sectionSize(0) == 100
+    second.close()
+
+    third = QTableWidget(0, 7)
+    third.setHorizontalHeaderLabels([f"C{i}" for i in range(7)])
+    attach_table_column_layout(
+        third,
+        settings_key=key,
+        columns=columns,
+        schema_id="schema_a",
+        settings=layout_settings,
+    )
+    assert third.horizontalHeader().sectionSize(0) == 310
+    third.close()
+
+
+def test_manage_group_memberships_add_remove_independent(qapp, layout_settings) -> None:
+    cols = (
+        checkbox_column(),
+        TableColumnSpec(default_width=200),
+        TableColumnSpec(kind=ColumnResizeKind.FIT_CONTENT, default_width=72),
+        TableColumnSpec(default_width=140),
+    )
+    add_table = QTableWidget(0, 4)
+    add_table.setHorizontalHeaderLabels(["Select", "Group", "Type", "Manage status"])
+    add_handle = attach_table_column_layout(
+        add_table,
+        settings_key="views.manage_group_memberships.add",
+        columns=cols,
+        settings=layout_settings,
+    )
+    add_table.horizontalHeader().resizeSection(1, 280)
+    add_handle.save_now()
+    add_table.close()
+
+    remove_table = QTableWidget(0, 4)
+    remove_table.setHorizontalHeaderLabels(["Select", "Group", "Type", "Manage status"])
+    attach_table_column_layout(
+        remove_table,
+        settings_key="views.manage_group_memberships.remove",
+        columns=cols,
+        settings=layout_settings,
+    )
+    assert remove_table.horizontalHeader().sectionSize(1) == 200
+    remove_table.close()
+
+
+def test_action_center_seven_column_schema_transitions(qapp, layout_settings) -> None:
+    """User, device, and exchange result tables share width count but not preferences."""
+    table = QTableWidget(0, 7)
+    table.setHorizontalHeaderLabels(["A", "B", "C", "D", "E", "F", "G"])
+
+    def apply_schema(schema: str):
+        table.setColumnCount(7)
+        return reconfigure_table_column_layout(
+            table,
+            settings_key=f"views.action_center.results.{schema}",
+            columns=_action_center_results_column_specs(schema),
+            schema_id=schema,
+            settings=layout_settings,
+        )
+
+    handle = apply_schema("user_7")
+    table.horizontalHeader().resizeSection(0, 265)
+    handle.save_now()
+
+    apply_schema("device")
+    assert table.horizontalHeader().sectionSize(0) == 128
+
+    handle = apply_schema("exchange")
+    table.horizontalHeader().resizeSection(0, 195)
+    handle.save_now()
+
+    apply_schema("user_7")
+    assert table.horizontalHeader().sectionSize(0) == 265
+
+    apply_schema("device")
+    assert table.horizontalHeader().sectionSize(0) == 128
+    table.close()
+
+
+def test_action_center_results_schema_mapping() -> None:
+    assert (
+        _action_center_results_schema(
+            exchange_permission_plan=False,
+            device_plan=False,
+            show_step_column=False,
+        )
+        == "user_6"
+    )
+    assert (
+        _action_center_results_schema(
+            exchange_permission_plan=False,
+            device_plan=False,
+            show_step_column=True,
+        )
+        == "user_7"
+    )
+    assert (
+        _action_center_results_schema(
+            exchange_permission_plan=False,
+            device_plan=True,
+            show_step_column=True,
+        )
+        == "device"
+    )
+    assert (
+        _action_center_results_schema(
+            exchange_permission_plan=True,
+            device_plan=True,
+            show_step_column=True,
+        )
+        == "exchange"
+    )
+
+
+def test_teams_tap_preview_tap_column_is_interactive(qapp, layout_settings) -> None:
+    table = QTableWidget(0, 4)
+    table.setHorizontalHeaderLabels(("Name", "UPN", "TAP", "Expiration"))
+    attach_table_column_layout(
+        table,
+        settings_key="dialogs.teams_tap_share.preview",
+        columns=(
+            TableColumnSpec(kind=ColumnResizeKind.FIT_CONTENT, default_width=100),
+            TableColumnSpec(default_width=180),
+            TableColumnSpec(default_width=160),
+            TableColumnSpec(default_width=140),
+        ),
+        settings=layout_settings,
+    )
+    header = table.horizontalHeader()
+    assert header.sectionResizeMode(2) == QHeaderView.ResizeMode.Interactive
+    assert header.sectionSize(2) == 160
+    header.resizeSection(2, 220)
+    assert header.sectionSize(2) == 220
     table.close()

@@ -10,7 +10,7 @@ Operators can drag column dividers in table headers to change widths. Layouts ar
 4. When the total width exceeds the view, scroll horizontally.
 5. Right-click a table header and choose **Reset column widths** to restore that table’s defaults.
 
-Each table stores its layout independently under `config/table_columns.ini` in your Mono365 data folder.
+Each table stores its layout independently under `config/table_columns.ini` in your Mono365 data folder. Tables that reuse the same column count for different data (for example Action Center plan preview or results) keep separate keys per schema so layouts are not mixed.
 
 ## Scope
 

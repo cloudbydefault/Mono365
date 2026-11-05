@@ -7,15 +7,20 @@ All keys are stored under `config/table_columns.ini` → `[tables/…]`.
 | `views.activity.table` | Activity audit |
 | `views.identities.inventory` | Identity inventory |
 | `views.device_inventory.table` | Device inventory |
-| `views.action_center.plan` | Action Center scope preview |
-| `views.action_center.results.6` | Action Center results (6 columns) |
-| `views.action_center.results.7` | Action Center results (7 columns) |
+| `views.action_center.plan.user` | Action Center plan preview (user targets) |
+| `views.action_center.plan.device` | Action Center plan preview (device targets) |
+| `views.action_center.plan.exchange` | Action Center plan preview (Exchange permissions) |
+| `views.action_center.results.user_6` | Action Center results (standard user) |
+| `views.action_center.results.user_7` | Action Center results (user with step column) |
+| `views.action_center.results.device` | Action Center results (device actions) |
+| `views.action_center.results.exchange` | Action Center results (Exchange permissions) |
 | `panels.teams_tap_cleanup.table` | Settings → Teams TAP cleanup |
 | `dialogs.teams_tap_share.preview` | Share TAP via Teams preview |
 | `dialogs.credential_result.table` | Credential created dialog |
 | `views.compare_entra_roles.table` | Compare Entra roles |
 | `views.compare_user_groups.table` | Compare user groups |
-| `views.manage_group_memberships.table` | Manage group memberships |
+| `views.manage_group_memberships.add` | Manage group memberships — Add groups panel |
+| `views.manage_group_memberships.remove` | Manage group memberships — Remove groups panel |
 | `views.manage_access_packages.assign` | Manage access packages (assign) |
 | `views.manage_access_packages.current` | Manage access packages (current) |
 | `views.resolve_upns.table` | Tools → Resolve UPNs |

@@ -187,11 +187,7 @@ class TeamsTapShareDialog(QDialog):
             columns=(
                 TableColumnSpec(kind=ColumnResizeKind.FIT_CONTENT, default_width=100),
                 TableColumnSpec(default_width=180),
-                TableColumnSpec(
-                    kind=ColumnResizeKind.FIXED,
-                    default_width=160,
-                    minimum_width=160,
-                ),
+                TableColumnSpec(default_width=160),
                 TableColumnSpec(default_width=140),
             ),
         )

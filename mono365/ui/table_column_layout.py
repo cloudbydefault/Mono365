@@ -84,6 +84,7 @@ def reset_table_layout_settings_cache() -> None:
 @dataclass(slots=True)
 class TableColumnLayoutHandle:
     settings_key: str
+    schema_id: str
     _header: QHeaderView
     _columns: tuple[TableColumnSpec, ...]
     _settings: QSettings
@@ -96,6 +97,7 @@ class TableColumnLayoutHandle:
             self.settings_key,
             self._header,
             column_count=len(self._columns),
+            schema_id=self.schema_id,
         )
 
     def save_now(self) -> None:
@@ -104,7 +106,38 @@ class TableColumnLayoutHandle:
             self.settings_key,
             self._header,
             column_count=len(self._columns),
+            schema_id=self.schema_id,
         )
+
+
+def _disconnect_header_layout(header: QHeaderView) -> None:
+    try:
+        header.customContextMenuRequested.disconnect()
+    except TypeError:
+        pass
+    try:
+        header.sectionResized.disconnect()
+    except TypeError:
+        pass
+
+
+def reconfigure_table_column_layout(
+    table: QTableWidget | QTableView,
+    *,
+    settings_key: str,
+    columns: tuple[TableColumnSpec, ...],
+    schema_id: str = "",
+    settings: QSettings | None = None,
+) -> TableColumnLayoutHandle:
+    """Replace column layout wiring (e.g. when table schema changes)."""
+    _disconnect_header_layout(table.horizontalHeader())
+    return attach_table_column_layout(
+        table,
+        settings_key=settings_key,
+        columns=columns,
+        settings=settings,
+        schema_id=schema_id,
+    )
 
 
 def attach_table_column_layout(
@@ -112,6 +145,7 @@ def attach_table_column_layout(
     *,
     settings_key: str,
     columns: tuple[TableColumnSpec, ...],
+    schema_id: str = "",
     settings: QSettings | None = None,
 ) -> TableColumnLayoutHandle:
     """Configure interactive column resizing, persistence, and reset menu."""
@@ -136,6 +170,7 @@ def attach_table_column_layout(
         settings_key,
         header,
         expected_columns=len(columns),
+        expected_schema_id=schema_id,
     )
     if not restored:
         _apply_default_widths(header, columns)
@@ -153,6 +188,7 @@ def attach_table_column_layout(
             settings_key,
             header,
             column_count=len(columns),
+            schema_id=schema_id,
         )
 
     save_timer.timeout.connect(_flush_save)
@@ -160,6 +196,7 @@ def attach_table_column_layout(
 
     handle = TableColumnLayoutHandle(
         settings_key=settings_key,
+        schema_id=schema_id,
         _header=header,
         _columns=columns,
         _settings=store,
@@ -208,11 +245,15 @@ def _try_restore_header_state(
     header: QHeaderView,
     *,
     expected_columns: int,
+    expected_schema_id: str = "",
 ) -> bool:
     prefix = _settings_prefix(settings_key)
     stored_version = settings.value(f"{prefix}/version", 0, type=int)
     stored_columns = settings.value(f"{prefix}/column_count", 0, type=int)
+    stored_schema = settings.value(f"{prefix}/schema_id", "", type=str)
     if stored_version != _LAYOUT_VERSION or stored_columns != expected_columns:
+        return False
+    if expected_schema_id and stored_schema != expected_schema_id:
         return False
     raw = settings.value(f"{prefix}/state")
     if not isinstance(raw, (QByteArray, bytes, bytearray)) and raw is not None:
@@ -240,10 +281,12 @@ def _persist_header_state(
     header: QHeaderView,
     *,
     column_count: int,
+    schema_id: str = "",
 ) -> None:
     prefix = _settings_prefix(settings_key)
     state = header.saveState()
     settings.setValue(f"{prefix}/version", _LAYOUT_VERSION)
     settings.setValue(f"{prefix}/column_count", column_count)
+    settings.setValue(f"{prefix}/schema_id", schema_id)
     settings.setValue(f"{prefix}/state", state.toBase64().data().decode("ascii"))
     settings.sync()
