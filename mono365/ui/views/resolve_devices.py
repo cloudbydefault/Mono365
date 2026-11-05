@@ -7,7 +7,6 @@ from PyQt6.QtGui import QGuiApplication
 from PyQt6.QtWidgets import (
     QComboBox,
     QHBoxLayout,
-    QHeaderView,
     QLabel,
     QPlainTextEdit,
     QPushButton,
@@ -38,6 +37,12 @@ from mono365.ui.compare_group_select_delegate import (
     SELECT_COLUMN_TOOLTIP,
     SELECT_COLUMN_WIDTH_PX,
     CompareGroupSelectDelegate,
+)
+from mono365.ui.table_column_layout import (
+    ColumnResizeKind,
+    TableColumnSpec,
+    attach_table_column_layout,
+    checkbox_column,
 )
 from mono365.ui.device_resolver_state import (
     DeviceResolveCompletedPayload,
@@ -141,17 +146,26 @@ class ResolveDevicesView(QWidget):
         self._table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self._table.itemChanged.connect(self._on_table_item_changed)
         self._table.setItemDelegateForColumn(0, CompareGroupSelectDelegate(self._table))
-        header = self._table.horizontalHeader()
-        header.setStretchLastSection(False)
-        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
-        header.resizeSection(0, SELECT_COLUMN_WIDTH_PX)
         use_header = QTableWidgetItem("Use")
         use_header.setToolTip(SELECT_COLUMN_TOOLTIP)
         self._table.setHorizontalHeaderItem(0, use_header)
-        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(6, QHeaderView.ResizeMode.Stretch)
+        attach_table_column_layout(
+            self._table,
+            settings_key="views.resolve_devices.table",
+            columns=(
+                checkbox_column(width=SELECT_COLUMN_WIDTH_PX),
+                TableColumnSpec(default_width=140),
+                TableColumnSpec(kind=ColumnResizeKind.FIT_CONTENT, default_width=88),
+                TableColumnSpec(default_width=160),
+                TableColumnSpec(default_width=140),
+                TableColumnSpec(kind=ColumnResizeKind.FIT_CONTENT, default_width=100),
+                TableColumnSpec(default_width=160),
+                TableColumnSpec(kind=ColumnResizeKind.FIT_CONTENT, default_width=72),
+                TableColumnSpec(kind=ColumnResizeKind.FIT_CONTENT, default_width=88),
+                TableColumnSpec(kind=ColumnResizeKind.FIT_CONTENT, default_width=100),
+                TableColumnSpec(default_width=120),
+            ),
+        )
         self._table.setMinimumHeight(RESOLVE_DEVICES_TABLE_MIN_HEIGHT_PX)
         self._table.setSizePolicy(
             QSizePolicy.Policy.Expanding,

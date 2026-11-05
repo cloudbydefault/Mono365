@@ -24,6 +24,7 @@ from mono365.targets.selection import TargetSelectionStore
 from mono365.ui.current_data_state import CurrentDataController
 from mono365.ui.graph_state import GraphStateController
 from mono365.ui.targets import TargetBasketDialog
+from mono365.ui.table_column_layout import attach_table_column_layout, uniform_data_columns
 from mono365.ui.widgets import PageHeader
 
 
@@ -88,7 +89,11 @@ class DeviceInventoryView(QWidget):
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.table.horizontalHeader().setStretchLastSection(True)
+        attach_table_column_layout(
+            self.table,
+            settings_key="views.device_inventory.table",
+            columns=uniform_data_columns(8, default_width=120),
+        )
         add_button = QPushButton("Add selected rows to Targets")
         add_button.setObjectName("PrimaryAction")
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 from PyQt6.QtWidgets import QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget
 
 from mono365.actions.audit import ActionAuditStore, AuditRecord
+from mono365.ui.table_column_layout import attach_table_column_layout, uniform_data_columns
 from mono365.ui.widgets import EmptyStateView, PageHeader
 
 
@@ -29,8 +30,12 @@ class ActivityView(QWidget):
                 "Operation",
             )
         )
-        self._table.horizontalHeader().setStretchLastSection(True)
         self._table.verticalHeader().setVisible(False)
+        attach_table_column_layout(
+            self._table,
+            settings_key="views.activity.table",
+            columns=uniform_data_columns(8, default_width=120),
+        )
         panel = QVBoxLayout()
         panel.setContentsMargins(24, 22, 24, 24)
         panel.setSpacing(12)

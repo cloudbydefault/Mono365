@@ -7,7 +7,6 @@ from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import (
     QComboBox,
     QHBoxLayout,
-    QHeaderView,
     QLabel,
     QPushButton,
     QSizePolicy,
@@ -41,6 +40,12 @@ from mono365.ui.compare_group_select_delegate import (
 )
 from mono365.ui.live_user_picker import LiveUserPicker
 from mono365.ui.theme import COLORS, mix_hex
+from mono365.ui.table_column_layout import (
+    ColumnResizeKind,
+    TableColumnSpec,
+    attach_table_column_layout,
+    checkbox_column,
+)
 from mono365.ui.widgets import PageHeader
 
 _MEMBERSHIP_DANGER_MUTED = mix_hex(COLORS["danger"], COLORS["background"], 0.14)
@@ -108,18 +113,21 @@ class CompareUserGroupsView(QWidget):
         self._table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self._table.itemChanged.connect(self._on_table_item_changed)
         self._table.setItemDelegateForColumn(0, CompareGroupSelectDelegate(self._table))
-        header = self._table.horizontalHeader()
-        header.setStretchLastSection(False)
-        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
-        header.resizeSection(0, SELECT_COLUMN_WIDTH_PX)
         select_header = QTableWidgetItem("Select")
         select_header.setToolTip(SELECT_COLUMN_TOOLTIP)
         self._table.setHorizontalHeaderItem(0, select_header)
-        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(5, QHeaderView.ResizeMode.Stretch)
+        attach_table_column_layout(
+            self._table,
+            settings_key="views.compare_user_groups.table",
+            columns=(
+                checkbox_column(width=SELECT_COLUMN_WIDTH_PX),
+                TableColumnSpec(default_width=200),
+                TableColumnSpec(kind=ColumnResizeKind.FIT_CONTENT, default_width=72),
+                TableColumnSpec(kind=ColumnResizeKind.FIT_CONTENT, default_width=88),
+                TableColumnSpec(kind=ColumnResizeKind.FIT_CONTENT, default_width=88),
+                TableColumnSpec(default_width=140),
+            ),
+        )
         self._table.setMinimumHeight(COMPARE_TABLE_MIN_HEIGHT_PX)
         table_policy = QSizePolicy(
             QSizePolicy.Policy.Expanding,

@@ -7,7 +7,6 @@ from PyQt6.QtGui import QColor, QGuiApplication
 from PyQt6.QtWidgets import (
     QComboBox,
     QHBoxLayout,
-    QHeaderView,
     QLabel,
     QPlainTextEdit,
     QPushButton,
@@ -47,6 +46,12 @@ from mono365.ui.compare_group_select_delegate import (
 )
 from mono365.ui.theme import COLORS
 from mono365.ui.upn_assisted_review import UpnAssistedReviewDialog
+from mono365.ui.table_column_layout import (
+    ColumnResizeKind,
+    TableColumnSpec,
+    attach_table_column_layout,
+    checkbox_column,
+)
 from mono365.ui.widgets import PageHeader
 from mono365.ui.upn_resolver_state import (
     UpnAssistedApplyPayload,
@@ -160,21 +165,24 @@ class ResolveUpnsView(QWidget):
         self._table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self._table.itemChanged.connect(self._on_table_item_changed)
         self._table.setItemDelegateForColumn(0, CompareGroupSelectDelegate(self._table))
-        header = self._table.horizontalHeader()
-        header.setStretchLastSection(False)
-        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
-        header.resizeSection(0, SELECT_COLUMN_WIDTH_PX)
         use_header = QTableWidgetItem("Use")
         use_header.setToolTip(SELECT_COLUMN_TOOLTIP)
         self._table.setHorizontalHeaderItem(0, use_header)
-        header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(6, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(7, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(8, QHeaderView.ResizeMode.Stretch)
+        attach_table_column_layout(
+            self._table,
+            settings_key="views.resolve_upns.table",
+            columns=(
+                checkbox_column(width=SELECT_COLUMN_WIDTH_PX),
+                TableColumnSpec(kind=ColumnResizeKind.FIT_CONTENT, default_width=100),
+                TableColumnSpec(kind=ColumnResizeKind.FIT_CONTENT, default_width=88),
+                TableColumnSpec(default_width=160),
+                TableColumnSpec(default_width=180),
+                TableColumnSpec(kind=ColumnResizeKind.FIT_CONTENT, default_width=88),
+                TableColumnSpec(kind=ColumnResizeKind.FIT_CONTENT, default_width=88),
+                TableColumnSpec(kind=ColumnResizeKind.FIT_CONTENT, default_width=100),
+                TableColumnSpec(default_width=140),
+            ),
+        )
         self._table.setMinimumHeight(RESOLVE_UPNS_TABLE_MIN_HEIGHT_PX)
         self._table.setSizePolicy(
             QSizePolicy.Policy.Expanding,

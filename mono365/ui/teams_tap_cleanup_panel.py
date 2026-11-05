@@ -8,7 +8,6 @@ from PyQt6.QtCore import QObject, QThreadPool, pyqtSignal, pyqtSlot
 from PyQt6.QtWidgets import (
     QFrame,
     QHBoxLayout,
-    QHeaderView,
     QLabel,
     QPushButton,
     QTableWidget,
@@ -22,6 +21,11 @@ from mono365.graph.capabilities import GraphCapability
 from mono365.graph.errors import GraphAuthError
 from mono365.graph.models import GraphSession
 from mono365.graph.session import GraphSessionService
+from mono365.ui.table_column_layout import (
+    ColumnResizeKind,
+    TableColumnSpec,
+    attach_table_column_layout,
+)
 from mono365.teams.tap_cleanup import attempt_tap_message_cleanup, cleanup_retry_eligible
 from mono365.teams.tap_cleanup_models import TapCleanupStatus, TapMessageCleanupRecord, cleanup_status_display
 from mono365.teams.tap_cleanup_store import TapMessageCleanupStore, default_tap_cleanup_store
@@ -189,12 +193,17 @@ class TeamsTapCleanupPanel(QFrame):
         self._table.verticalHeader().setVisible(False)
         self._table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self._table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
-        header = self._table.horizontalHeader()
-        header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
+        attach_table_column_layout(
+            self._table,
+            settings_key="panels.teams_tap_cleanup.table",
+            columns=(
+                TableColumnSpec(kind=ColumnResizeKind.FIT_CONTENT, default_width=72),
+                TableColumnSpec(default_width=140),
+                TableColumnSpec(default_width=160),
+                TableColumnSpec(default_width=160),
+                TableColumnSpec(kind=ColumnResizeKind.FIT_CONTENT, default_width=80),
+            ),
+        )
         layout.addWidget(self._table)
         self._table.itemSelectionChanged.connect(self._update_retry_enabled)
         self._feedback = QLabel()

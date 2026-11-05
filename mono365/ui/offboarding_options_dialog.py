@@ -20,6 +20,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from mono365.ui.table_column_layout import attach_table_column_layout, uniform_data_columns
 from mono365.actions.offboarding_config import OffboardingOptions
 from mono365.actions.offboarding_group_scope import (
     format_exchange_helper_copy,
@@ -669,7 +670,11 @@ def _groups_table(
     for row, values in enumerate(rows):
         for col, value in enumerate(values):
             table.setItem(row, col, QTableWidgetItem(value))
-    table.horizontalHeader().setStretchLastSection(True)
+    attach_table_column_layout(
+        table,
+        settings_key="dialogs.offboarding_options.groups",
+        columns=uniform_data_columns(4, default_width=120),
+    )
     return table
 
 
@@ -691,7 +696,11 @@ def _licenses_table(inventory: OffboardingInventory) -> QTableWidget:
     for row, values in enumerate(rows):
         for col, value in enumerate(values):
             table.setItem(row, col, QTableWidgetItem(value))
-    table.horizontalHeader().setStretchLastSection(True)
+    attach_table_column_layout(
+        table,
+        settings_key="dialogs.offboarding_options.licenses",
+        columns=uniform_data_columns(4, default_width=120),
+    )
     return table
 
 
@@ -712,7 +721,11 @@ def _enterprise_apps_table(inventory: OffboardingInventory) -> QTableWidget:
     for row, values in enumerate(rows):
         for col, value in enumerate(values):
             table.setItem(row, col, QTableWidgetItem(value))
-    table.horizontalHeader().setStretchLastSection(True)
+    attach_table_column_layout(
+        table,
+        settings_key="dialogs.offboarding_options.enterprise_apps",
+        columns=uniform_data_columns(4, default_width=120),
+    )
     return table
 
 
@@ -727,7 +740,11 @@ def _access_packages_table(inventory: OffboardingInventory) -> QTableWidget:
     for row, values in enumerate(rows):
         for col, value in enumerate(values):
             table.setItem(row, col, QTableWidgetItem(value))
-    table.horizontalHeader().setStretchLastSection(True)
+    attach_table_column_layout(
+        table,
+        settings_key="dialogs.offboarding_options.access_packages",
+        columns=uniform_data_columns(4, default_width=120),
+    )
     return table
 
 
@@ -760,5 +777,9 @@ def _directory_roles_table(inventory: OffboardingInventory) -> QTableWidget:
     for row, values in enumerate(rows):
         for col, value in enumerate(values):
             table.setItem(row, col, QTableWidgetItem(value))
-    table.horizontalHeader().setStretchLastSection(True)
+    attach_table_column_layout(
+        table,
+        settings_key="dialogs.offboarding_options.directory_roles",
+        columns=uniform_data_columns(5, default_width=120),
+    )
     return table

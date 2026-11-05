@@ -5,7 +5,6 @@ from __future__ import annotations
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import (
     QHBoxLayout,
-    QHeaderView,
     QLabel,
     QLineEdit,
     QPushButton,
@@ -21,6 +20,12 @@ from mono365.actions.autopilot_cleanup import (
     AutopilotCleanupEligibility,
     autopilot_cleanup_status_label,
     autopilot_intune_status_label,
+)
+from mono365.ui.table_column_layout import (
+    ColumnResizeKind,
+    TableColumnSpec,
+    attach_table_column_layout,
+    checkbox_column,
 )
 from mono365.ui.autopilot_cleanup_state import (
     AutopilotCleanupController,
@@ -123,15 +128,20 @@ class AutopilotCleanupView(QWidget):
         )
         self._table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self._table.itemChanged.connect(self._on_item_changed)
-        header_view = self._table.horizontalHeader()
-        header_view.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
-        header_view.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
-        header_view.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
-        header_view.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
-        header_view.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
-        header_view.setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
-        header_view.setSectionResizeMode(6, QHeaderView.ResizeMode.Stretch)
-        header_view.setSectionResizeMode(7, QHeaderView.ResizeMode.Stretch)
+        attach_table_column_layout(
+            self._table,
+            settings_key="views.autopilot_cleanup.table",
+            columns=(
+                checkbox_column(),
+                TableColumnSpec(kind=ColumnResizeKind.FIT_CONTENT, default_width=100),
+                TableColumnSpec(default_width=140),
+                TableColumnSpec(default_width=160),
+                TableColumnSpec(kind=ColumnResizeKind.FIT_CONTENT, default_width=100),
+                TableColumnSpec(kind=ColumnResizeKind.FIT_CONTENT, default_width=100),
+                TableColumnSpec(default_width=140),
+                TableColumnSpec(default_width=140),
+            ),
+        )
         self._table.setMinimumHeight(_TABLE_MIN_HEIGHT)
         self._table.setSizePolicy(
             QSizePolicy.Policy.Expanding,

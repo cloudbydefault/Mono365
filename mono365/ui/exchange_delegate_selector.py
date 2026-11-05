@@ -9,7 +9,6 @@ from PyQt6.QtCore import Qt, QTimer, pyqtSignal
 from PyQt6.QtWidgets import (
     QDialog,
     QHBoxLayout,
-    QHeaderView,
     QLabel,
     QLineEdit,
     QListWidget,
@@ -23,6 +22,12 @@ from PyQt6.QtWidgets import (
 )
 
 from mono365.exchange.models import ExchangeDelegateSearchResult
+from mono365.ui.table_column_layout import (
+    ColumnResizeKind,
+    TableColumnSpec,
+    attach_table_column_layout,
+    checkbox_column,
+)
 from mono365.targets.models import TargetIdentity, TargetType, UserIdentityHints
 from mono365.ui.bulk_delegate_resolver import BulkDelegateResolverDialog
 from mono365.ui.bulk_user_selector import BulkUserSelectorWidget
@@ -127,10 +132,18 @@ class ExchangeDelegateSelectorWidget(QWidget):
         self._results_table.setHorizontalHeaderLabels(
             ["Select", "User", "SMTP", "Account", "Type"]
         )
-        header = self._results_table.horizontalHeader()
-        header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         self._results_table.itemChanged.connect(self._on_result_item_changed)
+        attach_table_column_layout(
+            self._results_table,
+            settings_key="widgets.exchange_delegate_selector.results",
+            columns=(
+                checkbox_column(),
+                TableColumnSpec(default_width=180),
+                TableColumnSpec(default_width=200),
+                TableColumnSpec(kind=ColumnResizeKind.FIT_CONTENT, default_width=100),
+                TableColumnSpec(kind=ColumnResizeKind.FIT_CONTENT, default_width=72),
+            ),
+        )
 
         self._selected_summary = QLabel("0 selected")
         self._selected_list = QListWidget()

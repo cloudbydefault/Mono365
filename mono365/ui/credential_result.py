@@ -24,6 +24,7 @@ from mono365.actions.ephemeral import EphemeralCredential, EphemeralCredentialKi
 from mono365.graph.session import GraphSessionService
 from mono365.teams.tap_cleanup_store import TapMessageCleanupStore
 from mono365.teams.tap_message import shareable_tap_credentials
+from mono365.ui.table_column_layout import attach_table_column_layout, uniform_data_columns
 
 _CLIPBOARD_CLEAR_MS = 60_000
 
@@ -60,7 +61,6 @@ class CredentialCreatedDialog(QDialog):
             ("Name", "UPN", "Type", "Credential", "Details", "Copy")
         )
         self._table.verticalHeader().setVisible(False)
-        self._table.horizontalHeader().setStretchLastSection(True)
         for row, item in enumerate(credentials):
             self._table.setItem(row, 0, QTableWidgetItem(item.target_display_name or "—"))
             self._table.setItem(row, 1, QTableWidgetItem(item.target_upn or "—"))
@@ -79,6 +79,11 @@ class CredentialCreatedDialog(QDialog):
             copy_button.clicked.connect(handler)
             self._copy_connections.append((copy_button, handler))
             self._table.setCellWidget(row, 5, _wrap_button(copy_button))
+        attach_table_column_layout(
+            self._table,
+            settings_key="dialogs.credential_result.table",
+            columns=uniform_data_columns(6, default_width=120),
+        )
         layout.addWidget(self._table, 1)
         button_row = QHBoxLayout()
         if len(credentials) >= 2:

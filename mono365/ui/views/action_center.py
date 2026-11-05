@@ -7,7 +7,6 @@ from PyQt6.QtWidgets import (
     QFrame,
     QGroupBox,
     QHBoxLayout,
-    QHeaderView,
     QLabel,
     QPlainTextEdit,
     QPushButton,
@@ -50,6 +49,12 @@ from mono365.ui.action_result_details import (
     format_result_details_body,
     result_details_summary,
     result_table_step_full_label,
+)
+from mono365.ui.table_column_layout import (
+    ColumnResizeKind,
+    TableColumnSpec,
+    attach_table_column_layout,
+    uniform_data_columns,
 )
 from mono365.ui.widgets import EmptyStateView, ResultBanner
 
@@ -143,7 +148,12 @@ class ActionCenterView(QWidget):
         self._results.setHorizontalHeaderLabels(
             ("User", "UPN", "Outcome", "Verification", "Detail", "Request ID")
         )
-        self._configure_plan_table_header()
+        self._results_column_layout_count: int | None = None
+        attach_table_column_layout(
+            self._table,
+            settings_key="views.action_center.plan",
+            columns=uniform_data_columns(7, default_width=120),
+        )
         self._configure_results_table_header()
         self._table.verticalHeader().setVisible(False)
         self._results.verticalHeader().setVisible(False)
@@ -352,7 +362,6 @@ class ActionCenterView(QWidget):
             self._table.setHorizontalHeaderLabels(
                 ("User", "UPN", "Live", "Current", "Planned", "Eligibility", "Warnings")
             )
-        self._configure_plan_table_header()
 
         if plan.action_id == ACTION_MANAGE_ACCESS_PACKAGES:
             self._note.setText(
@@ -809,30 +818,25 @@ class ActionCenterView(QWidget):
             )
         )
 
-    def _configure_plan_table_header(self) -> None:
-        _stretch_last_column(self._table)
-
     def _configure_results_table_header(self) -> None:
+        count = self._results.columnCount()
+        if count == self._results_column_layout_count:
+            return
+        self._results_column_layout_count = count
         header = self._results.horizontalHeader()
-        last = max(0, self._results.columnCount() - 1)
-        detail_column = 5 if self._results.columnCount() >= 7 else 4
-        for column in range(last + 1):
-            if column == detail_column:
-                header.setSectionResizeMode(
-                    column,
-                    QHeaderView.ResizeMode.ResizeToContents,
-                )
-            elif column == last:
-                header.setSectionResizeMode(
-                    column,
-                    QHeaderView.ResizeMode.Stretch,
-                )
-            else:
-                header.setSectionResizeMode(
-                    column,
-                    QHeaderView.ResizeMode.ResizeToContents,
-                )
-        header.setStretchLastSection(True)
+        try:
+            header.customContextMenuRequested.disconnect()
+        except TypeError:
+            pass
+        try:
+            header.sectionResized.disconnect()
+        except TypeError:
+            pass
+        attach_table_column_layout(
+            self._results,
+            settings_key=f"views.action_center.results.{count}",
+            columns=_action_center_results_column_specs(count),
+        )
 
     def _show_outcome_banner(self, status: ActionStatus) -> None:
         messages = {
@@ -924,13 +928,16 @@ def _apply_results_table_height(
         table.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
 
 
-def _stretch_last_column(table: QTableWidget) -> None:
-    header = table.horizontalHeader()
-    last = max(0, table.columnCount() - 1)
-    for column in range(last):
-        header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
-    header.setSectionResizeMode(last, QHeaderView.ResizeMode.Stretch)
-    header.setStretchLastSection(True)
+def _action_center_results_column_specs(
+    column_count: int,
+) -> tuple[TableColumnSpec, ...]:
+    fit = TableColumnSpec(kind=ColumnResizeKind.FIT_CONTENT, default_width=88)
+    data = TableColumnSpec(default_width=128)
+    if column_count == 6:
+        return (data, data, fit, fit, fit, data)
+    if column_count == 7:
+        return (data, data, data, fit, fit, fit, data)
+    raise ValueError(f"Unexpected results column count: {column_count}")
 
 
 def _is_exchange_permission_plan(plan: ActionPlan) -> bool:
