@@ -676,7 +676,7 @@ def test_tap_management_cleanup_selection_after_refresh_with_resized_columns(
 
 
 def test_tap_management_resized_cleanup_columns_screenshot(qapp) -> None:
-    from PyQt6.QtCore import QSize
+    from PyQt6.QtCore import QPoint, QSize
     from PyQt6.QtGui import QPixmap
 
     from mono365.ui.views.tap_management import TapManagementView
@@ -690,10 +690,20 @@ def test_tap_management_resized_cleanup_columns_screenshot(qapp) -> None:
         operator_object_id=OPERATOR,
     )
     view._apply_resolved_user(_user(), input_token="adele@contoso.com")
-    associated, legacy = _sample_cleanup_records()
-    view._populate_table(view._associated_table, (associated,))
-    view._populate_table(view._legacy_table, (legacy,))
-    view._summary_cleanup.setText("Cleanup: 2 record(s)")
+    associated_rows = tuple(
+        _record(
+            record_id=f"{index:08d}-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            slots=(TapCleanupTapSlot(user_object_id=USER, authentication_method_id=METHOD),),
+        )
+        for index in range(6)
+    )
+    legacy_rows = tuple(
+        _record(record_id=f"{index:08d}-bbbb-4bbb-8bbb-bbbbbbbbbbbb")
+        for index in range(5)
+    )
+    view._populate_table(view._associated_table, associated_rows)
+    view._populate_table(view._legacy_table, legacy_rows)
+    view._summary_cleanup.setText("Cleanup: 11 record(s)")
     default_dir = (
         Path(__file__).resolve().parents[1]
         / "docs/feature/resizable-table-columns"
@@ -701,6 +711,12 @@ def test_tap_management_resized_cleanup_columns_screenshot(qapp) -> None:
     default_dir.mkdir(parents=True, exist_ok=True)
     view.resize(920, 720)
     view.show()
+    qapp.processEvents()
+    content = view._scroll.widget()
+    assert content is not None
+    table_top = view._associated_table.mapTo(content, QPoint(0, 0)).y()
+    scroll = view._scroll.verticalScrollBar()
+    scroll.setValue(max(0, table_top - 24))
     qapp.processEvents()
     before = QPixmap(QSize(920, 720))
     view.render(before)

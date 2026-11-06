@@ -190,6 +190,15 @@ def _retire_layout_controller(header: QHeaderView, *, flush: bool = True) -> Non
         controller.retire(flush=flush)
 
 
+def retire_table_column_layout(
+    table: QTableWidget | QTableView,
+    *,
+    flush: bool = True,
+) -> None:
+    """Persist and detach the active layout controller before column/schema changes."""
+    _retire_layout_controller(table.horizontalHeader(), flush=flush)
+
+
 def reconfigure_table_column_layout(
     table: QTableWidget | QTableView,
     *,

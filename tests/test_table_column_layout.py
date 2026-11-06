@@ -14,16 +14,20 @@ from PyQt6.QtWidgets import QApplication, QHeaderView, QTableWidget, QTableWidge
 
 from mono365.ui.table_column_layout import (
     ColumnResizeKind,
+    TableColumnLayoutHandle,
     TableColumnSpec,
+    _active_layout_controller,
     attach_table_column_layout,
     checkbox_column,
     get_table_layout_settings,
     reconfigure_table_column_layout,
     reset_table_layout_settings_cache,
+    retire_table_column_layout,
     uniform_data_columns,
 )
 from mono365.ui.views.action_center import (
     _action_center_results_column_specs,
+    _action_center_results_header_labels,
     _action_center_results_schema,
 )
 
@@ -51,6 +55,30 @@ def layout_settings(tmp_path, monkeypatch):
         _settings,
     )
     return settings
+
+
+def _transition_action_center_results_schema(
+    table: QTableWidget,
+    schema: str,
+    *,
+    layout_settings: QSettings,
+    active_schema: list[str | None],
+) -> TableColumnLayoutHandle | None:
+    if schema == active_schema[0]:
+        return None
+    retire_table_column_layout(table, flush=True)
+    labels = _action_center_results_header_labels(schema)
+    table.setColumnCount(len(labels))
+    table.setHorizontalHeaderLabels(labels)
+    handle = attach_table_column_layout(
+        table,
+        settings_key=f"views.action_center.results.{schema}",
+        columns=_action_center_results_column_specs(schema),
+        schema_id=schema,
+        settings=layout_settings,
+    )
+    active_schema[0] = schema
+    return handle
 
 
 def test_interactive_columns_allow_manual_resize(qapp, layout_settings) -> None:
@@ -373,35 +401,143 @@ def test_manage_group_memberships_add_remove_independent(qapp, layout_settings) 
 
 def test_action_center_seven_column_schema_transitions(qapp, layout_settings) -> None:
     """User, device, and exchange result tables share width count but not preferences."""
-    table = QTableWidget(0, 7)
-    table.setHorizontalHeaderLabels(["A", "B", "C", "D", "E", "F", "G"])
+    table = QTableWidget(0, 6)
+    table.setHorizontalHeaderLabels(list(_action_center_results_header_labels("user_6")))
+    active: list[str | None] = [None]
 
-    def apply_schema(schema: str):
-        table.setColumnCount(7)
-        return reconfigure_table_column_layout(
-            table,
-            settings_key=f"views.action_center.results.{schema}",
-            columns=_action_center_results_column_specs(schema),
-            schema_id=schema,
-            settings=layout_settings,
-        )
-
-    handle = apply_schema("user_7")
+    handle = _transition_action_center_results_schema(
+        table, "user_7", layout_settings=layout_settings, active_schema=active
+    )
+    assert handle is not None
     table.horizontalHeader().resizeSection(0, 265)
     handle.save_now()
 
-    apply_schema("device")
+    _transition_action_center_results_schema(
+        table, "device", layout_settings=layout_settings, active_schema=active
+    )
     assert table.horizontalHeader().sectionSize(0) == 128
 
-    handle = apply_schema("exchange")
+    handle = _transition_action_center_results_schema(
+        table, "exchange", layout_settings=layout_settings, active_schema=active
+    )
+    assert handle is not None
     table.horizontalHeader().resizeSection(0, 195)
     handle.save_now()
 
-    apply_schema("user_7")
+    _transition_action_center_results_schema(
+        table, "user_7", layout_settings=layout_settings, active_schema=active
+    )
     assert table.horizontalHeader().sectionSize(0) == 265
 
-    apply_schema("device")
+    _transition_action_center_results_schema(
+        table, "device", layout_settings=layout_settings, active_schema=active
+    )
     assert table.horizontalHeader().sectionSize(0) == 128
+    table.close()
+
+
+def test_action_center_results_user_six_to_device_to_user_six(qapp, layout_settings) -> None:
+    table = QTableWidget(0, 6)
+    active: list[str | None] = [None]
+    handle = _transition_action_center_results_schema(
+        table, "user_6", layout_settings=layout_settings, active_schema=active
+    )
+    assert handle is not None
+    table.horizontalHeader().resizeSection(0, 210)
+    handle.save_now()
+
+    _transition_action_center_results_schema(
+        table, "device", layout_settings=layout_settings, active_schema=active
+    )
+    assert table.columnCount() == 7
+    table.horizontalHeader().resizeSection(0, 160)
+    controller = _active_layout_controller(table.horizontalHeader())
+    assert controller is not None
+    controller.flush_now()
+
+    _transition_action_center_results_schema(
+        table, "user_6", layout_settings=layout_settings, active_schema=active
+    )
+    assert table.columnCount() == 6
+    assert table.horizontalHeader().sectionSize(0) == 210
+
+    reloaded = QTableWidget(0, 6)
+    _transition_action_center_results_schema(
+        reloaded, "device", layout_settings=layout_settings, active_schema=[None]
+    )
+    assert reloaded.horizontalHeader().sectionSize(0) == 160
+    table.close()
+    reloaded.close()
+
+
+def test_action_center_results_device_to_exchange_seven_columns(qapp, layout_settings) -> None:
+    table = QTableWidget(0, 7)
+    active: list[str | None] = [None]
+    _transition_action_center_results_schema(
+        table, "device", layout_settings=layout_settings, active_schema=active
+    )
+    table.horizontalHeader().resizeSection(1, 240)
+    controller = _active_layout_controller(table.horizontalHeader())
+    assert controller is not None
+    controller.flush_now()
+
+    _transition_action_center_results_schema(
+        table, "exchange", layout_settings=layout_settings, active_schema=active
+    )
+    assert table.horizontalHeader().sectionSize(1) == 128
+
+    table.horizontalHeader().resizeSection(1, 275)
+    controller = _active_layout_controller(table.horizontalHeader())
+    assert controller is not None
+    controller.flush_now()
+
+    _transition_action_center_results_schema(
+        table, "device", layout_settings=layout_settings, active_schema=active
+    )
+    assert table.horizontalHeader().sectionSize(1) == 240
+    table.close()
+
+
+def test_action_center_results_user_six_to_user_seven_step(qapp, layout_settings) -> None:
+    table = QTableWidget(0, 6)
+    active: list[str | None] = [None]
+    handle = _transition_action_center_results_schema(
+        table, "user_6", layout_settings=layout_settings, active_schema=active
+    )
+    assert handle is not None
+    table.horizontalHeader().resizeSection(2, 190)
+    handle.save_now()
+
+    _transition_action_center_results_schema(
+        table, "user_7", layout_settings=layout_settings, active_schema=active
+    )
+    assert table.columnCount() == 7
+    assert table.horizontalHeader().sectionSize(2) == 128
+
+    handle = _transition_action_center_results_schema(
+        table, "user_6", layout_settings=layout_settings, active_schema=active
+    )
+    assert handle is not None
+    assert table.horizontalHeader().sectionSize(2) == 190
+    table.close()
+
+
+def test_action_center_results_resize_before_column_count_change(qapp, layout_settings) -> None:
+    """Debounced resize must not corrupt the previous schema when column count changes."""
+    table = QTableWidget(0, 6)
+    active: list[str | None] = [None]
+    _transition_action_center_results_schema(
+        table, "user_6", layout_settings=layout_settings, active_schema=active
+    )
+    table.horizontalHeader().resizeSection(0, 222)
+    _transition_action_center_results_schema(
+        table, "device", layout_settings=layout_settings, active_schema=active
+    )
+    table.horizontalHeader().resizeSection(0, 140)
+    _transition_action_center_results_schema(
+        table, "user_6", layout_settings=layout_settings, active_schema=active
+    )
+    assert table.horizontalHeader().sectionSize(0) == 222
     table.close()
 
 
