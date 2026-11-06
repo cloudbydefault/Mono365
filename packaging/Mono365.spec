@@ -95,7 +95,7 @@ app = BUNDLE(
         "CFBundleName": "Mono365",
         "CFBundleDisplayName": "Mono365",
         "CFBundleShortVersionString": "0.27.0",
-        "CFBundleVersion": "3",
+        "CFBundleVersion": "4",
         "CFBundleIdentifier": "com.cloudbydefault.mono365",
         "NSHighResolutionCapable": True,
         "LSApplicationCategoryType": "public.app-category.business",
