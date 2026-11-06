@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from dataclasses import MISSING, asdict, dataclass, fields
 from datetime import datetime
 from pathlib import Path
@@ -133,14 +134,67 @@ class ActionAuditStore:
             for line in lines:
                 handle.write(line + "\n")
 
-    def recent(self, limit: int = 50) -> tuple[AuditRecord, ...]:
+    def read_recent_records(
+        self,
+        *,
+        limit: int = 50,
+        max_bytes_from_end: int = 64 * 1024 * 1024,
+    ) -> tuple[AuditRecord, ...]:
+        """Load up to ``limit`` newest valid records without reading the whole file.
+
+        Reads at most ``max_bytes_from_end`` bytes from the end of the JSONL file,
+        then walks lines from bottom to top. Skips malformed lines without truncating
+        the audit file. If the file is smaller than the read window, the entire file
+        is processed (same observable behavior as the previous full-read ``recent``
+        for typical small logs).
+
+        Does not write or truncate the audit file on parse failure.
+        """
         if not self._path.exists():
             return ()
+        try:
+            size = self._path.stat().st_size
+        except OSError:
+            logger.warning("Audit log not readable: %s", self._path, exc_info=True)
+            return ()
+        if size <= 0:
+            return ()
+
+        chunk = min(size, max(1, max_bytes_from_end))
+        while chunk <= size:
+            rows = self._parse_records_from_file_tail(size, chunk, limit)
+            if len(rows) >= limit or chunk >= size:
+                return tuple(rows[:limit])
+            chunk = min(size, max(chunk * 2, chunk + 512 * 1024))
+
+        return ()
+
+    def _parse_records_from_file_tail(
+        self,
+        file_size: int,
+        read_size: int,
+        limit: int,
+    ) -> list[AuditRecord]:
+        try:
+            with self._path.open("rb") as handle:
+                handle.seek(-read_size, os.SEEK_END)
+                raw = handle.read(read_size)
+        except OSError:
+            logger.warning("Audit log read failed: %s", self._path, exc_info=True)
+            return []
+
+        if read_size < file_size:
+            first_nl = raw.find(b"\n")
+            if first_nl != -1:
+                raw = raw[first_nl + 1 :]
+            else:
+                return []
+
+        text = raw.decode("utf-8", errors="replace")
+        lines = text.splitlines()
         rows: list[AuditRecord] = []
-        for line_number, line in enumerate(
-            self._path.read_text(encoding="utf-8").splitlines(),
-            start=1,
-        ):
+
+        for line in reversed(lines):
             stripped = line.strip()
             if not stripped:
                 continue
@@ -148,25 +202,53 @@ class ActionAuditStore:
                 payload = json.loads(stripped)
             except json.JSONDecodeError:
                 logger.warning(
-                    "Skipping audit log line %s: malformed_json",
-                    line_number,
+                    "Skipping audit log line (tail): malformed_json near file end region"
                 )
                 continue
             if not isinstance(payload, dict):
                 logger.warning(
-                    "Skipping audit log line %s: non_object",
-                    line_number,
+                    "Skipping audit log line (tail): non_object",
                 )
                 continue
             record = _audit_record_from_payload(payload)
             if record is None:
                 logger.warning(
-                    "Skipping audit log line %s: invalid_audit_record",
-                    line_number,
+                    "Skipping audit log line (tail): invalid_audit_record",
                 )
                 continue
             rows.append(record)
-        return tuple(reversed(rows[-limit:]))
+            if len(rows) >= limit:
+                break
+
+        return rows
+
+    def read_newest_first_page(
+        self,
+        offset: int,
+        page_size: int,
+        *,
+        max_bytes_from_end: int = 256 * 1024 * 1024,
+    ) -> tuple[AuditRecord, ...]:
+        """Return a slice of persisted audit rows in newest-first order."""
+        if offset < 0 or page_size <= 0:
+            return ()
+        batch = self.read_recent_records(
+            limit=offset + page_size,
+            max_bytes_from_end=max_bytes_from_end,
+        )
+        return batch[offset : offset + page_size]
+
+    def has_more_older_rows(self, loaded_count: int) -> bool:
+        """True if at least one additional valid row exists beyond the first ``loaded_count`` newest."""
+        if loaded_count < 0:
+            return False
+        return len(self.read_recent_records(limit=loaded_count + 1)) > loaded_count
+
+    def recent(self, limit: int = 50) -> tuple[AuditRecord, ...]:
+        return self.read_recent_records(
+            limit=limit,
+            max_bytes_from_end=256 * 1024 * 1024,
+        )
 
 
 def _audit_record_from_payload(payload: dict[str, object]) -> AuditRecord | None:

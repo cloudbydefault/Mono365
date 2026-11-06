@@ -1,11 +1,13 @@
 import json
 import logging
 import os
+import time
 from datetime import datetime
 from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
+from PyQt6.QtCore import QThreadPool
 
 from mono365.actions.audit import ActionAuditStore
 from mono365.actions.credential_policy import reset_password_block_reason
@@ -409,12 +411,27 @@ def test_sentinel_pipeline_through_executor_audit_and_action_center(
 
     activity = ActivityView(store)
     activity.refresh()
-    activity_text = " ".join(
-        activity._table.item(row, col).text()
-        for row in range(activity._table.rowCount())
-        for col in range(activity._table.columnCount())
-        if activity._table.item(row, col) is not None
-    )
+    pool = QThreadPool.globalInstance()
+    deadline = time.monotonic() + 8.0
+    while time.monotonic() < deadline and activity._tree.topLevelItemCount() == 0:
+        pool.waitForDone(50)
+        qapp.processEvents()
+    assert activity._tree.topLevelItemCount() > 0
+
+    def _tree_plain_text(tree) -> str:
+        chunks: list[str] = []
+
+        def walk(item) -> None:
+            for col in range(tree.columnCount()):
+                chunks.append(item.text(col))
+            for i in range(item.childCount()):
+                walk(item.child(i))
+
+        for i in range(tree.topLevelItemCount()):
+            walk(tree.topLevelItem(i))
+        return " ".join(chunks)
+
+    activity_text = _tree_plain_text(activity._tree)
     assert SENTINEL not in activity_text
 
 

@@ -90,11 +90,7 @@ def test_empty_object_then_valid_record(tmp_path: Path, caplog) -> None:
         rows = ActionAuditStore(path).recent()
     assert len(rows) == 1
     assert rows[0].operation_id == "op-valid"
-    assert any(
-        "line 1: invalid_audit_record" in message.replace(" ", "")
-        or ("line 1" in message and "invalid_audit_record" in message)
-        for message in caplog.messages
-    )
+    assert any("invalid_audit_record" in message for message in caplog.messages)
 
 
 def test_valid_record_then_malformed_json(tmp_path: Path, caplog) -> None:

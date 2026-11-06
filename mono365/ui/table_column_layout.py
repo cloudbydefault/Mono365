@@ -14,6 +14,7 @@ from PyQt6.QtWidgets import (
     QMenu,
     QTableView,
     QTableWidget,
+    QTreeWidget,
     QWidget,
 )
 
@@ -65,11 +66,24 @@ class _TableLike(Protocol):
     def setHorizontalScrollMode(self, mode) -> None: ...
 
 
+def _header_for_table(table: QTableWidget | QTableView | QTreeWidget) -> QHeaderView:
+    """QTreeWidget exposes the header via ``header()``; table views use ``horizontalHeader()``."""
+    if isinstance(table, QTreeWidget):
+        return table.header()
+    return table.horizontalHeader()
+
+
 _layout_settings: QSettings | None = None
 
 
 def get_table_layout_settings() -> QSettings:
     global _layout_settings
+    if _layout_settings is not None:
+        try:
+            _layout_settings.fileName()
+        except RuntimeError:
+            # QApplication teardown (tests / window close) can delete the wrapped QSettings.
+            _layout_settings = None
     if _layout_settings is None:
         config_dir = get_app_paths().config
         config_dir.mkdir(parents=True, exist_ok=True)
@@ -200,16 +214,16 @@ def _retire_layout_controller(header: QHeaderView, *, flush: bool = True) -> Non
 
 
 def retire_table_column_layout(
-    table: QTableWidget | QTableView,
+    table: QTableWidget | QTableView | QTreeWidget,
     *,
     flush: bool = True,
 ) -> None:
     """Persist and detach the active layout controller before column/schema changes."""
-    _retire_layout_controller(table.horizontalHeader(), flush=flush)
+    _retire_layout_controller(_header_for_table(table), flush=flush)
 
 
 def reconfigure_table_column_layout(
-    table: QTableWidget | QTableView,
+    table: QTableWidget | QTableView | QTreeWidget,
     *,
     settings_key: str,
     columns: tuple[TableColumnSpec, ...],
@@ -217,7 +231,7 @@ def reconfigure_table_column_layout(
     settings: QSettings | None = None,
 ) -> TableColumnLayoutHandle:
     """Replace column layout wiring (e.g. when table schema changes)."""
-    header = table.horizontalHeader()
+    header = _header_for_table(table)
     _retire_layout_controller(header, flush=True)
     return attach_table_column_layout(
         table,
@@ -229,7 +243,7 @@ def reconfigure_table_column_layout(
 
 
 def attach_table_column_layout(
-    table: QTableWidget | QTableView,
+    table: QTableWidget | QTableView | QTreeWidget,
     *,
     settings_key: str,
     columns: tuple[TableColumnSpec, ...],
@@ -239,7 +253,7 @@ def attach_table_column_layout(
     """Configure interactive column resizing, persistence, and reset menu."""
 
     store = settings or get_table_layout_settings()
-    header = table.horizontalHeader()
+    header = _header_for_table(table)
     if len(columns) != table.columnCount():
         raise ValueError(
             f"Column spec count ({len(columns)}) must match table columns "

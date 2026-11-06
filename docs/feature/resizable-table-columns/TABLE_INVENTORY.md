@@ -4,7 +4,7 @@ All keys are stored under `config/table_columns.ini` → `[tables/…]`.
 
 | Settings key | Location |
 | --- | --- |
-| `views.activity.table` | Activity audit |
+| `views.activity.history_tree` | Activity — operational history (grouped operations) |
 | `views.identities.inventory` | Identity inventory |
 | `views.device_inventory.table` | Device inventory |
 | `views.action_center.plan.user` | Action Center plan preview (user targets) |
