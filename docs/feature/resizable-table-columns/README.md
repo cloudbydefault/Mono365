@@ -8,7 +8,7 @@ Operators can drag column dividers in table headers to change widths. Layouts ar
 2. Drag left or right to set the width.
 3. Double-click a divider to size that column to its contents (where supported).
 4. When the total width exceeds the view, scroll horizontally.
-5. Right-click the **column header row** (above the data cells) and choose **Reset column widths** to restore that table’s defaults. The menu is anchored from the header’s label area on macOS and Windows.
+5. Right-click the **column header row** (above the data cells) or Control-click on macOS, and choose **Reset column widths** to restore that table’s defaults. Qt reports context-menu positions in **viewport** coordinates; the menu is shown at the correct global position from there.
 
 Each table stores its layout independently under `config/table_columns.ini` in your Mono365 data folder. Tables that reuse the same column count for different data (for example Action Center plan preview or results) keep separate keys per schema so layouts are not mixed.
 

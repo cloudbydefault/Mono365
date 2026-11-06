@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Protocol
 
-from PyQt6.QtCore import QByteArray, QObject, QSettings, QTimer, Qt
+from PyQt6.QtCore import QByteArray, QObject, QPoint, QSettings, QTimer, Qt, pyqtSlot
 from PyQt6.QtGui import QAction
 from PyQt6.QtWidgets import (
     QAbstractItemView,
@@ -110,8 +110,8 @@ class _TableColumnLayoutController(QObject):
         self._timer.setInterval(250)
         self._timer.timeout.connect(self._flush_save)
         header.sectionResized.connect(self._on_section_resized)
-        self._viewport.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-        self._viewport.customContextMenuRequested.connect(self._show_header_menu)
+        header.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        header.customContextMenuRequested.connect(self._on_header_custom_context_menu)
 
     def retire(self, *, flush: bool = True) -> None:
         if self._retired:
@@ -125,7 +125,9 @@ class _TableColumnLayoutController(QObject):
         except TypeError:
             pass
         try:
-            self._viewport.customContextMenuRequested.disconnect(self._show_header_menu)
+            self._header.customContextMenuRequested.disconnect(
+                self._on_header_custom_context_menu
+            )
         except TypeError:
             pass
         if _active_layout_controller(self._header) is self:
@@ -152,10 +154,15 @@ class _TableColumnLayoutController(QObject):
             schema_id=self._schema_id,
         )
 
+    @pyqtSlot()
     def _apply_reset_from_menu(self) -> None:
         if self._retired or self._handle is None:
             return
         self._handle.reset_to_defaults()
+
+    @pyqtSlot(QPoint)
+    def _on_header_custom_context_menu(self, position: QPoint) -> None:
+        self._show_header_menu(position)
 
     def _show_header_menu(self, position) -> None:  # noqa: ANN001
         if self._retired or self._handle is None:
@@ -252,7 +259,8 @@ def attach_table_column_layout(
     header.setStretchLastSection(False)
     header.setSectionsMovable(False)
     header.setMinimumSectionSize(min(spec.minimum_width for spec in columns))
-    header.setContextMenuPolicy(Qt.ContextMenuPolicy.DefaultContextMenu)
+    header.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+    header.viewport().setContextMenuPolicy(Qt.ContextMenuPolicy.DefaultContextMenu)
 
     _apply_column_modes(header, columns)
     restored = _try_restore_header_state(

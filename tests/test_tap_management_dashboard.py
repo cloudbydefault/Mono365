@@ -641,20 +641,32 @@ def test_tap_management_cleanup_context_menu_reset_independent_tables(
 ) -> None:
     """Right-click reset on Associated must not alter Legacy persisted widths."""
     from PyQt6.QtCore import QPoint, QSettings
-
-    from PyQt6.QtWidgets import QMenu
+    from PyQt6.QtGui import QContextMenuEvent
+    from PyQt6.QtWidgets import QApplication, QMenu
 
     from mono365.ui.table_column_layout import reset_table_layout_settings_cache
     from mono365.ui.views.tap_management import TapManagementView
 
-    def _open_reset(header):
+    def _open_reset(header, *, column_index: int | None = None):
         vp = header.viewport()
         table_inner = header.parentWidget()
         assert table_inner is not None
         table_inner.show()
         qtbot.addWidget(table_inner)
-        vp.customContextMenuRequested.emit(
-            QPoint(10, max(2, vp.height() // 2)),
+        if column_index is not None:
+            x = header.sectionPosition(column_index) + max(3, header.sectionSize(column_index) // 2)
+            x = min(x, max(1, vp.width() - 2))
+            local = QPoint(x, max(2, vp.height() // 2))
+        else:
+            local = QPoint(10, max(2, vp.height() // 2))
+        global_pos = vp.mapToGlobal(local)
+        QApplication.sendEvent(
+            vp,
+            QContextMenuEvent(
+                QContextMenuEvent.Reason.Mouse,
+                local,
+                global_pos,
+            ),
         )
         qapp.processEvents()
         menu = qapp.activePopupWidget()
@@ -681,14 +693,14 @@ def test_tap_management_cleanup_context_menu_reset_independent_tables(
     assoc_h.resizeSection(2, 280)
     legacy_h.resizeSection(2, 195)
 
-    reset_act = _open_reset(assoc_h)
+    reset_act = _open_reset(assoc_h, column_index=2)
     reset_act.trigger()
     qapp.processEvents()
     default_assoc_col2 = 160
     assert assoc_h.sectionSize(2) == default_assoc_col2
     assert legacy_h.sectionSize(2) == 195
 
-    reset_act2 = _open_reset(legacy_h)
+    reset_act2 = _open_reset(legacy_h, column_index=2)
     reset_act2.trigger()
     qapp.processEvents()
     default_legacy_col2 = 160

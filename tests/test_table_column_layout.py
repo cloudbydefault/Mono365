@@ -9,7 +9,7 @@ from unittest.mock import MagicMock
 
 import pytest
 from PyQt6.QtCore import QPoint, QSettings, Qt
-from PyQt6.QtGui import QAction
+from PyQt6.QtGui import QAction, QContextMenuEvent
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QHeaderView, QMenu, QTableWidget, QTableWidgetItem
 
@@ -672,26 +672,54 @@ def test_stale_debounce_timer_does_not_overwrite_other_schema(qapp, layout_setti
     reloaded.close()
 
 
-def _open_header_reset_menu(qapp, qtbot, header) -> QAction:  # noqa: ANN001
-    """Simulate a right-click on the header viewport; returns the Reset action."""
+def _dispatch_header_context_menu_via_viewport_event(
+    qapp,
+    qtbot,
+    header,
+    *,
+    local: QPoint | None = None,
+) -> QAction:
+    """Dispatch a real QContextMenuEvent to the header viewport (native path)."""
     vp = header.viewport()
     table = header.parentWidget()
     assert table is not None
     table.show()
     qtbot.addWidget(table)
-    vp.customContextMenuRequested.emit(
-        QPoint(10, max(2, vp.height() // 2)),
+    pos = local if local is not None else QPoint(10, max(2, vp.height() // 2))
+    global_pos = vp.mapToGlobal(pos)
+    QApplication.sendEvent(
+        vp,
+        QContextMenuEvent(QContextMenuEvent.Reason.Mouse, pos, global_pos),
     )
     qapp.processEvents()
     menu = qapp.activePopupWidget()
-    assert isinstance(menu, QMenu), "expected header context menu after right-click"
+    assert isinstance(menu, QMenu), "expected header context menu after context menu event"
     actions = [a for a in menu.actions() if a.text()]
     reset = next((a for a in actions if a.text() == "Reset column widths"), None)
     assert reset is not None, f"menu had {[a.text() for a in actions]}"
     return reset
 
 
-def test_header_viewport_right_click_opens_reset_menu(qapp, qtbot, layout_settings) -> None:
+def _open_header_reset_menu_via_signal_emit(qapp, qtbot, header) -> QAction:
+    """Supplemental: emit header.customContextMenuRequested (viewport coordinates)."""
+    vp = header.viewport()
+    table = header.parentWidget()
+    assert table is not None
+    table.show()
+    qtbot.addWidget(table)
+    local = QPoint(10, max(2, vp.height() // 2))
+    header.customContextMenuRequested.emit(local)
+    qapp.processEvents()
+    menu = qapp.activePopupWidget()
+    assert isinstance(menu, QMenu)
+    reset = next(
+        (a for a in menu.actions() if a.text() == "Reset column widths"), None
+    )
+    assert reset is not None
+    return reset
+
+
+def test_header_context_menu_event_opens_reset_menu(qapp, qtbot, layout_settings) -> None:
     table = QTableWidget(0, 3)
     table.setHorizontalHeaderLabels(["A", "B", "C"])
     attach_table_column_layout(
@@ -700,7 +728,26 @@ def test_header_viewport_right_click_opens_reset_menu(qapp, qtbot, layout_settin
         columns=uniform_data_columns(3, default_width=100),
         settings=layout_settings,
     )
-    reset = _open_header_reset_menu(qapp, qtbot, table.horizontalHeader())
+    reset = _dispatch_header_context_menu_via_viewport_event(
+        qapp, qtbot, table.horizontalHeader()
+    )
+    menu = qapp.activePopupWidget()
+    assert isinstance(menu, QMenu)
+    menu.close()
+    table.close()
+
+
+def test_header_custom_context_menu_signal_still_opens_menu(qapp, qtbot, layout_settings) -> None:
+    """Extra coverage: direct signal emit (viewport coordinates)."""
+    table = QTableWidget(0, 3)
+    table.setHorizontalHeaderLabels(["A", "B", "C"])
+    attach_table_column_layout(
+        table,
+        settings_key="tests.menu.signal",
+        columns=uniform_data_columns(3, default_width=100),
+        settings=layout_settings,
+    )
+    reset = _open_header_reset_menu_via_signal_emit(qapp, qtbot, table.horizontalHeader())
     menu = qapp.activePopupWidget()
     assert isinstance(menu, QMenu)
     menu.close()
@@ -720,7 +767,9 @@ def test_context_menu_reset_restores_defaults_and_persists(qapp, qtbot, layout_s
         settings=layout_settings,
     )
     first.horizontalHeader().resizeSection(0, 260)
-    reset = _open_header_reset_menu(qapp, qtbot, first.horizontalHeader())
+    reset = _dispatch_header_context_menu_via_viewport_event(
+        qapp, qtbot, first.horizontalHeader()
+    )
     reset.trigger()
     qapp.processEvents()
     assert first.horizontalHeader().sectionSize(0) == 100
@@ -749,7 +798,9 @@ def test_context_menu_reset_after_action_center_schema_switch(qapp, qtbot, layou
         table, "device", layout_settings=layout_settings, active_schema=active
     )
     table.horizontalHeader().resizeSection(0, 175)
-    reset = _open_header_reset_menu(qapp, qtbot, table.horizontalHeader())
+    reset = _dispatch_header_context_menu_via_viewport_event(
+        qapp, qtbot, table.horizontalHeader()
+    )
     reset.trigger()
     qapp.processEvents()
     assert table.horizontalHeader().sectionSize(0) == 128
