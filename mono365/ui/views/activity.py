@@ -9,7 +9,7 @@ from dataclasses import fields
 from datetime import date
 from pathlib import Path
 
-from PyQt6.QtCore import QDate, QObject, QRunnable, QThreadPool, Qt, pyqtSignal, pyqtSlot
+from PyQt6.QtCore import QDate, QObject, QRunnable, QThreadPool, QTimer, Qt, pyqtSignal, pyqtSlot
 from PyQt6.QtGui import QAction, QGuiApplication
 from PyQt6.QtWidgets import (
     QAbstractItemView,
@@ -33,13 +33,16 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from mono365.actions.audit import ActionAuditStore, AuditRecord
+from mono365.actions.audit import ActionAuditStore, AuditPageReadResult, AuditRecord
+from mono365.ui.csv_safe import csv_formula_safe_cell
 from mono365.ui.table_column_layout import TableColumnSpec, attach_table_column_layout
 from mono365.ui.widgets import EmptyStateView, PageHeader
 
 _PAGE_SIZE = 50
 _MAX_TAIL_READ = 64 * 1024 * 1024
+_DISK_SEARCH_MAX_MATCHES = 500
 _PLACEHOLDER_DATE = QDate(1900, 1, 1)
+_DISK_SEARCH_DEBOUNCE_MS = 400
 
 
 def _target_summary(record: AuditRecord) -> str:
@@ -88,9 +91,14 @@ def _record_completed_day(record: AuditRecord) -> date | None:
 
 
 def _qdate_to_date(value: QDate) -> date:
-    py = value.toPython()
-    if isinstance(py, date):
-        return py
+    to_py = getattr(value, "toPython", None)
+    if callable(to_py):
+        try:
+            py = to_py()
+            if isinstance(py, date):
+                return py
+        except Exception:
+            pass
     return date(value.year(), value.month(), value.day())
 
 
@@ -106,45 +114,103 @@ def _format_audit_detail(record: AuditRecord) -> str:
     return "\n".join(lines)
 
 
-class _AuditPageLoader(QObject):
-    """Loads audit pages off the UI thread; delivers results on the GUI thread."""
+class _AuditBackgroundLoader(QObject):
+    """Loads audit pages and disk-tail searches off the UI thread."""
 
     page_loaded = pyqtSignal(object, int)
+    search_loaded = pyqtSignal(object, int)
 
-    class _Runnable(QRunnable):
+    class _PageRunnable(QRunnable):
         def __init__(
             self,
             store: ActionAuditStore,
             offset: int,
             page_size: int,
+            max_bytes: int,
+            generation: int,
             loader: QObject,
         ) -> None:
             super().__init__()
             self._store = store
             self._offset = offset
             self._page_size = page_size
+            self._max_bytes = max_bytes
+            self._generation = generation
             self._loader = loader
 
         def run(self) -> None:
-            try:
-                rows = self._store.read_newest_first_page(
-                    self._offset,
-                    self._page_size,
-                    max_bytes_from_end=_MAX_TAIL_READ,
-                )
-            except OSError:
-                rows = ()
-            # Do not use QTimer from a worker thread: deliver via queued signal to the GUI thread.
-            self._loader.page_loaded.emit(rows, self._offset)
+            result = self._store.read_newest_first_page_result(
+                self._offset,
+                self._page_size,
+                max_bytes_from_end=self._max_bytes,
+            )
+            self._loader.page_loaded.emit(result, self._generation)
+
+    class _SearchRunnable(QRunnable):
+        def __init__(
+            self,
+            store: ActionAuditStore,
+            needle: str,
+            generation: int,
+            loader: QObject,
+        ) -> None:
+            super().__init__()
+            self._store = store
+            self._needle = needle
+            self._generation = generation
+            self._loader = loader
+
+        def run(self) -> None:
+            rows = self._store.search_records_in_tail(
+                self._needle,
+                max_rows=_DISK_SEARCH_MAX_MATCHES,
+                max_bytes_from_end=_MAX_TAIL_READ,
+            )
+            self._loader.search_loaded.emit(rows, self._generation)
 
     def __init__(self, store: ActionAuditStore) -> None:
         super().__init__()
         self._store = store
 
-    def load_page(self, offset: int, page_size: int) -> None:
+    def load_page(self, offset: int, page_size: int, generation: int) -> None:
         QThreadPool.globalInstance().start(
-            _AuditPageLoader._Runnable(self._store, offset, page_size, self)
+            _AuditBackgroundLoader._PageRunnable(
+                self._store,
+                offset,
+                page_size,
+                _MAX_TAIL_READ,
+                generation,
+                self,
+            )
         )
+
+    def search_disk(self, needle: str, generation: int) -> None:
+        QThreadPool.globalInstance().start(
+            _AuditBackgroundLoader._SearchRunnable(self._store, needle, generation, self)
+        )
+
+
+def _record_key(record: AuditRecord) -> tuple[str, str, str]:
+    return (record.operation_id, record.completed_at, record.request_id or "")
+
+
+def _merge_disk_and_buffer(
+    buffer: list[AuditRecord],
+    disk_rows: list[AuditRecord],
+) -> list[AuditRecord]:
+    """Union buffer and disk search hits by logical row key."""
+    if not disk_rows:
+        return list(buffer)
+    index: dict[tuple[str, str, str], AuditRecord] = {
+        _record_key(r): r for r in buffer
+    }
+    merged = list(buffer)
+    for r in disk_rows:
+        k = _record_key(r)
+        if k not in index:
+            index[k] = r
+            merged.append(r)
+    return merged
 
 
 class ActivityView(QWidget):
@@ -152,14 +218,27 @@ class ActivityView(QWidget):
         super().__init__()
         self._audit: ActionAuditStore | None = audit_store
         self._buffer: list[AuditRecord] = []
+        self._disk_search_rows: list[AuditRecord] = []
         self._has_more = False
+        self._history_incomplete = False
+        self._read_error: str | None = None
+        self._file_missing = False
+        self._file_empty = False
         self._load_busy = False
         self._pending_reset = False
         self._refresh_queued = False
-        self._loader = _AuditPageLoader(
+        self._load_generation = 0
+        self._search_generation = 0
+        self._loader = _AuditBackgroundLoader(
             audit_store if audit_store is not None else ActionAuditStore(Path()),
         )
         self._loader.page_loaded.connect(self._on_page_loaded)
+        self._loader.search_loaded.connect(self._on_search_loaded)
+
+        self._search_timer = QTimer(self)
+        self._search_timer.setSingleShot(True)
+        self._search_timer.setInterval(_DISK_SEARCH_DEBOUNCE_MS)
+        self._search_timer.timeout.connect(self._run_disk_search)
 
         self._empty = EmptyStateView(
             "Activity",
@@ -277,16 +356,24 @@ class ActivityView(QWidget):
         btn_row.addWidget(self._export_btn)
         btn_row.addStretch(1)
 
+        self._full_notice = QLabel()
+        self._full_notice.setObjectName("Muted")
+        self._full_notice.setWordWrap(True)
+        self._full_notice.hide()
+
         panel = QVBoxLayout()
         panel.setContentsMargins(24, 22, 24, 24)
         panel.setSpacing(12)
         heading = PageHeader(
             "Activity",
-            "Local operational history from this device (not Microsoft 365 tenant audit).",
+            "Local operational history from this device (not Microsoft 365 tenant audit). "
+            "Search scans the audit file tail (up to about 64 MB) asynchronously; load more "
+            "extends the in-memory list for browsing.",
         )
         panel.addWidget(heading)
         panel.addLayout(filters)
         panel.addLayout(btn_row)
+        panel.addWidget(self._full_notice)
         panel.addWidget(splitter, 1)
 
         self._panel = QFrame()
@@ -298,13 +385,18 @@ class ActivityView(QWidget):
         root.addWidget(self._panel)
         self._panel.hide()
 
-        self._search.textChanged.connect(self._rebuild_view)
         self._action_filter.currentIndexChanged.connect(self._rebuild_view)
         self._outcome_filter.currentIndexChanged.connect(self._rebuild_view)
         self._tenant_filter.currentIndexChanged.connect(self._rebuild_view)
         self._operator_filter.currentIndexChanged.connect(self._rebuild_view)
         self._date_from.dateChanged.connect(self._on_date_from_changed)
         self._date_to.dateChanged.connect(self._on_date_to_changed)
+
+        def _search_text_changed() -> None:
+            self._schedule_disk_search()
+            self._rebuild_view()
+
+        self._search.textChanged.connect(_search_text_changed)
 
         if audit_store is not None:
             self.set_audit_store(audit_store)
@@ -314,9 +406,28 @@ class ActivityView(QWidget):
         self._loader._store = audit_store
         self.refresh()
 
+    def _schedule_disk_search(self) -> None:
+        self._search_timer.stop()
+        self._search_timer.start()
+
+    def _run_disk_search(self) -> None:
+        if self._audit is None:
+            return
+        needle = self._search.text().strip()
+        self._search_generation += 1
+        gen = self._search_generation
+        if not needle:
+            self._disk_search_rows = []
+            self._rebuild_view()
+            return
+        self._loader.search_disk(needle, gen)
+
     def refresh(self) -> None:
         if self._audit is None:
             return
+        self._load_generation += 1
+        self._search_generation += 1
+        self._disk_search_rows = []
         self._pending_reset = True
         if self._load_busy:
             self._refresh_queued = True
@@ -329,23 +440,52 @@ class ActivityView(QWidget):
         self._load_busy = True
         self._refresh_btn.setEnabled(False)
         self._load_more_btn.setEnabled(False)
+        generation = self._load_generation
         if self._pending_reset:
             offset = 0
+            self._buffer = []
+            self._disk_search_rows = []
         else:
             offset = len(self._buffer)
-        self._loader.load_page(offset, _PAGE_SIZE)
+        self._loader.load_page(offset, _PAGE_SIZE, generation)
 
     @pyqtSlot(object, int)
-    def _on_page_loaded(self, rows: tuple[AuditRecord, ...], offset: int) -> None:
+    def _on_page_loaded(self, result: AuditPageReadResult, generation: int) -> None:
+        if generation != self._load_generation:
+            # Superseded by a newer refresh — unblock and honour a queued reload.
+            self._load_busy = False
+            self._refresh_btn.setEnabled(True)
+            if self._refresh_queued:
+                self._refresh_queued = False
+                self._pending_reset = True
+                self._try_start_load()
+            return
         self._load_busy = False
         self._refresh_btn.setEnabled(True)
         if self._audit is None:
             return
+        if result.read_error is not None:
+            self._read_error = result.read_error
+            self._file_missing = False
+            self._file_empty = False
+            self._buffer = []
+            self._has_more = False
+            self._history_incomplete = False
+            self._populate_filter_combos()
+            self._rebuild_view()
+            return
+        self._read_error = None
+        self._file_missing = result.file_missing
+        self._file_empty = result.file_empty
+        self._history_incomplete = result.history_incomplete
+
+        offset = result.offset
+        rows = list(result.rows)
         if self._pending_reset and offset != 0:
             self._try_start_load()
             return
         if offset == 0:
-            self._buffer = list(rows)
+            self._buffer = rows
             self._pending_reset = False
             if self._refresh_queued:
                 self._refresh_queued = False
@@ -354,16 +494,30 @@ class ActivityView(QWidget):
                 return
         else:
             self._buffer.extend(rows)
-        self._has_more = self._audit.has_more_older_rows(len(self._buffer))
+
+        self._has_more = result.has_more
         self._load_more_btn.setEnabled(self._has_more)
 
         self._populate_filter_combos()
+        self._rebuild_view()
+
+    @pyqtSlot(object, int)
+    def _on_search_loaded(self, rows: tuple[AuditRecord, ...], generation: int) -> None:
+        if generation != self._search_generation:
+            return
+        self._disk_search_rows = list(rows)
         self._rebuild_view()
 
     def _load_more(self) -> None:
         if self._audit is None or self._load_busy or not self._has_more:
             return
         self._try_start_load()
+
+    def _active_data_records(self) -> list[AuditRecord]:
+        needle = self._search.text().strip()
+        if needle:
+            return _merge_disk_and_buffer(self._buffer, self._disk_search_rows)
+        return list(self._buffer)
 
     def _refill_combo(self, box: QComboBox, items: list[str], placeholder: str) -> None:
         current = box.currentData()
@@ -377,13 +531,14 @@ class ActivityView(QWidget):
         box.blockSignals(False)
 
     def _populate_filter_combos(self) -> None:
-        actions = list({r.action_label for r in self._buffer})
-        tenants = list({r.tenant_id for r in self._buffer})
-        outcomes = list({r.outcome for r in self._buffer})
+        pool = self._active_data_records()
+        actions = list({r.action_label for r in pool})
+        tenants = list({r.tenant_id for r in pool})
+        outcomes = list({r.outcome for r in pool})
         operators = list(
             {
                 (r.operator_upn or r.operator_object_id)
-                for r in self._buffer
+                for r in pool
                 if r.operator_upn or r.operator_object_id
             }
         )
@@ -414,7 +569,7 @@ class ActivityView(QWidget):
             d_from,
             d_to,
         ) = self._active_filters()
-        if not _record_matches_search(record, needle):
+        if needle and not _record_matches_search(record, needle):
             return False
         if action_f and record.action_label != action_f:
             return False
@@ -427,14 +582,20 @@ class ActivityView(QWidget):
             if op != operator_f:
                 return False
         day = _record_completed_day(record)
-        if d_from is not None and day is not None and day < d_from:
-            return False
-        if d_to is not None and day is not None and day > d_to:
-            return False
+        if d_from is not None:
+            if day is None:
+                return False
+            if day < d_from:
+                return False
+        if d_to is not None:
+            if day is None:
+                return False
+            if day > d_to:
+                return False
         return True
 
     def _filtered_records(self) -> list[AuditRecord]:
-        return [r for r in self._buffer if self._record_passes_filters(r)]
+        return [r for r in self._active_data_records() if self._record_passes_filters(r)]
 
     def _on_date_from_changed(self, qd: QDate) -> None:
         self._date_from_set = qd != _PLACEHOLDER_DATE
@@ -444,11 +605,84 @@ class ActivityView(QWidget):
         self._date_to_set = qd != _PLACEHOLDER_DATE
         self._rebuild_view()
 
+    def _update_full_notice(self) -> None:
+        parts: list[str] = []
+        if self._read_error:
+            parts.append(f"Could not read the audit log ({self._read_error}).")
+        if self._history_incomplete and not self._read_error:
+            parts.append(
+                "The audit file is larger than the current tail read window; load more "
+                "to extend the in-memory list, or rely on search to scan deeper in the tail."
+            )
+        needle = self._search.text().strip()
+        if needle:
+            parts.append(
+                f"Search includes matches in the loaded list and up to {_DISK_SEARCH_MAX_MATCHES} "
+                "additional hits from the audit file tail (not necessarily the full file)."
+            )
+            if len(self._disk_search_rows) >= _DISK_SEARCH_MAX_MATCHES:
+                parts.append(
+                    f"Disk search hit cap ({_DISK_SEARCH_MAX_MATCHES} rows); refine the query."
+                )
+        text = " ".join(p for p in parts if p).strip()
+        if text:
+            self._full_notice.setText(text)
+            self._full_notice.show()
+        else:
+            self._full_notice.hide()
+
     def _rebuild_view(self) -> None:
+        self._update_full_notice()
+        if (
+            self._load_busy
+            and not self._buffer
+            and self._read_error is None
+            and not self._file_missing
+            and not self._file_empty
+        ):
+            self._empty.hide()
+            self._panel.show()
+            self._tree.clear()
+            self._detail.setPlainText("Loading activity history…")
+            return
+        if self._read_error:
+            self._panel.hide()
+            self._empty.show()
+            self._empty.set_description(
+                f"Activity history could not be loaded.\n{self._read_error}\n\n"
+                "The audit file was not modified. Check permissions or disk errors."
+            )
+            self._tree.clear()
+            self._detail.clear()
+            return
+        if self._file_missing:
+            self._panel.hide()
+            self._empty.show()
+            self._empty.set_description(
+                "No local audit history yet. Executed actions from Action Center append "
+                "non-secret rows to your device’s activity_audit.jsonl."
+            )
+            self._tree.clear()
+            self._detail.clear()
+            return
+        if self._file_empty:
+            self._panel.hide()
+            self._empty.show()
+            self._empty.set_description(
+                "The audit file exists but is empty — no operations have been recorded yet."
+            )
+            self._tree.clear()
+            self._detail.clear()
+            return
+
         filtered = self._filtered_records()
         if not self._buffer and not self._load_busy:
             self._panel.hide()
             self._empty.show()
+            self._empty.set_description(
+                "No local audit history yet. Executed actions from Action Center append "
+                "non-secret rows to your device’s activity_audit.jsonl."
+            )
             self._tree.clear()
             self._detail.clear()
             return
@@ -457,7 +691,13 @@ class ActivityView(QWidget):
 
         if not filtered:
             self._tree.clear()
-            self._detail.setPlainText("No rows match the current filters.")
+            hint = ""
+            if self._search.text().strip():
+                hint = (
+                    "\n\nIf an older action should appear, try Load more to extend the loaded "
+                    "history, or narrow search—the disk tail scan may omit very old rows."
+                )
+            self._detail.setPlainText("No rows match the current filters." + hint)
             return
 
         self._tree.clear()
@@ -579,7 +819,9 @@ class ActivityView(QWidget):
         writer = csv.DictWriter(buffer, fieldnames=field_names, extrasaction="ignore")
         writer.writeheader()
         for rec in records:
-            row = {name: getattr(rec, name) for name in field_names}
+            row = {
+                name: csv_formula_safe_cell(getattr(rec, name)) for name in field_names
+            }
             writer.writerow(row)
         try:
             Path(path).write_text(buffer.getvalue(), encoding="utf-8")

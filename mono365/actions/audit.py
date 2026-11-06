@@ -58,6 +58,28 @@ _REQUIRED_AUDIT_FIELD_NAMES = frozenset(
 )
 
 
+@dataclass(frozen=True, slots=True)
+class AuditPageReadResult:
+    """Result of reading one page of audit rows (for background / UI threads).
+
+    ``has_more`` is true when at least one additional valid row exists beyond this page
+    within the same bounded tail scan (no second pass).
+
+    ``history_incomplete`` is true when the audit file is larger than ``max_bytes_from_end``
+    and the reader stopped before scanning the whole file — older rows may exist beyond
+    the loaded window until the scan grows to cover the full file.
+    """
+
+    rows: tuple[AuditRecord, ...]
+    offset: int
+    page_size: int
+    has_more: bool
+    read_error: str | None
+    file_missing: bool
+    file_empty: bool
+    history_incomplete: bool
+
+
 class ActionAuditStore:
     def __init__(self, path: Path) -> None:
         self._path = path
@@ -150,24 +172,37 @@ class ActionAuditStore:
 
         Does not write or truncate the audit file on parse failure.
         """
+        result, _reason, _file_size, _chunk = self._read_recent_records_impl(
+            limit=limit,
+            max_bytes_from_end=max_bytes_from_end,
+        )
+        return result
+
+    def _read_recent_records_impl(
+        self,
+        *,
+        limit: int,
+        max_bytes_from_end: int,
+    ) -> tuple[tuple[AuditRecord, ...], str, int, int]:
+        """Returns (rows, reason, file_size, last_chunk_size_for_scan)."""
         if not self._path.exists():
-            return ()
+            return (), "missing", 0, 0
         try:
             size = self._path.stat().st_size
         except OSError:
             logger.warning("Audit log not readable: %s", self._path, exc_info=True)
-            return ()
+            return (), "stat_error", 0, 0
         if size <= 0:
-            return ()
+            return (), "empty", size, 0
 
         chunk = min(size, max(1, max_bytes_from_end))
         while chunk <= size:
             rows = self._parse_records_from_file_tail(size, chunk, limit)
             if len(rows) >= limit or chunk >= size:
-                return tuple(rows[:limit])
+                return tuple(rows[:limit]), "ok", size, chunk
             chunk = min(size, max(chunk * 2, chunk + 512 * 1024))
 
-        return ()
+        return (), "ok", size, chunk
 
     def _parse_records_from_file_tail(
         self,
@@ -230,19 +265,156 @@ class ActionAuditStore:
         max_bytes_from_end: int = 256 * 1024 * 1024,
     ) -> tuple[AuditRecord, ...]:
         """Return a slice of persisted audit rows in newest-first order."""
+        return self.read_newest_first_page_result(
+            offset,
+            page_size,
+            max_bytes_from_end=max_bytes_from_end,
+        ).rows
+
+    def read_newest_first_page_result(
+        self,
+        offset: int,
+        page_size: int,
+        *,
+        max_bytes_from_end: int = 256 * 1024 * 1024,
+    ) -> AuditPageReadResult:
+        """Read one page plus ``has_more`` in a single pass (no extra full-file rescans)."""
         if offset < 0 or page_size <= 0:
-            return ()
-        batch = self.read_recent_records(
-            limit=offset + page_size,
+            return AuditPageReadResult(
+                rows=(),
+                offset=offset,
+                page_size=page_size,
+                has_more=False,
+                read_error=None,
+                file_missing=False,
+                file_empty=False,
+                history_incomplete=False,
+            )
+
+        if not self._path.exists():
+            return AuditPageReadResult(
+                rows=(),
+                offset=offset,
+                page_size=page_size,
+                has_more=False,
+                read_error=None,
+                file_missing=True,
+                file_empty=False,
+                history_incomplete=False,
+            )
+
+        try:
+            size = self._path.stat().st_size
+        except OSError as exc:
+            logger.warning("Audit log not readable: %s", self._path, exc_info=True)
+            return AuditPageReadResult(
+                rows=(),
+                offset=offset,
+                page_size=page_size,
+                has_more=False,
+                read_error=str(exc),
+                file_missing=False,
+                file_empty=False,
+                history_incomplete=False,
+            )
+
+        if size <= 0:
+            return AuditPageReadResult(
+                rows=(),
+                offset=offset,
+                page_size=page_size,
+                has_more=False,
+                read_error=None,
+                file_missing=False,
+                file_empty=True,
+                history_incomplete=False,
+            )
+
+        need = offset + page_size + 1
+        batch, _reason, file_size, chunk = self._read_recent_records_impl(
+            limit=need,
             max_bytes_from_end=max_bytes_from_end,
         )
-        return batch[offset : offset + page_size]
+        page_rows = batch[offset : offset + page_size]
+        has_more = len(batch) > offset + page_size
+        history_incomplete = file_size > max_bytes_from_end and chunk < file_size
+
+        return AuditPageReadResult(
+            rows=page_rows,
+            offset=offset,
+            page_size=page_size,
+            has_more=has_more,
+            read_error=None,
+            file_missing=False,
+            file_empty=False,
+            history_incomplete=history_incomplete,
+        )
 
     def has_more_older_rows(self, loaded_count: int) -> bool:
         """True if at least one additional valid row exists beyond the first ``loaded_count`` newest."""
         if loaded_count < 0:
             return False
         return len(self.read_recent_records(limit=loaded_count + 1)) > loaded_count
+
+    def search_records_in_tail(
+        self,
+        needle: str,
+        *,
+        max_rows: int = 500,
+        max_bytes_from_end: int = 64 * 1024 * 1024,
+    ) -> tuple[AuditRecord, ...]:
+        """Return up to ``max_rows`` valid records in the tail that match ``needle`` (case-insensitive)."""
+        if not needle.strip():
+            return ()
+        if not self._path.exists():
+            return ()
+        try:
+            size = self._path.stat().st_size
+        except OSError:
+            logger.warning("Audit log not readable: %s", self._path, exc_info=True)
+            return ()
+        if size <= 0:
+            return ()
+
+        hay = needle.casefold()
+        found: list[AuditRecord] = []
+
+        chunk = min(size, max(1, max_bytes_from_end))
+        while chunk <= size:
+            raw_rows = self._parse_records_from_file_tail(size, chunk, limit=100_000)
+            for record in raw_rows:
+                if self._record_matches_search(record, hay):
+                    found.append(record)
+                    if len(found) >= max_rows:
+                        return tuple(found)
+            if chunk >= size:
+                break
+            chunk = min(size, max(chunk * 2, chunk + 512 * 1024))
+
+        return tuple(found)
+
+    @staticmethod
+    def _record_matches_search(record: AuditRecord, hay: str) -> bool:
+        parts = (
+            record.operation_id,
+            record.action_id,
+            record.action_label,
+            record.tenant_id,
+            record.operator_object_id,
+            record.operator_upn or "",
+            record.target_object_id or "",
+            record.target_upn or "",
+            record.target_display_name or "",
+            record.input_token or "",
+            record.request_id or "",
+            record.target_serial_number or "",
+            record.exchange_resource_identity or "",
+            record.delegate_identity or "",
+            record.safe_error or "",
+            record.pre_state or "",
+            record.requested_change or "",
+        )
+        return any(hay in (p or "").casefold() for p in parts)
 
     def recent(self, limit: int = 50) -> tuple[AuditRecord, ...]:
         return self.read_recent_records(

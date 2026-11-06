@@ -29,10 +29,11 @@ Rough inventory:
 
 ## Limitations (v1)
 
-- **Pagination / windowing:** The store reads bounded tail regions of the JSONL file; very large logs may require **Load more** to reach older valid rows that fall outside the current read window.
+- **Tail window:** Reads use a bounded number of bytes from the end of the JSONL file (see `_MAX_TAIL_READ` in `views/activity.py`). **Load more** extends the in-memory newest-first list by scanning more of the tail in larger chunks; rows older than the furthest scan may remain unreachable until the scan grows.
+- **Search:** With a non-empty search box, Mono365 scans the **same tail window** asynchronously for matches (up to 500 hits) and merges them with the loaded buffer. That is **not** a guaranteed full-file search; refine the query or use **Load more** when the UI says history may be incomplete.
+- **Filtering:** Action / outcome / tenant / operator values in the filter drop-downs are derived from the **merged** search buffer + loaded rows. Date filters require a parseable `completed_at` (ISO date prefix); rows with invalid dates are **excluded** when a date range is active.
 - **Grouping** is by `operation_id` only; unrelated rows sharing an ID would group together (unexpected in normal use).
-- **Search/filter** apply to rows **already loaded** into the Activity buffer (not full-file server-side search).
-- **Export** writes CSV of the **current filtered** buffer rows.
+- **Export** writes UTF-8 CSV of the **current filtered** rows. Cells that could be interpreted as spreadsheet formulas (`=`, `+`, `-`, `@` after leading whitespace) are prefixed with `'` at export time only — the JSONL file is unchanged.
 - **Malformed lines** are skipped when reading; the file is never truncated or overwritten by the viewer.
 - **Secrets:** TAP passwords, reset passwords, and tokens are **not** written to JSONL; `input_token` remains a resolver token, not a credential.
 
