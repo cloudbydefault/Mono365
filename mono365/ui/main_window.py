@@ -1004,6 +1004,14 @@ class MainWindow(QMainWindow):
             self._current_data_controller.load_users()
         elif section == "devices":
             self._current_data_controller.load_devices()
+        elif section == "activity":
+            try:
+                self._activity_view.refresh()
+            except Exception:
+                logger.warning(
+                    "Activity history refresh failed when opening section",
+                    exc_info=True,
+                )
 
     def _current_section(self) -> str | None:
         index = self._stack.currentIndex()

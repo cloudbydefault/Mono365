@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Protocol
 
-from PyQt6.QtCore import QByteArray, QObject, QSettings, QTimer, Qt
+from PyQt6.QtCore import QByteArray, QObject, QPoint, QSettings, QTimer, Qt, pyqtSlot
 from PyQt6.QtGui import QAction
 from PyQt6.QtWidgets import (
     QAbstractItemView,
@@ -14,6 +14,7 @@ from PyQt6.QtWidgets import (
     QMenu,
     QTableView,
     QTableWidget,
+    QTreeWidget,
     QWidget,
 )
 
@@ -22,7 +23,9 @@ from mono365.core.paths import get_app_paths
 _LAYOUT_VERSION = 1
 _SETTINGS_GROUP = "tables"
 _CONTROLLER_TYPE_NAME = "_TableColumnLayoutController"
-_ACTIVE_CONTROLLER_PROPERTY = "mono365_table_column_layout_controller"
+# QObject.dynamicProperty / QVariant round-trips differ across Python/Qt versions (e.g. CI 3.11).
+# Keep the active controller on a plain Python attribute on the QHeaderView.
+_HEADER_ACTIVE_CONTROLLER_ATTR = "_mono365_table_column_layout_controller"
 
 
 class ColumnResizeKind(str, Enum):
@@ -65,11 +68,24 @@ class _TableLike(Protocol):
     def setHorizontalScrollMode(self, mode) -> None: ...
 
 
+def _header_for_table(table: QTableWidget | QTableView | QTreeWidget) -> QHeaderView:
+    """QTreeWidget exposes the header via ``header()``; table views use ``horizontalHeader()``."""
+    if isinstance(table, QTreeWidget):
+        return table.header()
+    return table.horizontalHeader()
+
+
 _layout_settings: QSettings | None = None
 
 
 def get_table_layout_settings() -> QSettings:
     global _layout_settings
+    if _layout_settings is not None:
+        try:
+            _layout_settings.fileName()
+        except RuntimeError:
+            # QApplication teardown (tests / window close) can delete the wrapped QSettings.
+            _layout_settings = None
     if _layout_settings is None:
         config_dir = get_app_paths().config
         config_dir.mkdir(parents=True, exist_ok=True)
@@ -110,8 +126,8 @@ class _TableColumnLayoutController(QObject):
         self._timer.setInterval(250)
         self._timer.timeout.connect(self._flush_save)
         header.sectionResized.connect(self._on_section_resized)
-        self._viewport.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-        self._viewport.customContextMenuRequested.connect(self._show_header_menu)
+        header.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        header.customContextMenuRequested.connect(self._on_header_custom_context_menu)
 
     def retire(self, *, flush: bool = True) -> None:
         if self._retired:
@@ -125,11 +141,11 @@ class _TableColumnLayoutController(QObject):
         except TypeError:
             pass
         try:
-            self._viewport.customContextMenuRequested.disconnect(self._show_header_menu)
+            self._header.customContextMenuRequested.disconnect(self._on_header_custom_context_menu)
         except TypeError:
             pass
         if _active_layout_controller(self._header) is self:
-            self._header.setProperty(_ACTIVE_CONTROLLER_PROPERTY, None)
+            setattr(self._header, _HEADER_ACTIVE_CONTROLLER_ATTR, None)
         self.deleteLater()
 
     def flush_now(self) -> None:
@@ -152,10 +168,15 @@ class _TableColumnLayoutController(QObject):
             schema_id=self._schema_id,
         )
 
+    @pyqtSlot()
     def _apply_reset_from_menu(self) -> None:
         if self._retired or self._handle is None:
             return
         self._handle.reset_to_defaults()
+
+    @pyqtSlot(QPoint)
+    def _on_header_custom_context_menu(self, position: QPoint) -> None:
+        self._show_header_menu(position)
 
     def _show_header_menu(self, position) -> None:  # noqa: ANN001
         if self._retired or self._handle is None:
@@ -165,8 +186,7 @@ class _TableColumnLayoutController(QObject):
         # Connect via QObject slot — PyQt6 cannot weakref a dataclass handle as signal target.
         reset_action.triggered.connect(self._apply_reset_from_menu)
         menu.addAction(reset_action)
-        # Positions from customContextMenuRequested are in viewport coordinates.
-        menu.popup(self._viewport.mapToGlobal(position))
+        menu.popup(self._header.mapToGlobal(position))
 
 
 @dataclass(slots=True)
@@ -187,7 +207,7 @@ class TableColumnLayoutHandle:
 
 
 def _active_layout_controller(header: QHeaderView) -> _TableColumnLayoutController | None:
-    value = header.property(_ACTIVE_CONTROLLER_PROPERTY)
+    value = getattr(header, _HEADER_ACTIVE_CONTROLLER_ATTR, None)
     if isinstance(value, _TableColumnLayoutController) and not value._retired:
         return value
     return None
@@ -200,16 +220,16 @@ def _retire_layout_controller(header: QHeaderView, *, flush: bool = True) -> Non
 
 
 def retire_table_column_layout(
-    table: QTableWidget | QTableView,
+    table: QTableWidget | QTableView | QTreeWidget,
     *,
     flush: bool = True,
 ) -> None:
     """Persist and detach the active layout controller before column/schema changes."""
-    _retire_layout_controller(table.horizontalHeader(), flush=flush)
+    _retire_layout_controller(_header_for_table(table), flush=flush)
 
 
 def reconfigure_table_column_layout(
-    table: QTableWidget | QTableView,
+    table: QTableWidget | QTableView | QTreeWidget,
     *,
     settings_key: str,
     columns: tuple[TableColumnSpec, ...],
@@ -217,7 +237,7 @@ def reconfigure_table_column_layout(
     settings: QSettings | None = None,
 ) -> TableColumnLayoutHandle:
     """Replace column layout wiring (e.g. when table schema changes)."""
-    header = table.horizontalHeader()
+    header = _header_for_table(table)
     _retire_layout_controller(header, flush=True)
     return attach_table_column_layout(
         table,
@@ -229,7 +249,7 @@ def reconfigure_table_column_layout(
 
 
 def attach_table_column_layout(
-    table: QTableWidget | QTableView,
+    table: QTableWidget | QTableView | QTreeWidget,
     *,
     settings_key: str,
     columns: tuple[TableColumnSpec, ...],
@@ -239,7 +259,7 @@ def attach_table_column_layout(
     """Configure interactive column resizing, persistence, and reset menu."""
 
     store = settings or get_table_layout_settings()
-    header = table.horizontalHeader()
+    header = _header_for_table(table)
     if len(columns) != table.columnCount():
         raise ValueError(
             f"Column spec count ({len(columns)}) must match table columns "
@@ -252,7 +272,8 @@ def attach_table_column_layout(
     header.setStretchLastSection(False)
     header.setSectionsMovable(False)
     header.setMinimumSectionSize(min(spec.minimum_width for spec in columns))
-    header.setContextMenuPolicy(Qt.ContextMenuPolicy.DefaultContextMenu)
+    header.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+    header.viewport().setContextMenuPolicy(Qt.ContextMenuPolicy.DefaultContextMenu)
 
     _apply_column_modes(header, columns)
     restored = _try_restore_header_state(
@@ -282,7 +303,7 @@ def attach_table_column_layout(
     )
     controller._handle = handle
     controller.setObjectName(_CONTROLLER_TYPE_NAME)
-    header.setProperty(_ACTIVE_CONTROLLER_PROPERTY, controller)
+    setattr(header, _HEADER_ACTIVE_CONTROLLER_ATTR, controller)
     return handle
 
 

@@ -41,14 +41,17 @@ class EmptyStateView(QWidget):
         super().__init__()
         title_label = QLabel(title)
         title_label.setObjectName("PageTitle")
-        description_label = QLabel(description)
-        description_label.setObjectName("Muted")
-        description_label.setWordWrap(True)
-        description_label.setMaximumWidth(620)
+        self._description_label = QLabel(description)
+        self._description_label.setObjectName("Muted")
+        self._description_label.setWordWrap(True)
+        self._description_label.setMaximumWidth(620)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(32, 30, 32, 30)
         layout.setSpacing(8)
         layout.addWidget(title_label)
-        layout.addWidget(description_label)
+        layout.addWidget(self._description_label)
         layout.addStretch()
+
+    def set_description(self, text: str) -> None:
+        self._description_label.setText(text)

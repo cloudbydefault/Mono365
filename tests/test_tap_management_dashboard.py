@@ -653,9 +653,8 @@ def test_tap_management_cleanup_context_menu_reset_independent_tables(
         assert table_inner is not None
         table_inner.show()
         qtbot.addWidget(table_inner)
-        vp.customContextMenuRequested.emit(
-            QPoint(10, max(2, vp.height() // 2)),
-        )
+        local = QPoint(10, max(2, vp.height() // 2))
+        header.customContextMenuRequested.emit(local)
         qapp.processEvents()
         menu = qapp.activePopupWidget()
         assert isinstance(menu, QMenu)
