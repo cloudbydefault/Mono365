@@ -9,7 +9,6 @@ from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QGuiApplication
 from PyQt6.QtWidgets import (
     QHBoxLayout,
-    QHeaderView,
     QLabel,
     QPlainTextEdit,
     QPushButton,
@@ -40,6 +39,12 @@ from mono365.ui.compare_group_select_delegate import (
     SELECT_COLUMN_TOOLTIP,
     SELECT_COLUMN_WIDTH_PX,
     CompareGroupSelectDelegate,
+)
+from mono365.ui.table_column_layout import (
+    ColumnResizeKind,
+    TableColumnSpec,
+    attach_table_column_layout,
+    checkbox_column,
 )
 from mono365.ui.theme import COLORS
 from mono365.ui.upn_assisted_review import UpnAssistedReviewDialog
@@ -152,11 +157,19 @@ class BulkUserSelectorWidget(QWidget):
         )
         self._table.setMaximumHeight(_TABLE_MAX_HEIGHT)
         self._table.setItemDelegateForColumn(0, CompareGroupSelectDelegate(self._table))
-        header = self._table.horizontalHeader()
-        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
-        self._table.setColumnWidth(0, SELECT_COLUMN_WIDTH_PX)
-        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         self._table.itemChanged.connect(self._on_table_item_changed)
+        attach_table_column_layout(
+            self._table,
+            settings_key="widgets.bulk_user_selector.table",
+            columns=(
+                checkbox_column(width=SELECT_COLUMN_WIDTH_PX),
+                TableColumnSpec(default_width=160),
+                TableColumnSpec(default_width=140),
+                TableColumnSpec(default_width=180),
+                TableColumnSpec(kind=ColumnResizeKind.FIT_CONTENT, default_width=88),
+                TableColumnSpec(kind=ColumnResizeKind.FIT_CONTENT, default_width=100),
+            ),
+        )
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)

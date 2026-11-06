@@ -7,7 +7,6 @@ from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import (
     QComboBox,
     QHBoxLayout,
-    QHeaderView,
     QLabel,
     QPushButton,
     QSizePolicy,
@@ -19,6 +18,11 @@ from PyQt6.QtWidgets import (
 
 
 from mono365.graph.models import LiveUser
+from mono365.ui.table_column_layout import (
+    ColumnResizeKind,
+    TableColumnSpec,
+    attach_table_column_layout,
+)
 from mono365.graph.session import GraphSessionService
 from mono365.tools.role_compare import (
     EntraRoleComparisonResult,
@@ -103,13 +107,17 @@ class CompareEntraRolesView(QWidget):
         )
         self._table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self._table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
-        header = self._table.horizontalHeader()
-        header.setStretchLastSection(False)
-        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
+        attach_table_column_layout(
+            self._table,
+            settings_key="views.compare_entra_roles.table",
+            columns=(
+                TableColumnSpec(default_width=180),
+                TableColumnSpec(kind=ColumnResizeKind.FIT_CONTENT, default_width=72),
+                TableColumnSpec(default_width=140),
+                TableColumnSpec(kind=ColumnResizeKind.FIT_CONTENT, default_width=88),
+                TableColumnSpec(kind=ColumnResizeKind.FIT_CONTENT, default_width=88),
+            ),
+        )
         self._table.setMinimumHeight(ROLE_COMPARE_TABLE_MIN_HEIGHT_PX)
         self._table.setSizePolicy(
             QSizePolicy.Policy.Expanding,

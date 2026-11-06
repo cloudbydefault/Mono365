@@ -7,7 +7,6 @@ from PyQt6.QtWidgets import (
     QFrame,
     QGroupBox,
     QHBoxLayout,
-    QHeaderView,
     QLabel,
     QPlainTextEdit,
     QPushButton,
@@ -50,6 +49,13 @@ from mono365.ui.action_result_details import (
     format_result_details_body,
     result_details_summary,
     result_table_step_full_label,
+)
+from mono365.ui.table_column_layout import (
+    ColumnResizeKind,
+    TableColumnSpec,
+    attach_table_column_layout,
+    retire_table_column_layout,
+    uniform_data_columns,
 )
 from mono365.ui.widgets import EmptyStateView, ResultBanner
 
@@ -143,8 +149,14 @@ class ActionCenterView(QWidget):
         self._results.setHorizontalHeaderLabels(
             ("User", "UPN", "Outcome", "Verification", "Detail", "Request ID")
         )
-        self._configure_plan_table_header()
-        self._configure_results_table_header()
+        self._results_column_layout_schema: str | None = None
+        self._plan_column_layout_schema: str | None = None
+        self._configure_plan_table_column_layout(
+            "user",
+            device_plan=False,
+            exchange_permission_plan=False,
+        )
+        self._sync_results_table_column_layout("user_6")
         self._table.verticalHeader().setVisible(False)
         self._results.verticalHeader().setVisible(False)
         results_policy = QSizePolicy(
@@ -324,35 +336,14 @@ class ActionCenterView(QWidget):
 
         device_plan = _is_device_plan(plan)
         exchange_permission_plan = _is_exchange_permission_plan(plan)
-        if device_plan:
-            self._table.setHorizontalHeaderLabels(
-                (
-                    "Device",
-                    "Serial",
-                    "Live",
-                    "Current",
-                    "Planned",
-                    "Eligibility",
-                    "Warnings",
-                )
-            )
-        elif exchange_permission_plan:
-            self._table.setHorizontalHeaderLabels(
-                (
-                    "Shared mailbox",
-                    "Delegate",
-                    "Permission",
-                    "Current",
-                    "Planned",
-                    "Eligibility",
-                    "Warnings",
-                )
-            )
-        else:
-            self._table.setHorizontalHeaderLabels(
-                ("User", "UPN", "Live", "Current", "Planned", "Eligibility", "Warnings")
-            )
-        self._configure_plan_table_header()
+        self._configure_plan_table_column_layout(
+            _action_center_plan_schema(
+                device_plan=device_plan,
+                exchange_permission_plan=exchange_permission_plan,
+            ),
+            device_plan=device_plan,
+            exchange_permission_plan=exchange_permission_plan,
+        )
 
         if plan.action_id == ACTION_MANAGE_ACCESS_PACKAGES:
             self._note.setText(
@@ -467,7 +458,6 @@ class ActionCenterView(QWidget):
                 exchange_permission_plan=exchange_permission_plan,
                 action_id=plan.action_id,
             )
-            self._configure_results_table_header()
             self._results.show()
             self._result_details_box.show()
         else:
@@ -658,42 +648,12 @@ class ActionCenterView(QWidget):
         self._results_action_id = action_id
         self._results_device_plan = device_plan
         self._results_exchange_permission_plan = exchange_permission_plan
-        if exchange_permission_plan:
-            self._results.setColumnCount(7)
-            self._results.setHorizontalHeaderLabels(
-                (
-                    "Shared mailbox",
-                    "Delegate",
-                    "Permission",
-                    "Outcome",
-                    "Verification",
-                    "Detail",
-                    "Request ID",
-                )
-            )
-        elif device_plan:
-            self._results.setColumnCount(7)
-            self._results.setHorizontalHeaderLabels(
-                (
-                    "Device",
-                    "Serial",
-                    "Step",
-                    "Outcome",
-                    "Verification",
-                    "Detail",
-                    "Request ID",
-                )
-            )
-        elif show_step_column:
-            self._results.setColumnCount(7)
-            self._results.setHorizontalHeaderLabels(
-                ("User", "UPN", "Step", "Outcome", "Verification", "Detail", "Request ID")
-            )
-        else:
-            self._results.setColumnCount(6)
-            self._results.setHorizontalHeaderLabels(
-                ("User", "UPN", "Outcome", "Verification", "Detail", "Request ID")
-            )
+        results_schema = _action_center_results_schema(
+            exchange_permission_plan=exchange_permission_plan,
+            device_plan=device_plan,
+            show_step_column=show_step_column,
+        )
+        self._sync_results_table_column_layout(results_schema)
         self._results.setRowCount(len(results))
         for row, result in enumerate(results):
             target = result.target
@@ -809,30 +769,69 @@ class ActionCenterView(QWidget):
             )
         )
 
-    def _configure_plan_table_header(self) -> None:
-        _stretch_last_column(self._table)
+    def _configure_plan_table_column_layout(
+        self,
+        schema: str,
+        *,
+        device_plan: bool,
+        exchange_permission_plan: bool,
+    ) -> None:
+        if schema == self._plan_column_layout_schema:
+            return
+        retire_table_column_layout(self._table, flush=True)
+        if device_plan:
+            labels = (
+                "Device",
+                "Serial",
+                "Live",
+                "Current",
+                "Planned",
+                "Eligibility",
+                "Warnings",
+            )
+        elif exchange_permission_plan:
+            labels = (
+                "Shared mailbox",
+                "Delegate",
+                "Permission",
+                "Current",
+                "Planned",
+                "Eligibility",
+                "Warnings",
+            )
+        else:
+            labels = (
+                "User",
+                "UPN",
+                "Live",
+                "Current",
+                "Planned",
+                "Eligibility",
+                "Warnings",
+            )
+        self._table.setHorizontalHeaderLabels(labels)
+        attach_table_column_layout(
+            self._table,
+            settings_key=f"views.action_center.plan.{schema}",
+            columns=uniform_data_columns(7, default_width=120),
+            schema_id=schema,
+        )
+        self._plan_column_layout_schema = schema
 
-    def _configure_results_table_header(self) -> None:
-        header = self._results.horizontalHeader()
-        last = max(0, self._results.columnCount() - 1)
-        detail_column = 5 if self._results.columnCount() >= 7 else 4
-        for column in range(last + 1):
-            if column == detail_column:
-                header.setSectionResizeMode(
-                    column,
-                    QHeaderView.ResizeMode.ResizeToContents,
-                )
-            elif column == last:
-                header.setSectionResizeMode(
-                    column,
-                    QHeaderView.ResizeMode.Stretch,
-                )
-            else:
-                header.setSectionResizeMode(
-                    column,
-                    QHeaderView.ResizeMode.ResizeToContents,
-                )
-        header.setStretchLastSection(True)
+    def _sync_results_table_column_layout(self, schema: str) -> None:
+        if schema == self._results_column_layout_schema:
+            return
+        retire_table_column_layout(self._results, flush=True)
+        labels = _action_center_results_header_labels(schema)
+        self._results.setColumnCount(len(labels))
+        self._results.setHorizontalHeaderLabels(labels)
+        attach_table_column_layout(
+            self._results,
+            settings_key=f"views.action_center.results.{schema}",
+            columns=_action_center_results_column_specs(schema),
+            schema_id=schema,
+        )
+        self._results_column_layout_schema = schema
 
     def _show_outcome_banner(self, status: ActionStatus) -> None:
         messages = {
@@ -924,13 +923,86 @@ def _apply_results_table_height(
         table.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
 
 
-def _stretch_last_column(table: QTableWidget) -> None:
-    header = table.horizontalHeader()
-    last = max(0, table.columnCount() - 1)
-    for column in range(last):
-        header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
-    header.setSectionResizeMode(last, QHeaderView.ResizeMode.Stretch)
-    header.setStretchLastSection(True)
+def _action_center_plan_schema(
+    *,
+    device_plan: bool,
+    exchange_permission_plan: bool,
+) -> str:
+    if exchange_permission_plan:
+        return "exchange"
+    if device_plan:
+        return "device"
+    return "user"
+
+
+def _action_center_results_schema(
+    *,
+    exchange_permission_plan: bool,
+    device_plan: bool,
+    show_step_column: bool,
+) -> str:
+    if exchange_permission_plan:
+        return "exchange"
+    if device_plan:
+        return "device"
+    if show_step_column:
+        return "user_7"
+    return "user_6"
+
+
+def _action_center_results_header_labels(schema: str) -> tuple[str, ...]:
+    if schema == "exchange":
+        return (
+            "Shared mailbox",
+            "Delegate",
+            "Permission",
+            "Outcome",
+            "Verification",
+            "Detail",
+            "Request ID",
+        )
+    if schema == "device":
+        return (
+            "Device",
+            "Serial",
+            "Step",
+            "Outcome",
+            "Verification",
+            "Detail",
+            "Request ID",
+        )
+    if schema == "user_7":
+        return (
+            "User",
+            "UPN",
+            "Step",
+            "Outcome",
+            "Verification",
+            "Detail",
+            "Request ID",
+        )
+    if schema == "user_6":
+        return (
+            "User",
+            "UPN",
+            "Outcome",
+            "Verification",
+            "Detail",
+            "Request ID",
+        )
+    raise ValueError(f"Unexpected Action Center results schema: {schema!r}")
+
+
+def _action_center_results_column_specs(
+    schema: str,
+) -> tuple[TableColumnSpec, ...]:
+    fit = TableColumnSpec(kind=ColumnResizeKind.FIT_CONTENT, default_width=88)
+    data = TableColumnSpec(default_width=128)
+    if schema == "user_6":
+        return (data, data, fit, fit, fit, data)
+    if schema in {"user_7", "device", "exchange"}:
+        return (data, data, data, fit, fit, fit, data)
+    raise ValueError(f"Unexpected Action Center results schema: {schema!r}")
 
 
 def _is_exchange_permission_plan(plan: ActionPlan) -> bool:

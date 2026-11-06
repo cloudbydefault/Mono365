@@ -20,6 +20,11 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from mono365.ui.table_column_layout import (
+    TableColumnSpec,
+    attach_table_column_layout,
+    checkbox_column,
+)
 from mono365.actions.shared_mailbox_delegation import (
     AUTOMAP_HELP,
     ExchangePermissionKind,
@@ -237,6 +242,15 @@ class SharedMailboxPermissionsView(QWidget):
             ["Select", "Display name", "Primary SMTP"]
         )
         self._mailbox_table.itemChanged.connect(self._mailbox_selection_changed)
+        attach_table_column_layout(
+            self._mailbox_table,
+            settings_key="views.shared_mailbox_permissions.mailbox",
+            columns=(
+                checkbox_column(),
+                TableColumnSpec(default_width=200),
+                TableColumnSpec(default_width=220),
+            ),
+        )
         self._mailbox_continue = QPushButton("Continue to delegates →")
         self._mailbox_continue.setObjectName("PrimaryAction")
         self._mailbox_continue.setEnabled(False)

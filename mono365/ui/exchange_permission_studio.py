@@ -24,6 +24,12 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from mono365.ui.table_column_layout import (
+    ColumnResizeKind,
+    TableColumnSpec,
+    attach_table_column_layout,
+    checkbox_column,
+)
 from mono365.actions.plan import (
     ActionExecutionResult,
     ActionPlan,
@@ -730,6 +736,15 @@ class ExchangePermissionStudio(QDialog):
             ["Select", "Display name", "Primary SMTP"]
         )
         self._mailbox_table.itemChanged.connect(self._mailbox_selection_changed)
+        attach_table_column_layout(
+            self._mailbox_table,
+            settings_key="studios.exchange_permission.mailbox",
+            columns=(
+                checkbox_column(),
+                TableColumnSpec(default_width=200),
+                TableColumnSpec(default_width=220),
+            ),
+        )
         row = QHBoxLayout()
         row.addWidget(self._mailbox_filter, 1)
         row.addWidget(self._load_mailboxes_button)
@@ -759,6 +774,16 @@ class ExchangePermissionStudio(QDialog):
             ["Select", "Display name", "Type", "Primary SMTP"]
         )
         self._group_table.itemChanged.connect(self._group_selection_changed)
+        attach_table_column_layout(
+            self._group_table,
+            settings_key="studios.exchange_permission.group",
+            columns=(
+                checkbox_column(),
+                TableColumnSpec(default_width=200),
+                TableColumnSpec(kind=ColumnResizeKind.FIT_CONTENT, default_width=72),
+                TableColumnSpec(default_width=220),
+            ),
+        )
         layout = QVBoxLayout(page)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addLayout(search_row)

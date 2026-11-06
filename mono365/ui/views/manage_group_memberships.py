@@ -5,7 +5,6 @@ from __future__ import annotations
 from PyQt6.QtCore import QSignalBlocker, Qt, QTimer, pyqtSignal
 from PyQt6.QtWidgets import (
     QHBoxLayout,
-    QHeaderView,
     QLabel,
     QLineEdit,
     QPushButton,
@@ -21,6 +20,12 @@ from mono365.graph.session import GraphSessionService
 from mono365.targets.models import TargetIdentity
 from mono365.tools.group_compare import GroupCopyEligibility
 from mono365.ui.bulk_user_selector import BulkUserSelectorWidget
+from mono365.ui.table_column_layout import (
+    ColumnResizeKind,
+    TableColumnSpec,
+    attach_table_column_layout,
+    checkbox_column,
+)
 from mono365.ui.group_management_state import (
     GroupSearchCompletedPayload,
     GroupSearchController,
@@ -60,6 +65,7 @@ class _GroupSelectionPanel(WorkPanel):
         *,
         accent: str,
         icon_name: str,
+        column_layout_settings_key: str,
         parent: QWidget | None = None,
         debounce_ms: int = LIVE_GROUP_SEARCH_DEBOUNCE_MS,
     ) -> None:
@@ -89,11 +95,16 @@ class _GroupSelectionPanel(WorkPanel):
         )
         self._table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self._table.itemChanged.connect(self._on_item_changed)
-        header = self._table.horizontalHeader()
-        header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        attach_table_column_layout(
+            self._table,
+            settings_key=column_layout_settings_key,
+            columns=(
+                checkbox_column(),
+                TableColumnSpec(default_width=200),
+                TableColumnSpec(kind=ColumnResizeKind.FIT_CONTENT, default_width=72),
+                TableColumnSpec(default_width=140),
+            ),
+        )
         self._configure_membership_table(True)
 
         search_row = QHBoxLayout()
@@ -410,12 +421,14 @@ class ManageGroupMembershipsView(QWidget):
             "Add groups",
             accent=COLORS["teal"],
             icon_name="plus",
+            column_layout_settings_key="views.manage_group_memberships.add",
         )
         self._add_panel.setObjectName("AddGroupsPanel")
         self._remove_panel = _GroupSelectionPanel(
             "Remove groups",
             accent=COLORS["accent_secondary"],
             icon_name="minus",
+            column_layout_settings_key="views.manage_group_memberships.remove",
         )
         self._remove_panel.setObjectName("RemoveGroupsPanel")
         self._add_panel.selection_changed.connect(self._sync_mutual_exclusion)

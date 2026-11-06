@@ -12,7 +12,6 @@ from PyQt6.QtWidgets import (
     QFrame,
     QGroupBox,
     QHBoxLayout,
-    QHeaderView,
     QLabel,
     QLineEdit,
     QListWidget,
@@ -59,6 +58,7 @@ from mono365.asset_handover.signatures import (
     save_technician_signature,
 )
 from mono365.graph.models import LiveManagedDevice, LiveUser
+from mono365.ui.table_column_layout import attach_table_column_layout, uniform_data_columns
 from mono365.ui.workflow_lifecycle import WorkflowOperationScope
 from mono365.ui.asset_handover_state import (
     LIVE_HANDOVER_SEARCH_DEBOUNCE_MS,
@@ -405,8 +405,10 @@ class AssetHandoverStudio(QDialog):
         self._device_table.setSelectionMode(
             QAbstractItemView.SelectionMode.ExtendedSelection
         )
-        self._device_table.horizontalHeader().setSectionResizeMode(
-            QHeaderView.ResizeMode.Stretch
+        attach_table_column_layout(
+            self._device_table,
+            settings_key="studios.asset_handover.devices",
+            columns=uniform_data_columns(7, default_width=120),
         )
         add_selected = QPushButton("Add selected devices")
         add_selected.clicked.connect(self._add_selected_devices)
@@ -466,10 +468,12 @@ class AssetHandoverStudio(QDialog):
                 "Return qty",
             )
         )
-        self._outstanding_table.horizontalHeader().setSectionResizeMode(
-            QHeaderView.ResizeMode.Stretch
-        )
         self._outstanding_table.itemChanged.connect(self._on_outstanding_item_changed)
+        attach_table_column_layout(
+            self._outstanding_table,
+            settings_key="studios.asset_handover.outstanding",
+            columns=uniform_data_columns(6, default_width=120),
+        )
         self._unrecorded = QCheckBox("Return without recorded supply")
         self._unrecorded.setObjectName("UnrecordedReturn")
         self._unrecorded.toggled.connect(self._toggle_unrecorded)
@@ -586,8 +590,10 @@ class AssetHandoverStudio(QDialog):
         self._history_table.setHorizontalHeaderLabels(
             ("Date", "Mode", "Employee", "Assets", "PDF")
         )
-        self._history_table.horizontalHeader().setSectionResizeMode(
-            QHeaderView.ResizeMode.Stretch
+        attach_table_column_layout(
+            self._history_table,
+            settings_key="studios.asset_handover.history",
+            columns=uniform_data_columns(5, default_width=120),
         )
         self._outstanding_view = QPlainTextEdit()
         self._outstanding_view.setReadOnly(True)

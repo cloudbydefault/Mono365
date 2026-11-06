@@ -12,7 +12,6 @@ from PyQt6.QtWidgets import (
     QDialogButtonBox,
     QFrame,
     QHBoxLayout,
-    QHeaderView,
     QLabel,
     QLineEdit,
     QMessageBox,
@@ -31,6 +30,11 @@ from mono365.graph.models import GraphSession
 from mono365.graph.session import GraphSessionService
 from mono365.teams.discovery import TeamsDestinationDiscoveryResult, TeamsDestinationDiscoveryStatus
 from mono365.teams.tap_message import preview_rows, shareable_tap_credentials
+from mono365.ui.table_column_layout import (
+    ColumnResizeKind,
+    TableColumnSpec,
+    attach_table_column_layout,
+)
 from mono365.teams.tap_cleanup import cleanup_retry_eligible
 from mono365.teams.tap_cleanup_models import (
     TapCleanupStatus,
@@ -175,14 +179,18 @@ class TeamsTapShareDialog(QDialog):
         self._preview.verticalHeader().setVisible(False)
         self._preview.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self._preview.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        header = self._preview.horizontalHeader()
-        header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Interactive)
-        header.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
-        self._preview.setColumnWidth(2, 160)
         self._preview.setMinimumHeight(120)
         self._refresh_preview_table()
+        attach_table_column_layout(
+            self._preview,
+            settings_key="dialogs.teams_tap_share.preview",
+            columns=(
+                TableColumnSpec(kind=ColumnResizeKind.FIT_CONTENT, default_width=100),
+                TableColumnSpec(default_width=180),
+                TableColumnSpec(default_width=160),
+                TableColumnSpec(default_width=140),
+            ),
+        )
         preview_layout.addWidget(self._preview)
         self._show_exact_check = QCheckBox(
             "Show exact TAP values in preview (required to review secrets before sending)"

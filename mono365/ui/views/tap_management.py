@@ -7,7 +7,6 @@ from PyQt6.QtWidgets import (
     QFormLayout,
     QFrame,
     QHBoxLayout,
-    QHeaderView,
     QLabel,
     QListWidget,
     QListWidgetItem,
@@ -43,9 +42,23 @@ from mono365.ui.tap_revoke_state import (
     TapRevokeResolvePayload,
     TapRevokeSearchPayload,
 )
+from mono365.ui.table_column_layout import (
+    ColumnResizeKind,
+    TableColumnSpec,
+    attach_table_column_layout,
+)
 from mono365.ui.widgets import PageHeader, StatusChip
 
 _CANDIDATES_MAX_HEIGHT = 160
+
+_TAP_CLEANUP_TABLE_COLUMNS: tuple[TableColumnSpec, ...] = (
+    TableColumnSpec(kind=ColumnResizeKind.FIT_CONTENT, default_width=88),
+    TableColumnSpec(default_width=140),
+    TableColumnSpec(default_width=160),
+    TableColumnSpec(default_width=130),
+    TableColumnSpec(default_width=130),
+    TableColumnSpec(default_width=110),
+)
 
 
 class TapManagementView(QWidget):
@@ -170,8 +183,8 @@ class TapManagementView(QWidget):
         action_row.addWidget(self._open_create)
         action_row.addWidget(self._open_revoke)
 
-        self._associated_table = self._build_cleanup_table()
-        self._legacy_table = self._build_cleanup_table()
+        self._associated_table = self._build_cleanup_table("tap_management.associated")
+        self._legacy_table = self._build_cleanup_table("tap_management.legacy")
         self._associated_table.setMinimumHeight(140)
         self._legacy_table.setMinimumHeight(140)
         self._legacy_note = QLabel(
@@ -294,7 +307,7 @@ class TapManagementView(QWidget):
         self._sync_policy()
         self._sync_buttons()
 
-    def _build_cleanup_table(self) -> QTableWidget:
+    def _build_cleanup_table(self, settings_key: str) -> QTableWidget:
         table = QTableWidget(0, 6)
         table.setHorizontalHeaderLabels(
             [
@@ -306,9 +319,12 @@ class TapManagementView(QWidget):
                 "Record ID",
             ]
         )
-        header = table.horizontalHeader()
-        assert header is not None
-        header.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        table.verticalHeader().setVisible(False)
+        attach_table_column_layout(
+            table,
+            settings_key=settings_key,
+            columns=_TAP_CLEANUP_TABLE_COLUMNS,
+        )
         table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
         table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)

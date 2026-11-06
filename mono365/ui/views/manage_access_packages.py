@@ -6,7 +6,6 @@ from PyQt6.QtCore import QSignalBlocker, Qt, QTimer, pyqtSignal
 from PyQt6.QtWidgets import (
     QCheckBox,
     QHBoxLayout,
-    QHeaderView,
     QLabel,
     QLineEdit,
     QPushButton,
@@ -21,6 +20,12 @@ from PyQt6.QtWidgets import (
 from mono365.actions.access_package_management import validate_mutual_exclusion
 from mono365.actions.access_package_policy import AccessPackagePolicyKind
 from mono365.targets.models import TargetIdentity
+from mono365.ui.table_column_layout import (
+    ColumnResizeKind,
+    TableColumnSpec,
+    attach_table_column_layout,
+    checkbox_column,
+)
 from mono365.ui.access_package_management_state import (
     LIVE_ACCESS_PACKAGE_SEARCH_DEBOUNCE_MS,
     AccessPackageAssignSearchRow,
@@ -138,12 +143,17 @@ class _AssignPackagesPanel(WorkPanel):
         )
         self._table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self._table.itemChanged.connect(self._on_item_changed)
-        header = self._table.horizontalHeader()
-        header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
+        attach_table_column_layout(
+            self._table,
+            settings_key="views.manage_access_packages.assign",
+            columns=(
+                checkbox_column(),
+                TableColumnSpec(default_width=180),
+                TableColumnSpec(default_width=160),
+                TableColumnSpec(kind=ColumnResizeKind.FIT_CONTENT, default_width=100),
+                TableColumnSpec(kind=ColumnResizeKind.FIT_CONTENT, default_width=100),
+            ),
+        )
         self._table.setMinimumHeight(_TABLE_MIN_HEIGHT)
         self._table.setSizePolicy(
             QSizePolicy.Policy.Expanding,
@@ -382,11 +392,16 @@ class _RemovePackagesPanel(WorkPanel):
         )
         self._table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self._table.itemChanged.connect(self._on_item_changed)
-        header = self._table.horizontalHeader()
-        header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        attach_table_column_layout(
+            self._table,
+            settings_key="views.manage_access_packages.current",
+            columns=(
+                checkbox_column(),
+                TableColumnSpec(default_width=180),
+                TableColumnSpec(kind=ColumnResizeKind.FIT_CONTENT, default_width=120),
+                TableColumnSpec(default_width=160),
+            ),
+        )
         self._table.setMinimumHeight(_TABLE_MIN_HEIGHT)
         self._table.setSizePolicy(
             QSizePolicy.Policy.Expanding,

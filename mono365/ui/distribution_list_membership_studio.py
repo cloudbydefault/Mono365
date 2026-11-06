@@ -11,7 +11,6 @@ from PyQt6.QtWidgets import (
     QDialog,
     QGroupBox,
     QHBoxLayout,
-    QHeaderView,
     QLabel,
     QLineEdit,
     QPushButton,
@@ -52,6 +51,12 @@ from mono365.exchange.models import ExchangeDistributionGroupSearchResult
 from mono365.exchange.session import ExchangeSessionService
 from mono365.graph.session import GraphSessionService
 from mono365.ui.exchange_delegate_search_state import ExchangeDelegateSearchController
+from mono365.ui.table_column_layout import (
+    ColumnResizeKind,
+    TableColumnSpec,
+    attach_table_column_layout,
+    checkbox_column,
+)
 from mono365.ui.exchange_delegate_selector import ExchangeDelegateSelectorWidget
 from mono365.ui.exchange_distribution_group_search_state import (
     LIVE_DISTRIBUTION_GROUP_SEARCH_DEBOUNCE_MS,
@@ -116,9 +121,17 @@ class _DlGroupPanel(QGroupBox):
         self.table.setHorizontalHeaderLabels(
             ["Select", "Display name", "Type", "Primary SMTP"]
         )
-        header = self.table.horizontalHeader()
-        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         self.table.itemChanged.connect(self._selection_changed)
+        attach_table_column_layout(
+            self.table,
+            settings_key="studios.distribution_list_membership.groups",
+            columns=(
+                checkbox_column(),
+                TableColumnSpec(default_width=200),
+                TableColumnSpec(kind=ColumnResizeKind.FIT_CONTENT, default_width=72),
+                TableColumnSpec(default_width=200),
+            ),
+        )
         self.status = QLabel("Search for a distribution list or choose Show all.")
         self.status.setObjectName("Muted")
         self.status.setWordWrap(True)

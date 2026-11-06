@@ -6,7 +6,6 @@ from PyQt6.QtCore import Qt, QTimer, pyqtSignal
 from PyQt6.QtWidgets import (
     QCheckBox,
     QHBoxLayout,
-    QHeaderView,
     QLabel,
     QLineEdit,
     QPushButton,
@@ -20,6 +19,12 @@ from PyQt6.QtWidgets import (
 
 from mono365.actions.autopilot_assignment import device_is_unassigned
 from mono365.graph.models import LiveAutopilotDevice, LiveUser
+from mono365.ui.table_column_layout import (
+    ColumnResizeKind,
+    TableColumnSpec,
+    attach_table_column_layout,
+    checkbox_column,
+)
 from mono365.ui.autopilot_assignment_state import (
     LIVE_AUTOPILOT_USER_SEARCH_DEBOUNCE_MS,
     AutopilotAssignmentController,
@@ -238,14 +243,19 @@ class AutopilotAssignmentView(QWidget):
         )
         self._device_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self._device_table.itemChanged.connect(self._on_device_item_changed)
-        header = self._device_table.horizontalHeader()
-        header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(6, QHeaderView.ResizeMode.ResizeToContents)
+        attach_table_column_layout(
+            self._device_table,
+            settings_key="views.autopilot_assignment.devices",
+            columns=(
+                checkbox_column(),
+                TableColumnSpec(kind=ColumnResizeKind.FIT_CONTENT, default_width=100),
+                TableColumnSpec(kind=ColumnResizeKind.FIT_CONTENT, default_width=100),
+                TableColumnSpec(default_width=140),
+                TableColumnSpec(default_width=160),
+                TableColumnSpec(kind=ColumnResizeKind.FIT_CONTENT, default_width=100),
+                TableColumnSpec(kind=ColumnResizeKind.FIT_CONTENT, default_width=88),
+            ),
+        )
         self._device_table.setMinimumHeight(_TABLE_MIN_HEIGHT)
         self._device_table.setSizePolicy(
             QSizePolicy.Policy.Expanding,
@@ -304,13 +314,18 @@ class AutopilotAssignmentView(QWidget):
         )
         self._user_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self._user_table.itemChanged.connect(self._on_user_item_changed)
-        uheader = self._user_table.horizontalHeader()
-        uheader.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
-        uheader.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        uheader.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
-        uheader.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
-        uheader.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
-        uheader.setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
+        attach_table_column_layout(
+            self._user_table,
+            settings_key="views.autopilot_assignment.users",
+            columns=(
+                checkbox_column(),
+                TableColumnSpec(default_width=160),
+                TableColumnSpec(default_width=200),
+                TableColumnSpec(kind=ColumnResizeKind.FIT_CONTENT, default_width=120),
+                TableColumnSpec(kind=ColumnResizeKind.FIT_CONTENT, default_width=100),
+                TableColumnSpec(kind=ColumnResizeKind.FIT_CONTENT, default_width=72),
+            ),
+        )
         self._user_table.setMinimumHeight(_TABLE_MIN_HEIGHT)
         self._user_table.setSizePolicy(
             QSizePolicy.Policy.Expanding,
