@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import os
-import time
+from threading import Event
 from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
@@ -160,9 +160,13 @@ def test_activity_search_stale_worker_ignored(qapp, qtbot, monkeypatch, tmp_path
     path.write_text(json.dumps(asdict(_record()), separators=(",", ":")) + "\n", encoding="utf-8")
     store = ActionAuditStore(path)
 
+    slow_started = Event()
+    allow_slow_to_finish = Event()
+
     def slow_search(self, needle, **kwargs):  # noqa: ANN001
         if "slow" in needle.casefold():
-            time.sleep(0.2)
+            slow_started.set()
+            assert allow_slow_to_finish.wait(timeout=10), "Timed out releasing slow search"
             row = _record(requested_change="slow-wins")
             return AuditTailSearchResult(
                 rows=(row,),
@@ -188,15 +192,22 @@ def test_activity_search_stale_worker_ignored(qapp, qtbot, monkeypatch, tmp_path
 
     view = ActivityView(store)
     qtbot.addWidget(view)
-    view._search.setText("slowquery")
-    for _ in range(20):
-        qapp.processEvents()
-    view._search.setText("fastquery")
-    for _ in range(300):
-        qapp.processEvents()
-        if view._disk_search_rows and view._disk_search_rows[0].requested_change == "fast-wins":
-            break
+    try:
+        view._search.setText("slowquery")
+        # Wait for the old worker to actually start; processEvents() in a tight
+        # loop can finish before the QThreadPool ever schedules it on CI.
+        qtbot.waitUntil(slow_started.is_set, timeout=5_000)
+        view._search.setText("fastquery")
+        qtbot.waitUntil(
+            lambda: bool(view._disk_search_rows)
+            and view._disk_search_rows[0].requested_change == "fast-wins",
+            timeout=5_000,
+        )
+    finally:
+        allow_slow_to_finish.set()
+
+    # Deliver the slower, superseded completion after the fast search has won.
+    assert QThreadPool.globalInstance().waitForDone(10_000)
+    qapp.processEvents()
     assert view._disk_search_rows
     assert view._disk_search_rows[0].requested_change == "fast-wins"
-
-    QThreadPool.globalInstance().waitForDone(10_000)
