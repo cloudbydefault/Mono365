@@ -37,6 +37,20 @@ def test_release_script_declares_notes_file_and_prerelease() -> None:
     assert "verify_dmg_sha256_checksum" in text
 
 
+def test_rc4_version_and_bundle_metadata_are_consistent() -> None:
+    from mono365 import __version__
+
+    assert __version__ == "0.27.0-rc.4"
+    spec = (REPO_ROOT / "packaging" / "Mono365.spec").read_text(encoding="utf-8")
+    release_script = SCRIPT.read_text(encoding="utf-8")
+    assert '"CFBundleShortVersionString": "0.27.0"' in spec
+    assert '"CFBundleVersion": "4"' in spec
+    assert 'EXPECTED="0.27.0-rc.4"' in release_script
+    assert "Mono365 v0.27.0 Release Candidate 4" in release_script
+    assert (REPO_ROOT / "docs" / "release" / "v0.27.0-rc.4-CHANGELOG.md").is_file()
+    assert (REPO_ROOT / "docs" / "release" / "v0.27.0-rc.4-RELEASE-READINESS.md").is_file()
+
+
 def test_verify_dmg_sha256_accepts_matching_checksums(tmp_path: Path) -> None:
     dmg = tmp_path / "Mono365-0.27.0-rc.4-macOS-arm64.dmg"
     payload = b"rc4-checksum-test-payload"
