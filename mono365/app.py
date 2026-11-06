@@ -9,6 +9,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
+from PyQt6.QtCore import QThreadPool
 from PyQt6.QtWidgets import QApplication
 
 from mono365 import __version__
@@ -40,6 +41,9 @@ def main(arguments: Sequence[str] | None = None) -> int:
     configure_logging(paths.logs)
 
     application = QApplication(list(arguments) if arguments is not None else sys.argv)
+    application.aboutToQuit.connect(
+        lambda: QThreadPool.globalInstance().waitForDone(60_000)
+    )
     application.setApplicationName("Mono365")
     application.setApplicationVersion(__version__)
     application.setOrganizationName("cloudbydefault")

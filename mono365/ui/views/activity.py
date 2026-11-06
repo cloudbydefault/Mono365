@@ -13,6 +13,7 @@ from PyQt6.QtCore import QDate, QObject, QRunnable, QThreadPool, QTimer, Qt, pyq
 from PyQt6.QtGui import QAction, QGuiApplication
 from PyQt6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QComboBox,
     QDateEdit,
     QFileDialog,
@@ -33,7 +34,13 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from mono365.actions.audit import ActionAuditStore, AuditPageReadResult, AuditRecord
+from mono365.actions.audit import (
+    ActionAuditStore,
+    AuditPageReadResult,
+    AuditRecord,
+    AuditTailSearchResult,
+)
+from mono365.actions.audit_search import audit_record_text_match, normalize_audit_search_needle
 from mono365.ui.csv_safe import csv_formula_safe_cell
 from mono365.ui.table_column_layout import TableColumnSpec, attach_table_column_layout
 from mono365.ui.widgets import EmptyStateView, PageHeader
@@ -53,28 +60,6 @@ def _target_summary(record: AuditRecord) -> str:
         or record.input_token
         or "—"
     )
-
-
-def _record_matches_search(record: AuditRecord, needle: str) -> bool:
-    if not needle:
-        return True
-    parts = (
-        record.operation_id,
-        record.action_id,
-        record.action_label,
-        record.tenant_id,
-        record.operator_object_id,
-        record.operator_upn or "",
-        record.target_object_id or "",
-        record.target_upn or "",
-        record.target_display_name or "",
-        record.input_token or "",
-        record.request_id or "",
-        record.target_serial_number or "",
-        record.exchange_resource_identity or "",
-        record.delegate_identity or "",
-    )
-    return any(needle in (p or "").lower() for p in parts)
 
 
 def _parse_day(value: str | None) -> date | None:
@@ -118,7 +103,7 @@ class _AuditBackgroundLoader(QObject):
     """Loads audit pages and disk-tail searches off the UI thread."""
 
     page_loaded = pyqtSignal(object, int)
-    search_loaded = pyqtSignal(object, int)
+    search_loaded = pyqtSignal(object, int, int)
 
     class _PageRunnable(QRunnable):
         def __init__(
@@ -152,24 +137,28 @@ class _AuditBackgroundLoader(QObject):
             store: ActionAuditStore,
             needle: str,
             generation: int,
+            revision: int,
             loader: QObject,
         ) -> None:
             super().__init__()
             self._store = store
             self._needle = needle
             self._generation = generation
+            self._revision = revision
             self._loader = loader
 
         def run(self) -> None:
-            rows = self._store.search_records_in_tail(
+            result = self._store.search_records_in_tail_result(
                 self._needle,
                 max_rows=_DISK_SEARCH_MAX_MATCHES,
                 max_bytes_from_end=_MAX_TAIL_READ,
             )
-            self._loader.search_loaded.emit(rows, self._generation)
+            self._loader.search_loaded.emit(result, self._generation, self._revision)
 
     def __init__(self, store: ActionAuditStore) -> None:
-        super().__init__()
+        # Parent to QApplication so worker threads cannot emit after the Activity widget is destroyed.
+        app = QApplication.instance()
+        super().__init__(app)
         self._store = store
 
     def load_page(self, offset: int, page_size: int, generation: int) -> None:
@@ -184,14 +173,21 @@ class _AuditBackgroundLoader(QObject):
             )
         )
 
-    def search_disk(self, needle: str, generation: int) -> None:
+    def search_disk(self, needle: str, generation: int, revision: int) -> None:
         QThreadPool.globalInstance().start(
-            _AuditBackgroundLoader._SearchRunnable(self._store, needle, generation, self)
+            _AuditBackgroundLoader._SearchRunnable(
+                self._store, needle, generation, revision, self
+            )
         )
 
 
-def _record_key(record: AuditRecord) -> tuple[str, str, str]:
-    return (record.operation_id, record.completed_at, record.request_id or "")
+def _record_key(record: AuditRecord) -> tuple[str, str, str, str]:
+    return (
+        record.operation_id,
+        record.completed_at,
+        record.request_id or "",
+        record.requested_change or "",
+    )
 
 
 def _merge_disk_and_buffer(
@@ -201,7 +197,7 @@ def _merge_disk_and_buffer(
     """Union buffer and disk search hits by logical row key."""
     if not disk_rows:
         return list(buffer)
-    index: dict[tuple[str, str, str], AuditRecord] = {
+    index: dict[tuple[str, str, str, str], AuditRecord] = {
         _record_key(r): r for r in buffer
     }
     merged = list(buffer)
@@ -219,6 +215,9 @@ class ActivityView(QWidget):
         self._audit: ActionAuditStore | None = audit_store
         self._buffer: list[AuditRecord] = []
         self._disk_search_rows: list[AuditRecord] = []
+        self._last_tail_search: AuditTailSearchResult | None = None
+        self._search_error: str | None = None
+        self._search_revision = 0
         self._has_more = False
         self._history_incomplete = False
         self._read_error: str | None = None
@@ -407,6 +406,10 @@ class ActivityView(QWidget):
         self.refresh()
 
     def _schedule_disk_search(self) -> None:
+        self._search_revision += 1
+        self._disk_search_rows = []
+        self._last_tail_search = None
+        self._search_error = None
         self._search_timer.stop()
         self._search_timer.start()
 
@@ -416,18 +419,24 @@ class ActivityView(QWidget):
         needle = self._search.text().strip()
         self._search_generation += 1
         gen = self._search_generation
+        rev = self._search_revision
         if not needle:
             self._disk_search_rows = []
+            self._last_tail_search = None
+            self._search_error = None
             self._rebuild_view()
             return
-        self._loader.search_disk(needle, gen)
+        self._loader.search_disk(needle, gen, rev)
 
     def refresh(self) -> None:
         if self._audit is None:
             return
         self._load_generation += 1
         self._search_generation += 1
+        self._search_revision += 1
         self._disk_search_rows = []
+        self._last_tail_search = None
+        self._search_error = None
         self._pending_reset = True
         if self._load_busy:
             self._refresh_queued = True
@@ -501,11 +510,22 @@ class ActivityView(QWidget):
         self._populate_filter_combos()
         self._rebuild_view()
 
-    @pyqtSlot(object, int)
-    def _on_search_loaded(self, rows: tuple[AuditRecord, ...], generation: int) -> None:
-        if generation != self._search_generation:
+    @pyqtSlot(object, int, int)
+    def _on_search_loaded(
+        self,
+        result: AuditTailSearchResult,
+        generation: int,
+        revision: int,
+    ) -> None:
+        if generation != self._search_generation or revision != self._search_revision:
             return
-        self._disk_search_rows = list(rows)
+        self._last_tail_search = result
+        if result.read_error is not None:
+            self._disk_search_rows = []
+            self._search_error = result.read_error
+        else:
+            self._search_error = None
+            self._disk_search_rows = list(result.rows)
         self._rebuild_view()
 
     def _load_more(self) -> None:
@@ -550,18 +570,18 @@ class ActivityView(QWidget):
     def _active_filters(
         self,
     ) -> tuple[str, str, str, str, str, date | None, date | None]:
-        needle = self._search.text().strip().lower()
+        needle_cf = normalize_audit_search_needle(self._search.text())
         action = self._action_filter.currentData() or ""
         outcome = self._outcome_filter.currentData() or ""
         tenant = self._tenant_filter.currentData() or ""
         operator = self._operator_filter.currentData() or ""
         d_from = _qdate_to_date(self._date_from.date()) if self._date_from_set else None
         d_to = _qdate_to_date(self._date_to.date()) if self._date_to_set else None
-        return needle, action, outcome, tenant, operator, d_from, d_to
+        return needle_cf, action, outcome, tenant, operator, d_from, d_to
 
     def _record_passes_filters(self, record: AuditRecord) -> bool:
         (
-            needle,
+            needle_cf,
             action_f,
             outcome_f,
             tenant_f,
@@ -569,7 +589,7 @@ class ActivityView(QWidget):
             d_from,
             d_to,
         ) = self._active_filters()
-        if needle and not _record_matches_search(record, needle):
+        if needle_cf and not audit_record_text_match(record, needle_cf):
             return False
         if action_f and record.action_label != action_f:
             return False
@@ -609,12 +629,28 @@ class ActivityView(QWidget):
         parts: list[str] = []
         if self._read_error:
             parts.append(f"Could not read the audit log ({self._read_error}).")
+        if self._search_error and self._search.text().strip():
+            parts.append(f"Tail search failed: {self._search_error}")
         if self._history_incomplete and not self._read_error:
             parts.append(
                 "The audit file is larger than the current tail read window; load more "
                 "to extend the in-memory list, or rely on search to scan deeper in the tail."
             )
         needle = self._search.text().strip()
+        if needle and self._last_tail_search is not None:
+            ts = self._last_tail_search
+            mb = max(1, ts.max_bytes_from_end)
+            tail_mb = ts.tail_window_bytes / (1024 * 1024)
+            cap_mb = mb / (1024 * 1024)
+            parts.append(
+                f"Tail search scanned {tail_mb:.2f} MB of the file"
+                + (f" (cap {cap_mb:.0f} MB per pass)." if ts.file_size > ts.max_bytes_from_end else ".")
+            )
+            if ts.history_incomplete:
+                parts.append(
+                    "Not all bytes were scanned in one pass; some matches may require a narrower query "
+                    "or loading more history."
+                )
         if needle:
             parts.append(
                 f"Search includes matches in the loaded list and up to {_DISK_SEARCH_MAX_MATCHES} "

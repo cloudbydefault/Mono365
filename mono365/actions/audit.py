@@ -17,6 +17,7 @@ from mono365.actions.definitions import (
     ACTION_MANAGE_SHARED_MAILBOX_PERMISSIONS,
 )
 from mono365.actions.plan import ActionExecutionResult, ActionPlan, ActionTargetResult
+from mono365.actions.audit_search import audit_record_text_match, normalize_audit_search_needle
 
 logger = logging.getLogger(__name__)
 
@@ -78,6 +79,30 @@ class AuditPageReadResult:
     file_missing: bool
     file_empty: bool
     history_incomplete: bool
+
+
+@dataclass(frozen=True, slots=True)
+class AuditTailSearchResult:
+    """Background tail text search — unified with Activity text matching."""
+
+    rows: tuple[AuditRecord, ...]
+    read_error: str | None
+    needle: str
+    max_bytes_from_end: int
+    file_size: int
+    tail_window_bytes: int
+    """Byte length of the tail region actually scanned (equals ``file_size`` when fully scanned)."""
+    history_incomplete: bool
+    """True when ``file_size`` exceeds ``max_bytes_from_end`` and the scan stopped at that cap."""
+
+
+@dataclass(slots=True)
+class _RecentReadBundle:
+    rows: tuple[AuditRecord, ...]
+    reason: str
+    file_size: int
+    chunk: int
+    read_error: str | None = None
 
 
 class ActionAuditStore:
@@ -172,90 +197,163 @@ class ActionAuditStore:
 
         Does not write or truncate the audit file on parse failure.
         """
-        result, _reason, _file_size, _chunk = self._read_recent_records_impl(
+        bundle = self._read_recent_records_impl(
             limit=limit,
             max_bytes_from_end=max_bytes_from_end,
         )
-        return result
+        return bundle.rows
 
     def _read_recent_records_impl(
         self,
         *,
         limit: int,
         max_bytes_from_end: int,
-    ) -> tuple[tuple[AuditRecord, ...], str, int, int]:
-        """Returns (rows, reason, file_size, last_chunk_size_for_scan)."""
+    ) -> _RecentReadBundle:
         if not self._path.exists():
-            return (), "missing", 0, 0
+            return _RecentReadBundle((), "missing", 0, 0, None)
         try:
             size = self._path.stat().st_size
-        except OSError:
+        except OSError as exc:
             logger.warning("Audit log not readable: %s", self._path, exc_info=True)
-            return (), "stat_error", 0, 0
+            return _RecentReadBundle((), "stat_error", 0, 0, str(exc))
         if size <= 0:
-            return (), "empty", size, 0
+            return _RecentReadBundle((), "empty", size, 0, None)
 
         chunk = min(size, max(1, max_bytes_from_end))
         while chunk <= size:
-            rows = self._parse_records_from_file_tail(size, chunk, limit)
+            rows, parse_error = self._parse_records_from_file_tail(size, chunk, limit)
+            if parse_error is not None:
+                return _RecentReadBundle((), "tail_read_error", size, chunk, parse_error)
             if len(rows) >= limit or chunk >= size:
-                return tuple(rows[:limit]), "ok", size, chunk
+                return _RecentReadBundle(tuple(rows[:limit]), "ok", size, chunk, None)
             chunk = min(size, max(chunk * 2, chunk + 512 * 1024))
 
-        return (), "ok", size, chunk
+        return _RecentReadBundle((), "ok", size, chunk, None)
 
     def _parse_records_from_file_tail(
         self,
         file_size: int,
         read_size: int,
-        limit: int,
-    ) -> list[AuditRecord]:
+        limit: int | None,
+    ) -> tuple[list[AuditRecord], str | None]:
+        """Return valid records from a tail byte window, **newest first**.
+
+        ``limit`` caps how many records are returned (after ordering newest-first),
+        or ``None`` for no cap (used by tail search).
+        """
         try:
             with self._path.open("rb") as handle:
                 handle.seek(-read_size, os.SEEK_END)
                 raw = handle.read(read_size)
-        except OSError:
+        except OSError as exc:
             logger.warning("Audit log read failed: %s", self._path, exc_info=True)
-            return []
+            return [], str(exc)
 
+        chunk_start = file_size - read_size
         if read_size < file_size:
             first_nl = raw.find(b"\n")
             if first_nl != -1:
                 raw = raw[first_nl + 1 :]
+                chunk_start = chunk_start + first_nl + 1
             else:
-                return []
+                return [], None
 
-        text = raw.decode("utf-8", errors="replace")
-        lines = text.splitlines()
-        rows: list[AuditRecord] = []
+        ordered: list[AuditRecord] = []
+        offset = 0
+        while offset < len(raw):
+            line_end = raw.find(b"\n", offset)
+            if line_end == -1:
+                line_bytes = raw[offset:]
+                next_offset = len(raw)
+            else:
+                line_bytes = raw[offset:line_end]
+                next_offset = line_end + 1
+            stripped = line_bytes.strip()
+            if stripped:
+                try:
+                    payload = json.loads(stripped.decode("utf-8"))
+                except json.JSONDecodeError:
+                    logger.warning(
+                        "Skipping audit log line (tail): malformed_json near file end region"
+                    )
+                else:
+                    if not isinstance(payload, dict):
+                        logger.warning(
+                            "Skipping audit log line (tail): non_object",
+                        )
+                    else:
+                        record = _audit_record_from_payload(payload)
+                        if record is None:
+                            logger.warning(
+                                "Skipping audit log line (tail): invalid_audit_record",
+                            )
+                        else:
+                            ordered.append(record)
+            offset = next_offset
 
-        for line in reversed(lines):
-            stripped = line.strip()
-            if not stripped:
-                continue
-            try:
-                payload = json.loads(stripped)
-            except json.JSONDecodeError:
-                logger.warning(
-                    "Skipping audit log line (tail): malformed_json near file end region"
-                )
-                continue
-            if not isinstance(payload, dict):
-                logger.warning(
-                    "Skipping audit log line (tail): non_object",
-                )
-                continue
-            record = _audit_record_from_payload(payload)
-            if record is None:
-                logger.warning(
-                    "Skipping audit log line (tail): invalid_audit_record",
-                )
-                continue
-            rows.append(record)
-            if len(rows) >= limit:
-                break
+        ordered.reverse()
+        if limit is not None:
+            return ordered[:limit], None
+        return ordered, None
 
-        return rows
+    def _parse_tail_record_line_offsets(
+        self,
+        file_size: int,
+        read_size: int,
+    ) -> tuple[list[tuple[AuditRecord, int]], str | None]:
+        """All valid records in a tail window with **file byte offset** of each line (dedup key)."""
+        try:
+            with self._path.open("rb") as handle:
+                handle.seek(-read_size, os.SEEK_END)
+                raw = handle.read(read_size)
+        except OSError as exc:
+            logger.warning("Audit log read failed: %s", self._path, exc_info=True)
+            return [], str(exc)
+
+        chunk_start = file_size - read_size
+        if read_size < file_size:
+            first_nl = raw.find(b"\n")
+            if first_nl != -1:
+                raw = raw[first_nl + 1 :]
+                chunk_start += first_nl + 1
+            else:
+                return [], None
+
+        pairs: list[tuple[AuditRecord, int]] = []
+        offset = 0
+        while offset < len(raw):
+            line_end = raw.find(b"\n", offset)
+            if line_end == -1:
+                line_bytes = raw[offset:]
+                next_offset = len(raw)
+            else:
+                line_bytes = raw[offset:line_end]
+                next_offset = line_end + 1
+            line_start_file = chunk_start + offset
+            stripped = line_bytes.strip()
+            if stripped:
+                try:
+                    payload = json.loads(stripped.decode("utf-8"))
+                except json.JSONDecodeError:
+                    logger.warning(
+                        "Skipping audit log line (tail): malformed_json near file end region"
+                    )
+                else:
+                    if not isinstance(payload, dict):
+                        logger.warning(
+                            "Skipping audit log line (tail): non_object",
+                        )
+                    else:
+                        record = _audit_record_from_payload(payload)
+                        if record is None:
+                            logger.warning(
+                                "Skipping audit log line (tail): invalid_audit_record",
+                            )
+                        else:
+                            pairs.append((record, line_start_file))
+            offset = next_offset
+
+        return pairs, None
 
     def read_newest_first_page(
         self,
@@ -331,13 +429,28 @@ class ActionAuditStore:
             )
 
         need = offset + page_size + 1
-        batch, _reason, file_size, chunk = self._read_recent_records_impl(
+        bundle = self._read_recent_records_impl(
             limit=need,
             max_bytes_from_end=max_bytes_from_end,
         )
+        if bundle.read_error is not None:
+            return AuditPageReadResult(
+                rows=(),
+                offset=offset,
+                page_size=page_size,
+                has_more=False,
+                read_error=bundle.read_error,
+                file_missing=False,
+                file_empty=False,
+                history_incomplete=False,
+            )
+
+        batch = bundle.rows
         page_rows = batch[offset : offset + page_size]
         has_more = len(batch) > offset + page_size
-        history_incomplete = file_size > max_bytes_from_end and chunk < file_size
+        history_incomplete = (
+            bundle.file_size > max_bytes_from_end and bundle.chunk < bundle.file_size
+        )
 
         return AuditPageReadResult(
             rows=page_rows,
@@ -363,58 +476,121 @@ class ActionAuditStore:
         max_rows: int = 500,
         max_bytes_from_end: int = 64 * 1024 * 1024,
     ) -> tuple[AuditRecord, ...]:
-        """Return up to ``max_rows`` valid records in the tail that match ``needle`` (case-insensitive)."""
-        if not needle.strip():
-            return ()
+        """Backward-compatible wrapper — see ``search_records_in_tail_result``."""
+        return self.search_records_in_tail_result(
+            needle,
+            max_rows=max_rows,
+            max_bytes_from_end=max_bytes_from_end,
+        ).rows
+
+    def search_records_in_tail_result(
+        self,
+        needle: str,
+        *,
+        max_rows: int = 500,
+        max_bytes_from_end: int = 64 * 1024 * 1024,
+    ) -> AuditTailSearchResult:
+        """Scan the audit tail in growing windows without re-reporting the same JSONL line twice."""
+        needle_cf = normalize_audit_search_needle(needle)
+        if not needle_cf:
+            return AuditTailSearchResult(
+                rows=(),
+                read_error=None,
+                needle=needle,
+                max_bytes_from_end=max_bytes_from_end,
+                file_size=0,
+                tail_window_bytes=0,
+                history_incomplete=False,
+            )
+
         if not self._path.exists():
-            return ()
+            return AuditTailSearchResult(
+                rows=(),
+                read_error=None,
+                needle=needle,
+                max_bytes_from_end=max_bytes_from_end,
+                file_size=0,
+                tail_window_bytes=0,
+                history_incomplete=False,
+            )
+
         try:
             size = self._path.stat().st_size
-        except OSError:
+        except OSError as exc:
             logger.warning("Audit log not readable: %s", self._path, exc_info=True)
-            return ()
+            return AuditTailSearchResult(
+                rows=(),
+                read_error=str(exc),
+                needle=needle,
+                max_bytes_from_end=max_bytes_from_end,
+                file_size=0,
+                tail_window_bytes=0,
+                history_incomplete=False,
+            )
+
         if size <= 0:
-            return ()
+            return AuditTailSearchResult(
+                rows=(),
+                read_error=None,
+                needle=needle,
+                max_bytes_from_end=max_bytes_from_end,
+                file_size=size,
+                tail_window_bytes=0,
+                history_incomplete=False,
+            )
 
-        hay = needle.casefold()
-        found: list[AuditRecord] = []
-
+        seen_line: set[int] = set()
+        matches: dict[int, AuditRecord] = {}
         chunk = min(size, max(1, max_bytes_from_end))
+
         while chunk <= size:
-            raw_rows = self._parse_records_from_file_tail(size, chunk, limit=100_000)
-            for record in raw_rows:
-                if self._record_matches_search(record, hay):
-                    found.append(record)
-                    if len(found) >= max_rows:
-                        return tuple(found)
+            pairs, parse_error = self._parse_tail_record_line_offsets(size, chunk)
+            if parse_error is not None:
+                return AuditTailSearchResult(
+                    rows=(),
+                    read_error=parse_error,
+                    needle=needle,
+                    max_bytes_from_end=max_bytes_from_end,
+                    file_size=size,
+                    tail_window_bytes=chunk,
+                    history_incomplete=False,
+                )
+            for record, line_start in pairs:
+                if line_start in seen_line:
+                    continue
+                seen_line.add(line_start)
+                if audit_record_text_match(record, needle_cf):
+                    matches[line_start] = record
+                    if len(matches) >= max_rows:
+                        ordered = sorted(matches.keys(), reverse=True)
+                        rows = tuple(matches[k] for k in ordered[:max_rows])
+                        hist_inc = size > max_bytes_from_end and chunk < size
+                        return AuditTailSearchResult(
+                            rows=rows,
+                            read_error=None,
+                            needle=needle,
+                            max_bytes_from_end=max_bytes_from_end,
+                            file_size=size,
+                            tail_window_bytes=chunk,
+                            history_incomplete=hist_inc,
+                        )
             if chunk >= size:
                 break
             chunk = min(size, max(chunk * 2, chunk + 512 * 1024))
 
-        return tuple(found)
-
-    @staticmethod
-    def _record_matches_search(record: AuditRecord, hay: str) -> bool:
-        parts = (
-            record.operation_id,
-            record.action_id,
-            record.action_label,
-            record.tenant_id,
-            record.operator_object_id,
-            record.operator_upn or "",
-            record.target_object_id or "",
-            record.target_upn or "",
-            record.target_display_name or "",
-            record.input_token or "",
-            record.request_id or "",
-            record.target_serial_number or "",
-            record.exchange_resource_identity or "",
-            record.delegate_identity or "",
-            record.safe_error or "",
-            record.pre_state or "",
-            record.requested_change or "",
+        ordered = sorted(matches.keys(), reverse=True)
+        rows = tuple(matches[k] for k in ordered[:max_rows])
+        last_chunk = chunk if chunk <= size else size
+        hist_inc = size > max_bytes_from_end and last_chunk < size
+        return AuditTailSearchResult(
+            rows=rows,
+            read_error=None,
+            needle=needle,
+            max_bytes_from_end=max_bytes_from_end,
+            file_size=size,
+            tail_window_bytes=last_chunk,
+            history_incomplete=hist_inc,
         )
-        return any(hay in (p or "").casefold() for p in parts)
 
     def recent(self, limit: int = 50) -> tuple[AuditRecord, ...]:
         return self.read_recent_records(
