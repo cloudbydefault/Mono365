@@ -8,9 +8,10 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
-from PyQt6.QtCore import QSettings, Qt
+from PyQt6.QtCore import QPoint, QSettings, Qt
+from PyQt6.QtGui import QAction
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication, QHeaderView, QTableWidget, QTableWidgetItem
+from PyQt6.QtWidgets import QApplication, QHeaderView, QMenu, QTableWidget, QTableWidgetItem
 
 from mono365.ui.table_column_layout import (
     ColumnResizeKind,
@@ -669,3 +670,87 @@ def test_stale_debounce_timer_does_not_overwrite_other_schema(qapp, layout_setti
     assert reloaded.horizontalHeader().sectionSize(0) == 120
     table.close()
     reloaded.close()
+
+
+def _open_header_reset_menu(qapp, qtbot, header) -> QAction:  # noqa: ANN001
+    """Simulate a right-click on the header viewport; returns the Reset action."""
+    vp = header.viewport()
+    table = header.parentWidget()
+    assert table is not None
+    table.show()
+    qtbot.addWidget(table)
+    vp.customContextMenuRequested.emit(
+        QPoint(10, max(2, vp.height() // 2)),
+    )
+    qapp.processEvents()
+    menu = qapp.activePopupWidget()
+    assert isinstance(menu, QMenu), "expected header context menu after right-click"
+    actions = [a for a in menu.actions() if a.text()]
+    reset = next((a for a in actions if a.text() == "Reset column widths"), None)
+    assert reset is not None, f"menu had {[a.text() for a in actions]}"
+    return reset
+
+
+def test_header_viewport_right_click_opens_reset_menu(qapp, qtbot, layout_settings) -> None:
+    table = QTableWidget(0, 3)
+    table.setHorizontalHeaderLabels(["A", "B", "C"])
+    attach_table_column_layout(
+        table,
+        settings_key="tests.menu.open",
+        columns=uniform_data_columns(3, default_width=100),
+        settings=layout_settings,
+    )
+    reset = _open_header_reset_menu(qapp, qtbot, table.horizontalHeader())
+    menu = qapp.activePopupWidget()
+    assert isinstance(menu, QMenu)
+    menu.close()
+    table.close()
+
+
+def test_context_menu_reset_restores_defaults_and_persists(qapp, qtbot, layout_settings) -> None:
+    key = "tests.menu.ctxt_persist"
+    cols = uniform_data_columns(2, default_width=100)
+
+    first = QTableWidget(0, 2)
+    first.setHorizontalHeaderLabels(["X", "Y"])
+    attach_table_column_layout(
+        first,
+        settings_key=key,
+        columns=cols,
+        settings=layout_settings,
+    )
+    first.horizontalHeader().resizeSection(0, 260)
+    reset = _open_header_reset_menu(qapp, qtbot, first.horizontalHeader())
+    reset.trigger()
+    qapp.processEvents()
+    assert first.horizontalHeader().sectionSize(0) == 100
+    first.close()
+
+    second = QTableWidget(0, 2)
+    second.setHorizontalHeaderLabels(["X", "Y"])
+    attach_table_column_layout(
+        second,
+        settings_key=key,
+        columns=cols,
+        settings=layout_settings,
+    )
+    assert second.horizontalHeader().sectionSize(0) == 100
+    second.close()
+
+
+def test_context_menu_reset_after_action_center_schema_switch(qapp, qtbot, layout_settings) -> None:
+    table = QTableWidget(0, 6)
+    active: list[str | None] = [None]
+    _transition_action_center_results_schema(
+        table, "user_6", layout_settings=layout_settings, active_schema=active
+    )
+    table.horizontalHeader().resizeSection(0, 240)
+    _transition_action_center_results_schema(
+        table, "device", layout_settings=layout_settings, active_schema=active
+    )
+    table.horizontalHeader().resizeSection(0, 175)
+    reset = _open_header_reset_menu(qapp, qtbot, table.horizontalHeader())
+    reset.trigger()
+    qapp.processEvents()
+    assert table.horizontalHeader().sectionSize(0) == 128
+    table.close()

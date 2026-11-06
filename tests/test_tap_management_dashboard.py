@@ -636,6 +636,73 @@ def test_tap_management_cleanup_tables_independent_column_widths(
     reloaded.close()
 
 
+def test_tap_management_cleanup_context_menu_reset_independent_tables(
+    qapp, tmp_path, monkeypatch, qtbot
+) -> None:
+    """Right-click reset on Associated must not alter Legacy persisted widths."""
+    from PyQt6.QtCore import QPoint, QSettings
+
+    from PyQt6.QtWidgets import QMenu
+
+    from mono365.ui.table_column_layout import reset_table_layout_settings_cache
+    from mono365.ui.views.tap_management import TapManagementView
+
+    def _open_reset(header):
+        vp = header.viewport()
+        table_inner = header.parentWidget()
+        assert table_inner is not None
+        table_inner.show()
+        qtbot.addWidget(table_inner)
+        vp.customContextMenuRequested.emit(
+            QPoint(10, max(2, vp.height() // 2)),
+        )
+        qapp.processEvents()
+        menu = qapp.activePopupWidget()
+        assert isinstance(menu, QMenu)
+        reset_act = next(
+            (a for a in menu.actions() if a.text() == "Reset column widths"), None
+        )
+        assert reset_act is not None
+        return reset_act
+
+    reset_table_layout_settings_cache()
+    ini_path = tmp_path / "tap_table_columns.ini"
+    settings = QSettings(str(ini_path), QSettings.Format.IniFormat)
+    monkeypatch.setattr(
+        "mono365.ui.table_column_layout.get_table_layout_settings",
+        lambda: settings,
+    )
+    associated, legacy = _sample_cleanup_records()
+    view = TapManagementView()
+    view._populate_table(view._associated_table, (associated,))
+    view._populate_table(view._legacy_table, (legacy,))
+    assoc_h = view._associated_table.horizontalHeader()
+    legacy_h = view._legacy_table.horizontalHeader()
+    assoc_h.resizeSection(2, 280)
+    legacy_h.resizeSection(2, 195)
+
+    reset_act = _open_reset(assoc_h)
+    reset_act.trigger()
+    qapp.processEvents()
+    default_assoc_col2 = 160
+    assert assoc_h.sectionSize(2) == default_assoc_col2
+    assert legacy_h.sectionSize(2) == 195
+
+    reset_act2 = _open_reset(legacy_h)
+    reset_act2.trigger()
+    qapp.processEvents()
+    default_legacy_col2 = 160
+    assert legacy_h.sectionSize(2) == default_legacy_col2
+    view.close()
+
+    view2 = TapManagementView()
+    view2._populate_table(view2._associated_table, (associated,))
+    view2._populate_table(view2._legacy_table, (legacy,))
+    assert view2._associated_table.horizontalHeader().sectionSize(2) == default_assoc_col2
+    assert view2._legacy_table.horizontalHeader().sectionSize(2) == default_legacy_col2
+    view2.close()
+
+
 def test_tap_management_cleanup_selection_after_refresh_with_resized_columns(
     qapp, tmp_path, monkeypatch
 ) -> None:

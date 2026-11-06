@@ -103,13 +103,15 @@ class _TableColumnLayoutController(QObject):
         self._schema_id = schema_id
         self._columns = columns
         self._handle = handle
+        self._viewport = header.viewport()
         self._retired = False
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.setInterval(250)
         self._timer.timeout.connect(self._flush_save)
         header.sectionResized.connect(self._on_section_resized)
-        header.customContextMenuRequested.connect(self._show_header_menu)
+        self._viewport.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self._viewport.customContextMenuRequested.connect(self._show_header_menu)
 
     def retire(self, *, flush: bool = True) -> None:
         if self._retired:
@@ -123,7 +125,7 @@ class _TableColumnLayoutController(QObject):
         except TypeError:
             pass
         try:
-            self._header.customContextMenuRequested.disconnect(self._show_header_menu)
+            self._viewport.customContextMenuRequested.disconnect(self._show_header_menu)
         except TypeError:
             pass
         if _active_layout_controller(self._header) is self:
@@ -150,14 +152,21 @@ class _TableColumnLayoutController(QObject):
             schema_id=self._schema_id,
         )
 
+    def _apply_reset_from_menu(self) -> None:
+        if self._retired or self._handle is None:
+            return
+        self._handle.reset_to_defaults()
+
     def _show_header_menu(self, position) -> None:  # noqa: ANN001
         if self._retired or self._handle is None:
             return
         menu = QMenu(self._header)
         reset_action = QAction("Reset column widths", menu)
-        reset_action.triggered.connect(self._handle.reset_to_defaults)
+        # Connect via QObject slot — PyQt6 cannot weakref a dataclass handle as signal target.
+        reset_action.triggered.connect(self._apply_reset_from_menu)
         menu.addAction(reset_action)
-        menu.exec(self._header.mapToGlobal(position))
+        # Positions from customContextMenuRequested are in viewport coordinates.
+        menu.popup(self._viewport.mapToGlobal(position))
 
 
 @dataclass(slots=True)
@@ -243,7 +252,7 @@ def attach_table_column_layout(
     header.setStretchLastSection(False)
     header.setSectionsMovable(False)
     header.setMinimumSectionSize(min(spec.minimum_width for spec in columns))
-    header.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+    header.setContextMenuPolicy(Qt.ContextMenuPolicy.DefaultContextMenu)
 
     _apply_column_modes(header, columns)
     restored = _try_restore_header_state(
