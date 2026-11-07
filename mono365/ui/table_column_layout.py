@@ -26,6 +26,7 @@ _CONTROLLER_TYPE_NAME = "_TableColumnLayoutController"
 # QObject.dynamicProperty / QVariant round-trips differ across Python/Qt versions (e.g. CI 3.11).
 # Keep the active controller on a plain Python attribute on the QHeaderView.
 _HEADER_ACTIVE_CONTROLLER_ATTR = "_mono365_table_column_layout_controller"
+_TABLE_COLUMN_LAYOUT_HANDLE_ATTR = "_mono365_table_column_layout_handle"
 
 
 class ColumnResizeKind(str, Enum):
@@ -130,9 +131,12 @@ class _TableColumnLayoutController(QObject):
         header.customContextMenuRequested.connect(self._on_header_custom_context_menu)
 
     def retire(self, *, flush: bool = True) -> None:
-        if self._retired:
+        if self._retired or _sip_is_deleted(self):
             return
-        self._timer.stop()
+        try:
+            self._timer.stop()
+        except RuntimeError:
+            pass
         if flush:
             self._flush_save()
         self._retired = True
@@ -146,6 +150,11 @@ class _TableColumnLayoutController(QObject):
             pass
         if _active_layout_controller(self._header) is self:
             setattr(self._header, _HEADER_ACTIVE_CONTROLLER_ATTR, None)
+        table = _table_widget_for_header(self._header)
+        if table is not None:
+            handle = _layout_handle_for_table(table)
+            if handle is not None and handle._controller is self:
+                setattr(table, _TABLE_COLUMN_LAYOUT_HANDLE_ATTR, None)
         self.deleteLater()
 
     def flush_now(self) -> None:
@@ -206,9 +215,53 @@ class TableColumnLayoutHandle:
         self._controller.flush_now()
 
 
+def _table_widget_for_header(
+    header: QHeaderView,
+) -> QTableWidget | QTableView | QTreeWidget | None:
+    parent = header.parentWidget()
+    if isinstance(parent, (QTableWidget, QTableView, QTreeWidget)):
+        return parent
+    return None
+
+
+def _layout_handle_for_table(
+    table: QTableWidget | QTableView | QTreeWidget,
+) -> TableColumnLayoutHandle | None:
+    handle = getattr(table, _TABLE_COLUMN_LAYOUT_HANDLE_ATTR, None)
+    if isinstance(handle, TableColumnLayoutHandle):
+        return handle
+    return None
+
+
+def _sip_is_deleted(obj: QObject) -> bool:
+    try:
+        from PyQt6 import sip
+
+        return sip.isdeleted(obj)
+    except (ImportError, TypeError):
+        return False
+
+
 def _active_layout_controller(header: QHeaderView) -> _TableColumnLayoutController | None:
+    table = _table_widget_for_header(header)
+    if table is not None:
+        handle = _layout_handle_for_table(table)
+        if handle is not None:
+            ctrl = handle._controller
+            if (
+                isinstance(ctrl, _TableColumnLayoutController)
+                and not ctrl._retired
+                and not _sip_is_deleted(ctrl)
+            ):
+                # Canonical lifetime anchor is the table handle; re-bind header wrappers.
+                setattr(header, _HEADER_ACTIVE_CONTROLLER_ATTR, ctrl)
+                return ctrl
+            setattr(table, _TABLE_COLUMN_LAYOUT_HANDLE_ATTR, None)
     value = getattr(header, _HEADER_ACTIVE_CONTROLLER_ATTR, None)
-    if isinstance(value, _TableColumnLayoutController) and not value._retired:
+    if isinstance(value, _TableColumnLayoutController):
+        if value._retired or _sip_is_deleted(value):
+            setattr(header, _HEADER_ACTIVE_CONTROLLER_ATTR, None)
+            return None
         return value
     return None
 
@@ -304,6 +357,7 @@ def attach_table_column_layout(
     controller._handle = handle
     controller.setObjectName(_CONTROLLER_TYPE_NAME)
     setattr(header, _HEADER_ACTIVE_CONTROLLER_ATTR, controller)
+    setattr(table, _TABLE_COLUMN_LAYOUT_HANDLE_ATTR, handle)
     return handle
 
 
