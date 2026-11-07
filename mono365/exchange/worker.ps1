@@ -166,8 +166,17 @@ function Invoke-AllowedOperation {
     )
     switch ($Operation) {
         "probe_environment" {
-            $pwsh = (Get-Command pwsh -ErrorAction SilentlyContinue)
-            $powershell_available = $null -ne $pwsh
+            $psMajor = $PSVersionTable.PSVersion.Major
+            $powershell_available = ($psMajor -ge 7)
+            $powershell_path = $null
+            try {
+                $powershell_path = (Get-Process -Id $PID).Path
+            }
+            catch {
+                if ($PSVersionTable.PSEdition -eq 'Core') {
+                    $powershell_path = $PSHome
+                }
+            }
             $module = Get-Module -ListAvailable -Name ExchangeOnlineManagement |
                 Sort-Object Version -Descending |
                 Select-Object -First 1
@@ -177,7 +186,7 @@ function Invoke-AllowedOperation {
                 powershell_available = $powershell_available
                 module_installed     = $installed
                 module_version       = $version
-                powershell_path      = if ($pwsh) { $pwsh.Source } else { $null }
+                powershell_path      = $powershell_path
             }
         }
         "import_module" {
