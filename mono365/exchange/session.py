@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import shutil
 import threading
 from dataclasses import dataclass
 from typing import Any
@@ -24,6 +23,7 @@ from mono365.exchange.module_version import module_version_supported
 from mono365.exchange.safe_errors import sanitize_exchange_error
 from mono365.exchange.tenant import normalize_tenant_id
 from mono365.exchange.worker import ExchangeWorkerClient, connect_timeout_s
+from mono365.powershell.resolve import pwsh_missing_message, resolve_pwsh_executable
 
 _WRONG_TENANT_MESSAGE = (
     "Exchange Online connected to a different tenant. The Exchange session was closed."
@@ -65,8 +65,9 @@ class ExchangeSessionService:
             return self._lifecycle_epoch
 
     def refresh_environment_probe(self) -> ExchangeEnvironmentProbe:
-        pwsh_path = shutil.which("pwsh")
+        pwsh_path = resolve_pwsh_executable()
         if pwsh_path is None:
+            missing = pwsh_missing_message()
             probe = ExchangeEnvironmentProbe(
                 powershell_available=False,
                 module_installed=False,
@@ -75,7 +76,10 @@ class ExchangeSessionService:
             )
             self._state.environment = probe
             self._state.status = ExchangeSessionStatus.POWERSHELL_MISSING
+            self._state.last_error = missing
             return probe
+        if isinstance(self._worker, ExchangeWorkerClient):
+            self._worker.bind_powershell_executable(pwsh_path)
         if not self._worker.is_running:
             try:
                 self._worker.start()
@@ -143,7 +147,7 @@ class ExchangeSessionService:
         env = self._state.environment
         if env is None or not env.powershell_available:
             self._state.status = ExchangeSessionStatus.POWERSHELL_MISSING
-            self._state.last_error = "PowerShell 7 is required."
+            self._state.last_error = pwsh_missing_message()
             return self._state
         if not env.module_installed:
             self._state.status = ExchangeSessionStatus.MODULE_MISSING

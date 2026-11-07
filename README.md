@@ -6,7 +6,7 @@
 <p align="center"><strong>Microsoft 365 administration, in one desktop console.</strong><br>
 A native PyQt6 app for Microsoft Graph, Exchange Online, Intune, and day-to-day admin workflows.</p>
 
-> **Status:** v0.27 release candidate — under user acceptance testing. The Operator Console redesign is merged into `main`; no v0.27 production release has been published. Windows native testing is still pending.
+> **Status:** v0.27.0-rc.4 release preparation — feature-frozen for cross-platform user acceptance testing. No v0.27 production release has been published. Windows native testing is still pending.
 
 ## What it does
 
@@ -72,11 +72,13 @@ python -m compileall -q mono365 tests scripts
 python -m pytest -q
 ```
 
-The current `0.27.0-rc.3` macOS arm64 build is intended for testing and has **not** been published as a production release unless explicitly released on GitHub. A first-party Windows installer is not yet available.
+The latest **published** prerelease is `0.27.0-rc.3`. The newer `0.27.0-rc.4` candidate must be built, verified and approved before publication. No production v0.27 release or first-party Windows installer is available yet.
 
 - [Microsoft Entra app setup](docs/entra-app-registration.md)
 - [Architecture and safety boundaries](docs/architecture.md)
 - [v0.27 release readiness and UAT checklist](docs/release/v0.27-RELEASE-READINESS.md)
+- [RC4 changelog](docs/release/v0.27.0-rc.4-CHANGELOG.md)
+- [RC4 release readiness](docs/release/v0.27.0-rc.4-RELEASE-READINESS.md)
 - [RC3 changelog](docs/release/v0.27.0-rc.3-CHANGELOG.md)
 - [RC3 release readiness](docs/release/v0.27.0-rc.3-RELEASE-READINESS.md)
 

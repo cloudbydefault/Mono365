@@ -16,6 +16,7 @@ from typing import Any
 
 from mono365.core.resources import exchange_worker_script
 from mono365.exchange.errors import ExchangeProtocolError, ExchangeSessionError
+from mono365.powershell.resolve import pwsh_missing_message, resolve_pwsh_executable
 from mono365.exchange.models import ExchangeWorkerResponse
 from mono365.exchange.safe_errors import sanitize_exchange_error
 from mono365.exchange.worker_ops import (
@@ -48,7 +49,7 @@ class ExchangeWorkerClient:
     def __init__(
         self,
         *,
-        powershell_executable: str = "pwsh",
+        powershell_executable: str | None = None,
         worker_script: Path | None = None,
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
@@ -74,6 +75,27 @@ class ExchangeWorkerClient:
     def instance_id(self) -> int:
         return self._instance_id
 
+    @property
+    def powershell_executable(self) -> str | None:
+        return self._powershell
+
+    def bind_powershell_executable(self, path: str) -> None:
+        if self.is_running:
+            return
+        self._powershell = path
+
+    def _resolve_powershell_command(self) -> str:
+        if self._powershell is not None:
+            return self._powershell
+        resolved = resolve_pwsh_executable()
+        if resolved is None:
+            raise ExchangeSessionError(
+                pwsh_missing_message(),
+                code="powershell_missing",
+            )
+        self._powershell = resolved
+        return resolved
+
     def start(self) -> None:
         if self.is_running:
             return
@@ -82,11 +104,12 @@ class ExchangeWorkerClient:
                 "Exchange worker script is missing.",
                 code="worker_missing",
             )
+        pwsh_command = self._resolve_powershell_command()
         self._reader_stop.clear()
         self._drain_queue()
         self._process = subprocess.Popen(
             [
-                self._powershell,
+                pwsh_command,
                 "-NoLogo",
                 "-NoProfile",
                 "-File",

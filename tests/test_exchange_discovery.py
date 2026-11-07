@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -35,7 +35,11 @@ def test_refresh_probe_worker_failure_sets_broken_not_missing() -> None:
         error_code="operation_failed",
         error_message="Cannot convert value",
     )
-    probe = service.refresh_environment_probe()
+    with patch(
+        "mono365.exchange.session.resolve_pwsh_executable",
+        return_value="/usr/local/bin/pwsh",
+    ):
+        probe = service.refresh_environment_probe()
     assert probe.powershell_available is True
     assert service.state.status is ExchangeSessionStatus.BROKEN
     assert service.state.last_error is not None
@@ -56,5 +60,9 @@ def test_refresh_probe_module_missing_when_worker_reports_absent() -> None:
             "powershell_path": "/usr/local/bin/pwsh",
         },
     )
-    service.refresh_environment_probe()
+    with patch(
+        "mono365.exchange.session.resolve_pwsh_executable",
+        return_value="/usr/local/bin/pwsh",
+    ):
+        service.refresh_environment_probe()
     assert service.state.status is ExchangeSessionStatus.MODULE_MISSING

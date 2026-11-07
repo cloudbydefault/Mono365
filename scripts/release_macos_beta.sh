@@ -69,7 +69,7 @@ main() {
 
   local VERSION
   VERSION="$("$PYTHON" -c 'from mono365 import __version__; print(__version__)')"
-  local EXPECTED="0.27.0-rc.3"
+  local EXPECTED="0.27.0-rc.4"
   if [[ "$VERSION" != "$EXPECTED" ]]; then
     echo "Expected version ${EXPECTED}, found ${VERSION}." >&2
     exit 1
@@ -81,7 +81,7 @@ main() {
   TAG="v${VERSION}"
   DMG="dist/release/Mono365-${VERSION}-macOS-${ARCH}.dmg"
   SHA="dist/release/SHA256SUMS.txt"
-  NOTES_FILE="docs/release/v0.27.0-rc.3-CHANGELOG.md"
+  NOTES_FILE="docs/release/v0.27.0-rc.4-CHANGELOG.md"
 
   if [[ ! -f "$DMG" ]]; then
     echo "Missing DMG: $DMG" >&2
@@ -106,7 +106,7 @@ main() {
     gh release create "$TAG"
     "$DMG"
     "$SHA"
-    --title "Mono365 v0.27.0 Release Candidate 3"
+    --title "Mono365 v0.27.0 Release Candidate 4"
     --notes-file "$NOTES_FILE"
     --prerelease
     --target "$COMMIT"
