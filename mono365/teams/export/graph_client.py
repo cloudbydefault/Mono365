@@ -90,9 +90,14 @@ class TeamsExportGraphClient:
             payload = self._get_json(url, cancel_check=cancel_check)
             page = self._parse_page(payload)
             yield page
-            next_link = payload.get("@odata.nextLink")
-            if not isinstance(next_link, str) or not next_link.strip():
+            if "@odata.nextLink" not in payload:
                 break
+            next_link = payload["@odata.nextLink"]
+            if not isinstance(next_link, str) or not next_link.strip():
+                raise TeamsExportGraphError(
+                    "Graph returned a malformed pagination link.",
+                    code="malformed_next_link",
+                )
             try:
                 url = validate_get_all_messages_next_link(
                     next_link.strip(),

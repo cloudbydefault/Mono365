@@ -88,6 +88,7 @@ class TeamsChatExportOrchestrator:
         *,
         progress_callback: Callable[[TeamsExportProgress], None] | None = None,
         cancel_check: Callable[[], bool] | None = None,
+        pre_publish_check: Callable[[], None] | None = None,
         frozen_at: datetime | None = None,
     ) -> TeamsExportResult:
         self._validate_request(request)
@@ -230,6 +231,12 @@ class TeamsChatExportOrchestrator:
             if store_payload:
                 remove_temp_jsonl(staging)
                 assert not (staging / "_jsonl").exists()
+
+            if cancel_check and cancel_check():
+                raise TeamsExportCancelledError()
+            if pre_publish_check is not None:
+                pre_publish_check()
+            self._validate_request(request)
 
             final_dir = finalize_staging_dir(
                 staging, exports_parent, final_name=final_name

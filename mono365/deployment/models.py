@@ -145,13 +145,19 @@ class TeamsExportReadiness:
     tenant_matches: bool
     missing_app_roles: tuple[str, ...]
     missing_app_role_consent: tuple[str, ...]
-    auth_test_status: str | None
     operator_message: str
     details: tuple[str, ...] = field(default_factory=tuple)
+    extra_app_roles: tuple[str, ...] = ()
+    extra_app_role_consent: tuple[str, ...] = ()
+    auth_test_status: str | None = None
 
     @property
     def is_ready(self) -> bool:
-        return self.state is ReadinessState.READY
+        return self.state is ReadinessState.READY and self.live_export_allowed
+
+    @property
+    def live_export_allowed(self) -> bool:
+        return not self.extra_app_roles and not self.extra_app_role_consent
 
 
 @dataclass(frozen=True, slots=True)

@@ -47,11 +47,13 @@ def probe_client_credentials(
         tenant_id=tenant_id,
         client_id=client_id,
         client_secret=client_secret,
+        acquire_timeout_s=PROBE_TIMEOUT_S,
     )
+    session = session_factory() if session_factory else requests.Session()
+    own_session = session_factory is None
     try:
         token = provider.acquire_token()
         configure_native_tls_trust()
-        session = session_factory() if session_factory else requests.Session()
         response = session.get(
             f"{GRAPH_V1_BASE}{PROBE_PATH}",
             headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
@@ -71,8 +73,10 @@ def probe_client_credentials(
         return TeamsExportAuthProbeResult(
             token_acquired=True,
             endpoint_reachable=reachable,
-            tenant_id=tenant_id,
+            tenant_id=provider.identity.tenant_id,
             detail=detail,
         )
     finally:
         provider.clear()
+        if own_session:
+            session.close()

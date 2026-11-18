@@ -3,20 +3,32 @@
 from __future__ import annotations
 
 import logging
-from typing import Any
+from dataclasses import dataclass
+from typing import Any, Callable
+from uuid import UUID
+
+import requests
 
 from mono365.core.tls import configure_native_tls_trust
 from mono365.teams.export.errors import TeamsExportAuthError
 
 _logger = logging.getLogger(__name__)
-logging.getLogger("msal").setLevel(logging.WARNING)
 
 GRAPH_DEFAULT_SCOPE = "https://graph.microsoft.com/.default"
 ACQUIRE_TIMEOUT_S = 60
 
 
+@dataclass(frozen=True, slots=True)
+class TeamsExportProviderIdentity:
+    tenant_id: str
+    client_id: str
+
+
+AppFactory = Callable[..., Any]
+
+
 class TeamsExportClientCredentialsProvider:
-    """In-memory cached client credentials; never logs secrets or tokens."""
+    """MSAL client credentials with in-process token cache; never logs secrets."""
 
     def __init__(
         self,
@@ -24,23 +36,48 @@ class TeamsExportClientCredentialsProvider:
         tenant_id: str,
         client_id: str,
         client_secret: str,
-        app_factory: Any | None = None,
+        app_factory: AppFactory | None = None,
+        acquire_timeout_s: float = ACQUIRE_TIMEOUT_S,
     ) -> None:
-        self._tenant_id = tenant_id.strip()
-        self._client_id = client_id.strip()
+        self._tenant_id = _require_guid(tenant_id, "tenant")
+        self._client_id = _require_guid(client_id, "client")
         self._client_secret = client_secret
         self._app_factory = app_factory
+        self._acquire_timeout_s = acquire_timeout_s
         self._application: Any | None = None
-        self._cached_token: str | None = None
+        self._http_client: requests.Session | None = None
+        self._disposed = False
+        _disable_msal_pii_logging()
+
+    @property
+    def identity(self) -> TeamsExportProviderIdentity:
+        self._assert_active()
+        return TeamsExportProviderIdentity(
+            tenant_id=self._tenant_id,
+            client_id=self._client_id,
+        )
+
+    @property
+    def disposed(self) -> bool:
+        return self._disposed
 
     def acquire_token(self, *, force_refresh: bool = False) -> str:
-        if not force_refresh and self._cached_token:
-            return self._cached_token
+        self._assert_active()
         configure_native_tls_trust()
+        _disable_msal_pii_logging()
+        if force_refresh:
+            self._clear_msal_cache()
         app = self._application_instance()
-        result = app.acquire_token_for_client(
-            scopes=[GRAPH_DEFAULT_SCOPE],
-        )
+        try:
+            result = app.acquire_token_for_client(
+                scopes=[GRAPH_DEFAULT_SCOPE],
+                force_refresh=force_refresh,
+            )
+        except Exception as error:
+            raise TeamsExportAuthError(
+                _sanitize_exception_message(error),
+                code="authentication_failed",
+            ) from error
         self._validate_result(result)
         token = result.get("access_token")
         if not isinstance(token, str) or not token:
@@ -48,25 +85,51 @@ class TeamsExportClientCredentialsProvider:
                 "Client credentials authentication did not return an access token.",
                 code="no_access_token",
             )
-        self._cached_token = token
         return token
 
     def clear(self) -> None:
-        self._cached_token = None
+        if self._disposed:
+            return
         self._client_secret = ""
+        self._clear_msal_cache()
         self._application = None
+        if self._http_client is not None:
+            try:
+                self._http_client.close()
+            except Exception:
+                pass
+        self._http_client = None
+        self._disposed = True
 
     def _application_instance(self) -> Any:
+        if self._disposed:
+            raise TeamsExportAuthError(
+                "Token provider is no longer active.",
+                code="provider_disposed",
+            )
         if self._application is not None:
             return self._application
         factory = self._app_factory or _default_confidential_factory
         authority = f"https://login.microsoftonline.com/{self._tenant_id}"
+        self._http_client = _timeout_http_client(self._acquire_timeout_s)
         self._application = factory(
             client_id=self._client_id,
             client_credential=self._client_secret,
             authority=authority,
+            http_client=self._http_client,
         )
         return self._application
+
+    def _clear_msal_cache(self) -> None:
+        app = self._application
+        if app is None:
+            return
+        cache = getattr(app, "token_cache", None)
+        if cache is not None and hasattr(cache, "clear"):
+            try:
+                cache.clear()
+            except Exception:
+                pass
 
     def _validate_result(self, result: dict[str, Any] | None) -> None:
         if not isinstance(result, dict):
@@ -89,11 +152,66 @@ class TeamsExportClientCredentialsProvider:
             message = f"{message} {safe}"
         raise TeamsExportAuthError(message, code="authentication_failed")
 
+    def _assert_active(self) -> None:
+        if self._disposed:
+            raise TeamsExportAuthError(
+                "Token provider is no longer active.",
+                code="provider_disposed",
+            )
+
 
 def _default_confidential_factory(**kwargs: Any) -> Any:
     from msal import ConfidentialClientApplication
 
+    _disable_msal_pii_logging()
     return ConfidentialClientApplication(**kwargs)
+
+
+def _timeout_http_client(timeout_s: float) -> requests.Session:
+    session = requests.Session()
+
+    def request(
+        method: str,
+        url: str,
+        *,
+        headers: dict[str, str] | None = None,
+        data: object = None,
+        params: object = None,
+        **kwargs: Any,
+    ) -> requests.Response:
+        kwargs.setdefault("timeout", timeout_s)
+        return session.request(
+            method,
+            url,
+            headers=headers,
+            data=data,
+            params=params,
+            **kwargs,
+        )
+
+    session.request = request  # type: ignore[method-assign]
+    return session
+
+
+def _disable_msal_pii_logging() -> None:
+    logging.getLogger("msal").setLevel(logging.WARNING)
+    try:
+        import msal
+
+        if hasattr(msal, "enable_pii_log"):
+            msal.enable_pii_log(False)
+    except Exception:
+        pass
+
+
+def _require_guid(value: str, label: str) -> str:
+    try:
+        return str(UUID(value.strip()))
+    except (ValueError, AttributeError) as error:
+        raise TeamsExportAuthError(
+            f"Teams Export {label} ID must be a GUID.",
+            code="invalid_identity",
+        ) from error
 
 
 def _sanitize_auth_description(description: str) -> str:
@@ -101,3 +219,13 @@ def _sanitize_auth_description(description: str) -> str:
     if "secret" in lowered or "password" in lowered or "credential" in lowered:
         return "Check the application client secret."
     return "See Entra sign-in logs for details."
+
+
+def _sanitize_exception_message(error: Exception) -> str:
+    text = str(error).strip()
+    if not text:
+        return "Client credentials authentication failed."
+    lowered = text.casefold()
+    if any(word in lowered for word in ("secret", "password", "credential", "token")):
+        return "Client credentials authentication failed. Check the application secret."
+    return "Client credentials authentication failed."

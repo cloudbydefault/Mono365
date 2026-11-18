@@ -18,8 +18,9 @@ TEAMS_EXPORT_APP_ROLES = (CHAT_READ_ALL_APP_ROLE_VALUE,)
 
 TEAMS_EXPORT_APPLICATION_ACCESS_NOTE = (
     "Chat.Read.All is an application permission that grants tenant-wide read access "
-    "to Teams chats and channel messages. Use a dedicated confidential app registration, "
-    "not the Mono365 public desktop client."
+    "to Teams chats. Channel message retrieval requires separate Graph permissions "
+    "and is outside Mono365 Teams Chat Export. Use a dedicated confidential app "
+    "registration, not the Mono365 public desktop client."
 )
 
 
@@ -113,35 +114,78 @@ def app_role_consent_diff(
     return missing, extra
 
 
-def build_teams_export_required_resource_access(
-    application: InspectedApplication | None,
+def build_add_chat_read_all_resource_access(
+    application: InspectedApplication,
     *,
     catalog: tuple[GraphAppRoleMapping, ...],
 ) -> tuple[ResourceAccessEntry, ...]:
-    """Merge Chat.Read.All application role into existing requiredResourceAccess."""
+    """Add Chat.Read.All only; preserve every existing permission entry unchanged."""
 
     role_ids = app_role_id_by_value(catalog)
     chat_role_id = role_ids.get(CHAT_READ_ALL_APP_ROLE_VALUE.casefold())
     if not chat_role_id:
         chat_role_id = CHAT_READ_ALL_APP_ROLE_ID
-    graph_entries: list[ResourceAccessItem] = [
-        ResourceAccessItem(id=chat_role_id, type="Role")
-    ]
-    preserved: list[ResourceAccessEntry] = []
-    if application is not None:
-        for entry in application.required_resource_access:
-            if entry.resource_app_id.casefold() == MICROSOFT_GRAPH_APP_ID.casefold():
-                for access in entry.resource_access:
-                    if access.type.casefold() == "role" and access.id.casefold() == chat_role_id.casefold():
-                        continue
-                    graph_entries.append(access)
-                continue
-            preserved.append(entry)
-    graph_entry = ResourceAccessEntry(
-        resource_app_id=MICROSOFT_GRAPH_APP_ID,
-        resource_access=tuple(graph_entries),
+    graph_key = MICROSOFT_GRAPH_APP_ID.casefold()
+    entries = list(application.required_resource_access)
+    graph_index: int | None = None
+    for index, entry in enumerate(entries):
+        if entry.resource_app_id.casefold() == graph_key:
+            graph_index = index
+            break
+    if graph_index is None:
+        entries.append(
+            ResourceAccessEntry(
+                resource_app_id=MICROSOFT_GRAPH_APP_ID,
+                resource_access=(ResourceAccessItem(id=chat_role_id, type="Role"),),
+            )
+        )
+        return tuple(entries)
+    graph_entry = entries[graph_index]
+    for access in graph_entry.resource_access:
+        if access.type.casefold() != "role":
+            continue
+        if access.id.casefold() == chat_role_id.casefold():
+            return tuple(entries)
+    extended = graph_entry.resource_access + (
+        ResourceAccessItem(id=chat_role_id, type="Role"),
     )
-    return tuple(preserved) + (graph_entry,)
+    entries[graph_index] = ResourceAccessEntry(
+        resource_app_id=graph_entry.resource_app_id,
+        resource_access=extended,
+    )
+    return tuple(entries)
+
+
+def build_teams_export_required_resource_access(
+    application: InspectedApplication | None,
+    *,
+    catalog: tuple[GraphAppRoleMapping, ...],
+) -> tuple[ResourceAccessEntry, ...]:
+    """Backward-compatible alias for configure planning."""
+
+    if application is None:
+        role_ids = app_role_id_by_value(catalog)
+        chat_role_id = role_ids.get(CHAT_READ_ALL_APP_ROLE_VALUE.casefold())
+        if not chat_role_id:
+            chat_role_id = CHAT_READ_ALL_APP_ROLE_ID
+        return (
+            ResourceAccessEntry(
+                resource_app_id=MICROSOFT_GRAPH_APP_ID,
+                resource_access=(ResourceAccessItem(id=chat_role_id, type="Role"),),
+            ),
+        )
+    return build_add_chat_read_all_resource_access(application, catalog=catalog)
+
+
+def is_chat_read_all_role_id(
+    role_id: str,
+    *,
+    catalog: tuple[GraphAppRoleMapping, ...],
+) -> bool:
+    expected = app_role_id_by_value(catalog).get(CHAT_READ_ALL_APP_ROLE_VALUE.casefold())
+    if expected and role_id.casefold() == expected.casefold():
+        return True
+    return role_id.casefold() == CHAT_READ_ALL_APP_ROLE_ID.casefold()
 
 
 def _role_value_for_id(

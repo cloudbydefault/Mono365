@@ -32,10 +32,13 @@ from mono365.graph.capabilities import GraphCapability
 from mono365.graph.models import GraphSession, OperatorIdentity
 from mono365.teams.export.auth.client_credentials import TeamsExportClientCredentialsProvider
 from mono365.teams.export.auth.probe import probe_client_credentials
-from mono365.teams.export.authorization import (
-    ExportAuthorizationBinding,
-    effective_authorization,
+from mono365.teams.export.live_authorization import (
+    LiveExportAuthorizationGrant,
+    build_confirmed_snapshot,
+    validate_live_export_prerequisites,
 )
+from mono365.teams.export.auth.client_credentials import TeamsExportProviderIdentity
+from mono365.core.teams_export_deployment import validate_teams_export_configuration
 from mono365.teams.export.deployment_service import (
     TeamsExportAssistantService,
     readiness_from_inspect,
@@ -50,6 +53,7 @@ MONO_CLIENT = "22222222-2222-4222-8222-222222222222"
 EXPORT_CLIENT = "33333333-3333-4333-8333-333333333333"
 CHAT_ROLE = "7e243593-f859-4db4-b757-a76cb1d3fc6f"
 GRAPH_SP = "44444444-4444-4444-8444-444444444444"
+USER_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
 
 
 def _deployment() -> DeploymentConfig:
@@ -184,9 +188,10 @@ def test_wrong_tenant_blocked() -> None:
     assert readiness.state is ReadinessState.BLOCKED
 
 
-def test_client_credentials_provider_caches_and_clears() -> None:
+def test_client_credentials_provider_uses_msal_cache_only() -> None:
     app = MagicMock()
     app.acquire_token_for_client.return_value = {"access_token": "token-1"}
+    app.token_cache = MagicMock()
 
     def factory(**kwargs: Any) -> MagicMock:
         return app
@@ -198,11 +203,8 @@ def test_client_credentials_provider_caches_and_clears() -> None:
         app_factory=factory,
     )
     assert provider.acquire_token() == "token-1"
-    assert provider.acquire_token() == "token-1"
     provider.clear()
-    app.acquire_token_for_client.return_value = {"access_token": "token-2"}
-    provider._client_secret = "secret"
-    assert provider.acquire_token(force_refresh=True) == "token-2"
+    assert provider.disposed
 
 
 def test_invalid_client_secret_maps_to_error() -> None:
@@ -247,7 +249,25 @@ def test_probe_does_not_call_get_all_messages(monkeypatch: pytest.MonkeyPatch) -
     assert called_url.endswith("/organization")
 
 
+def test_same_client_id_rejected_in_configuration() -> None:
+    deployment = _deployment()
+    export_config = TeamsExportDeploymentConfig(
+        enabled=True,
+        application_client_id=MONO_CLIENT,
+    )
+    with pytest.raises(ValueError):
+        validate_teams_export_configuration(deployment, export_config)
+
+
 def test_authorization_invalidated_on_session_generation() -> None:
+    from mono365.teams.export.models import (
+        ExportDateRangeKind,
+        ExportOutputFormat,
+        TeamsExportDateSpec,
+        TeamsExportRequest,
+        VerifiedExportUser,
+    )
+
     deployment = _deployment()
     export_config = _export_config()
     session = GraphSession(
@@ -264,26 +284,29 @@ def test_authorization_invalidated_on_session_generation() -> None:
             mail=None,
         ),
     )
-    binding = ExportAuthorizationBinding(
-        authorization=TeamsExportAuthorization(
+    request = TeamsExportRequest(
+        user=VerifiedExportUser(
+            object_id=USER_ID,
+            user_principal_name="u@test",
             tenant_id=TENANT,
-            authorized=True,
-            deployment_client_id=MONO_CLIENT,
-            export_app_client_id=EXPORT_CLIENT,
-            graph_session_generation=1,
-            operator_object_id="op1",
         ),
-        deployment_fingerprint=f"{TENANT.casefold()}:{MONO_CLIENT.casefold()}",
-        export_app_client_id=EXPORT_CLIENT,
+        authorization=TeamsExportAuthorization(tenant_id=TENANT, authorized=False),
+        date_spec=TeamsExportDateSpec(kind=ExportDateRangeKind.LAST_30),
+        output_formats=frozenset({ExportOutputFormat.MESSAGES_CSV}),
     )
-    auth = effective_authorization(
-        binding,
+    provider = TeamsExportProviderIdentity(TENANT, EXPORT_CLIENT)
+    snapshot = build_confirmed_snapshot(
+        request,
         deployment=deployment,
         export_config=export_config,
         session=session,
-        session_generation=2,
+        session_generation=1,
+        provider_identity=provider,
     )
-    assert not auth.authorized
+    grant = LiveExportAuthorizationGrant(snapshot=snapshot)
+    with pytest.raises(Exception) as error:
+        grant.consume_for_run(request, provider_identity=provider, session_generation=2)
+    assert getattr(error.value, "code", "") == "not_authorized"
 
 
 def test_config_store_never_persists_secret(tmp_path: Path) -> None:

@@ -15,6 +15,11 @@ RETRY_HTTP_STATUSES = frozenset({429, 500, 502, 503, 504})
 MAX_OPEN_CHAT_JSONL = 32
 # Per-conversation safety bound (messages retained in a single chat sink).
 MAX_MESSAGES_PER_CONVERSATION = 2_000_000
+LARGE_CONVERSATION_MEMORY_NOTE = (
+    "Very large individual conversations can require substantial memory while "
+    "transcripts are generated because message bodies are accumulated in memory "
+    f"up to {MAX_MESSAGES_PER_CONVERSATION:,} messages per chat."
+)
 TEMP_JSONL_SUBDIR = "_jsonl"
 WINDOWS_RESERVED_NAMES = frozenset(
     {

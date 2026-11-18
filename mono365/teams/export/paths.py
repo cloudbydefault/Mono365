@@ -86,7 +86,8 @@ def finalize_staging_dir(staging: Path, exports_parent: Path, *, final_name: str
         marker.write_text("complete\n", encoding="utf-8")
     except OSError as error:
         raise TeamsExportPathError(
-            "Export was moved but the completion marker could not be written."
+            "Export files were published but the completion marker could not be written. "
+            f"Residual sensitive directory: {destination}"
         ) from error
     return destination
 
@@ -99,8 +100,10 @@ def apply_restrictive_permissions(path: Path) -> None:
     try:
         mode = stat.S_IRUSR | stat.S_IWUSR | stat.S_IXUSR
         os.chmod(path, mode)
-    except OSError:
-        pass
+    except OSError as error:
+        raise TeamsExportPathError(
+            f"Could not apply restrictive permissions to {path}."
+        ) from error
 
 
 def mark_staging_cancelled(staging: Path) -> None:
