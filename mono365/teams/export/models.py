@@ -94,6 +94,7 @@ class TeamsExportProgress:
     messages_read: int = 0
     messages_kept: int = 0
     messages_skipped_out_of_range: int = 0
+    messages_skipped_missing_timestamp: int = 0
 
 
 @dataclass(frozen=True, slots=True)

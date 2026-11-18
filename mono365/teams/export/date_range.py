@@ -78,11 +78,12 @@ def freeze_export_window(
         graph_lower = _conservative_modified_lower(created_start)
     elif kind is ExportDateRangeKind.CUSTOM_DAYS:
         days = date_spec.custom_day_count
-        if days is None or days < 1:
+        if days is None:
             raise TeamsExportError(
-                "Custom day count must be at least 1.",
+                "Custom day count is required.",
                 code="invalid_date_spec",
             )
+        validate_custom_day_count(days)
         created_end_exclusive = frozen_at
         created_start = frozen_at - timedelta(days=days)
         graph_lower = _conservative_modified_lower(created_start)
@@ -144,5 +145,8 @@ def _conservative_modified_lower(created_start: datetime) -> datetime:
 
 
 def validate_custom_day_count(days: int) -> None:
-    if days < 1:
-        raise TeamsExportError("Day count must be positive.", code="invalid_date_spec")
+    if days < 1 or days > 36500:
+        raise TeamsExportError(
+            "Custom day count must be between 1 and 36500.",
+            code="invalid_date_spec",
+        )

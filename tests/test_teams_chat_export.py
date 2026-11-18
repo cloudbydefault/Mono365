@@ -38,7 +38,12 @@ from mono365.teams.export.pagination import (
     graph_path_from_next_link,
     validate_get_all_messages_next_link,
 )
-from mono365.teams.export.paths import prepare_staging_dir, safe_chat_filename
+from mono365.teams.export.message_window import classify_message_for_window, MessageSkipReason
+from mono365.teams.export.paths import (
+    build_export_directory_name,
+    prepare_staging_workspace,
+    safe_chat_transcript_filename,
+)
 from mono365.teams.export.writers.html_writer import escape_html_text, render_message_html
 from mono365.ui.csv_safe import csv_formula_safe_cell
 
@@ -169,14 +174,14 @@ def test_validate_next_link_rejects_untrusted_host() -> None:
 
 def test_validate_next_link_rejects_non_getallmessages_path() -> None:
     good_host = (
-        "https://graph.microsoft.com/v1.0/users/u/chats/getAllMessages?$skiptoken=abc"
+        f"https://graph.microsoft.com/v1.0/users/{USER_ID}/chats/getAllMessages?$skiptoken=abc"
     )
-    path = validate_get_all_messages_next_link(good_host)
+    path = validate_get_all_messages_next_link(good_host, expected_user_id=USER_ID)
     assert path.startswith("https://graph.microsoft.com/v1.0/")
 
     bad = "https://graph.microsoft.com/v1.0/users/u/messages?$skiptoken=abc"
     with pytest.raises(ValueError):
-        validate_get_all_messages_next_link(bad)
+        validate_get_all_messages_next_link(bad, expected_user_id=USER_ID)
 
 
 def test_pagination_token_refresh_and_retry() -> None:
@@ -199,7 +204,7 @@ def test_pagination_token_refresh_and_retry() -> None:
     tokens = _FakeTokenProvider()
     client = TeamsExportGraphClient(tokens, http=http, sleep=lambda _s: None)
     pages = list(client.iter_message_pages(user, filter_expr=None, cancel_check=None))
-    assert len(pages) == 1
+    assert len(pages) == 2
     assert tokens.calls >= 2
 
 
@@ -212,7 +217,10 @@ def test_orchestrator_end_to_end_with_formats(tmp_path: Path) -> None:
             created="2026-06-10T10:05:00Z",
             body="=cmd|'/c calc'!A0",
         ),
-        _message(msg_id="m3", chat_id=None, created="2026-06-10T10:06:00Z", body="<b>x</b>"),
+        {
+            **_message(msg_id="m3", chat_id=None, created="2026-06-10T10:06:00Z"),
+            "body": {"contentType": "html", "content": "<b>x</b>"},
+        },
         _message(
             msg_id="m4",
             chat_id="19:thread-b",
@@ -236,20 +244,22 @@ def test_orchestrator_end_to_end_with_formats(tmp_path: Path) -> None:
     assert result.status.value == "complete"
     assert result.progress.messages_kept == 3
     assert result.progress.messages_skipped_out_of_range == 1
-    staging = result.staging_dir
-    assert staging is not None
-    assert (staging / "messages.raw.json").is_file()
-    assert (staging / "messages.csv").is_file()
-    assert (staging / "chat-index.csv").is_file()
-    assert (staging / "index.html").is_file()
-    assert (staging / "summary.json").is_file()
-    csv_text = (staging / "messages.csv").read_text(encoding="utf-8")
+    export_dir = result.final_dir
+    assert export_dir is not None
+    assert export_dir.name == build_export_directory_name(_user(), result.window)  # type: ignore[arg-type]
+    assert (export_dir / "messages.raw.json").is_file()
+    assert (export_dir / "messages.csv").is_file()
+    assert (export_dir / "chat-index.csv").is_file()
+    assert (export_dir / "index.html").is_file()
+    assert (export_dir / "summary.json").is_file()
+    csv_text = (export_dir / "messages.csv").read_text(encoding="utf-8")
     assert csv_formula_safe_cell("=cmd") in csv_text or "'=cmd" in csv_text
     orphan_html = (
-        staging / "orphans" / "messages-without-chat.html"
+        export_dir / "orphans" / "messages-without-chat.html"
     ).read_text(encoding="utf-8")
-    assert "&lt;b&gt;x&lt;/b&gt;" in orphan_html
-    summary = json.loads((staging / "summary.json").read_text(encoding="utf-8"))
+    assert "x" in orphan_html
+    assert "<b>x</b>" not in orphan_html
+    summary = json.loads((export_dir / "summary.json").read_text(encoding="utf-8"))
     assert summary["completeHistoricalArchive"] is False
 
 
@@ -275,7 +285,7 @@ def test_cancellation_marks_staging(tmp_path: Path) -> None:
         cancel_check=cancel,
     )
     assert result.status.value == "cancelled"
-    assert (result.staging_dir / ".export-cancelled").is_file()
+    assert result.final_dir is None
 
 
 def test_not_authorized_and_tenant_mismatch() -> None:
@@ -303,17 +313,24 @@ def test_not_authorized_and_tenant_mismatch() -> None:
         )
 
 
-def test_path_traversal_chat_filename() -> None:
-    with pytest.raises(TeamsExportPathError):
-        safe_chat_filename("../escape")
+def test_chat_transcript_filename_is_hashed() -> None:
+    name = safe_chat_transcript_filename("19:weird/../id@thread.v2")
+    assert name.startswith("chat_")
+    assert "/" not in name
 
 
-def test_prepare_staging_refuses_complete_folder(tmp_path: Path) -> None:
+def test_prepare_staging_refuses_existing_destination(tmp_path: Path) -> None:
+    user = _user()
+    window = freeze_export_window(
+        TeamsExportDateSpec(),
+        frozen_at=datetime(2026, 6, 15, tzinfo=timezone.utc),
+    )
     root = tmp_path / "done"
     root.mkdir()
-    (root / ".export-complete").write_text("complete\n", encoding="utf-8")
+    final_name = build_export_directory_name(user, window)
+    (root / final_name).mkdir()
     with pytest.raises(TeamsExportPathError):
-        prepare_staging_dir(root)
+        prepare_staging_workspace(root, final_name=final_name)
 
 
 def test_html_injection_in_transcript() -> None:
@@ -334,7 +351,9 @@ def test_missing_created_timestamp_excluded() -> None:
     payload.pop("createdDateTime")
     message = normalize_graph_message(payload)
     assert message.created_at is None
-    assert not message_created_in_window(message.created_at, window)
+    assert (
+        classify_message_for_window(message, window) is MessageSkipReason.MISSING_TIMESTAMP
+    )
 
 
 def test_invalid_next_link_fails_export(tmp_path: Path) -> None:

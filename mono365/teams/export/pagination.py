@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import re
-from urllib.parse import quote, urlparse
+from urllib.parse import quote, unquote, urlparse
 
 from mono365.teams.export.constants import GRAPH_HOST, GRAPH_V1_BASE
+from mono365.teams.export.identity import validate_entra_object_id
 
 _GET_ALL_MESSAGES_PATH = re.compile(
-    r"^/users/[^/]+/chats/getAllMessages/?$",
+    r"^/users/([^/]+)/chats/getAllMessages/?$",
     re.IGNORECASE,
 )
 
@@ -29,26 +30,49 @@ def graph_path_from_next_link(next_link: str) -> str:
     if not parsed.path.startswith("/v1.0/"):
         raise ValueError("nextLink must target Graph v1.0.")
     suffix = parsed.path[len("/v1.0") :]
+    if "%" in suffix:
+        decoded = unquote(suffix)
+        if decoded != suffix and ".." in decoded:
+            raise ValueError("nextLink must not use encoded path traversal.")
+    if _contains_path_traversal(suffix):
+        raise ValueError("nextLink must not traverse paths.")
     if parsed.query:
         suffix = f"{suffix}?{parsed.query}"
     return suffix
 
 
-def validate_get_all_messages_next_link(next_link: str) -> str:
-    """Return absolute Graph URL only if nextLink is trusted for export pagination."""
+def validate_get_all_messages_next_link(
+    next_link: str,
+    *,
+    expected_user_id: str,
+) -> str:
+    """Return absolute Graph URL only when continuation targets the same user."""
 
-    path_only = graph_path_from_next_link(next_link).split("?", 1)[0]
-    if not _GET_ALL_MESSAGES_PATH.match(path_only):
+    expected = validate_entra_object_id(expected_user_id)
+    path_and_query = graph_path_from_next_link(next_link)
+    path_only = path_and_query.split("?", 1)[0]
+    match = _GET_ALL_MESSAGES_PATH.match(path_only)
+    if not match:
         raise ValueError("nextLink is not a getAllMessages continuation.")
-    return f"{GRAPH_V1_BASE}{graph_path_from_next_link(next_link)}"
+    raw_user = unquote(match.group(1))
+    if raw_user.casefold() != expected.casefold():
+        raise ValueError("nextLink targets a different user than the export subject.")
+    try:
+        validate_entra_object_id(raw_user)
+    except Exception as error:
+        raise ValueError("nextLink embeds an invalid user id.") from error
+    return f"{GRAPH_V1_BASE}{path_and_query}"
 
 
 def initial_get_all_messages_url(user_id: str, *, filter_expr: str | None, top: int) -> str:
-    user_id = user_id.strip()
-    if not user_id or ".." in user_id or "/" in user_id:
-        raise ValueError("Invalid user id.")
-    base = f"{GRAPH_V1_BASE}/users/{user_id}/chats/getAllMessages"
+    normalized = validate_entra_object_id(user_id)
+    base = f"{GRAPH_V1_BASE}/users/{normalized}/chats/getAllMessages"
     params: list[str] = [f"$top={int(top)}"]
     if filter_expr:
         params.append(f"$filter={quote(filter_expr, safe='')}")
     return f"{base}?{'&'.join(params)}"
+
+
+def _contains_path_traversal(path: str) -> bool:
+    parts = [unquote(segment) for segment in path.split("/")]
+    return any(part in {".", ".."} for part in parts)

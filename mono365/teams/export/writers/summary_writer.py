@@ -54,6 +54,7 @@ def write_summary_json(
             "messagesRead": progress.messages_read,
             "messagesKept": progress.messages_kept,
             "messagesSkippedOutOfRange": progress.messages_skipped_out_of_range,
+            "messagesSkippedMissingTimestamp": progress.messages_skipped_missing_timestamp,
         },
         "chatCount": chat_count,
         "orphanCount": orphan_count,

@@ -10,7 +10,20 @@ ROLLING_DAY_PRESETS = (7, 15, 30, 90, 180, 365)
 # Safety margin on Graph lastModifiedDateTime lower bound (clock skew / indexing).
 MODIFIED_LOWER_BOUND_SLACK = __import__("datetime").timedelta(hours=24)
 MAX_GRAPH_RETRIES = 5
+MAX_RETRY_WAIT_SECONDS = 30.0
 RETRY_HTTP_STATUSES = frozenset({429, 500, 502, 503, 504})
+MAX_OPEN_CHAT_JSONL = 32
+TEMP_JSONL_SUBDIR = "_jsonl"
+WINDOWS_RESERVED_NAMES = frozenset(
+    {
+        "CON",
+        "PRN",
+        "AUX",
+        "NUL",
+        *(f"COM{i}" for i in range(1, 10)),
+        *(f"LPT{i}" for i in range(1, 10)),
+    }
+)
 
 EXPORT_DISCLAIMER = (
     "This export is a point-in-time extract from Microsoft Graph. "

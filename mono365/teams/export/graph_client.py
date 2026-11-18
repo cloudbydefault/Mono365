@@ -5,20 +5,23 @@ from __future__ import annotations
 import json
 import logging
 import time
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator
 from typing import Any, Protocol
 
 from mono365.teams.export.constants import (
     GET_ALL_MESSAGES_MAX_TOP,
     GRAPH_V1_BASE,
     MAX_GRAPH_RETRIES,
+    MAX_RETRY_WAIT_SECONDS,
     RETRY_HTTP_STATUSES,
 )
 from mono365.teams.export.errors import TeamsExportCancelledError, TeamsExportGraphError
+from mono365.teams.export.identity import validate_entra_object_id
 from mono365.teams.export.pagination import (
     initial_get_all_messages_url,
     validate_get_all_messages_next_link,
 )
+from mono365.teams.export.retry import sleep_with_cancel
 from mono365.teams.export.tokens import TeamsExportTokenProvider
 
 _logger = logging.getLogger(__name__)
@@ -45,6 +48,7 @@ class TeamsExportGraphClient:
         http: HttpTeamsExportSession | None = None,
         timeout: tuple[float, float] = (5.0, 120.0),
         max_retries: int = MAX_GRAPH_RETRIES,
+        max_retry_wait: float = MAX_RETRY_WAIT_SECONDS,
         sleep: Callable[[float], None] = time.sleep,
         page_top: int = GET_ALL_MESSAGES_MAX_TOP,
     ) -> None:
@@ -52,8 +56,10 @@ class TeamsExportGraphClient:
         self._http = http
         self._timeout = timeout
         self._max_retries = max_retries
+        self._max_retry_wait = max_retry_wait
         self._sleep = sleep
         self._page_top = min(max(1, page_top), GET_ALL_MESSAGES_MAX_TOP)
+        self._retry_wait_spent = 0.0
 
     def iter_message_pages(
         self,
@@ -65,30 +71,52 @@ class TeamsExportGraphClient:
         if self._http is None:
             raise TeamsExportGraphError("HTTP session is required.")
 
+        subject = validate_entra_object_id(user_id)
         url = initial_get_all_messages_url(
-            user_id,
+            subject,
             filter_expr=filter_expr,
             top=self._page_top,
         )
+        visited: set[str] = set()
         while url:
             if cancel_check and cancel_check():
                 raise TeamsExportCancelledError()
+            if url in visited:
+                raise TeamsExportGraphError(
+                    "Graph pagination repeated the same continuation link.",
+                    code="repeated_next_link",
+                )
+            visited.add(url)
             payload = self._get_json(url, cancel_check=cancel_check)
-            values = payload.get("value")
-            if isinstance(values, list):
-                page = tuple(item for item in values if isinstance(item, dict))
-                if page:
-                    yield page
+            page = self._parse_page(payload)
+            yield page
             next_link = payload.get("@odata.nextLink")
             if not isinstance(next_link, str) or not next_link.strip():
                 break
             try:
-                url = validate_get_all_messages_next_link(next_link.strip())
+                url = validate_get_all_messages_next_link(
+                    next_link.strip(),
+                    expected_user_id=subject,
+                )
             except ValueError as error:
                 raise TeamsExportGraphError(
                     "Graph returned an untrusted pagination link.",
                     code="invalid_next_link",
                 ) from error
+
+    def _parse_page(self, payload: dict[str, Any]) -> tuple[dict[str, Any], ...]:
+        if "value" not in payload:
+            raise TeamsExportGraphError(
+                "Graph response is missing a value collection.",
+                code="malformed_response",
+            )
+        values = payload["value"]
+        if not isinstance(values, list):
+            raise TeamsExportGraphError(
+                "Graph response value collection is invalid.",
+                code="malformed_response",
+            )
+        return tuple(item for item in values if isinstance(item, dict))
 
     def _get_json(
         self,
@@ -116,6 +144,7 @@ class TeamsExportGraphClient:
                     url,
                     headers=headers,
                     timeout=self._timeout,
+                    allow_redirects=False,
                 )
             except Exception as error:
                 raise TeamsExportGraphError(
@@ -144,23 +173,38 @@ class TeamsExportGraphClient:
                     )
                 return body
 
+            if status in {301, 302, 303, 307, 308}:
+                raise TeamsExportGraphError(
+                    "Graph attempted an HTTP redirect.",
+                    code="redirect_refused",
+                )
+
             if status == 401 and not refreshed:
                 token = self._tokens.acquire_token(force_refresh=True)
                 refreshed = True
                 continue
 
-            headers = getattr(response, "headers", None) or {}
-            retry_after = _parse_retry_after(headers.get("Retry-After"))
+            headers_map = getattr(response, "headers", None) or {}
+            retry_after = _parse_retry_after(headers_map.get("Retry-After"))
             if status in RETRY_HTTP_STATUSES and retries < self._max_retries:
                 retries += 1
-                delay = retry_after if retry_after is not None else float(retries)
-                self._sleep(delay)
+                requested = retry_after if retry_after is not None else float(retries)
+                if requested > self._max_retry_wait - self._retry_wait_spent:
+                    raise TeamsExportGraphError(
+                        "Graph throttling exceeded the allowed retry wait.",
+                        code="retry_budget_exceeded",
+                    )
+                budget = self._max_retry_wait - self._retry_wait_spent
+                slept = sleep_with_cancel(
+                    requested,
+                    budget_remaining=budget,
+                    cancel_check=cancel_check,
+                    sleep=self._sleep,
+                )
+                self._retry_wait_spent += slept
                 continue
 
-            text = ""
-            if hasattr(response, "text"):
-                text = (response.text or "")[:200]
             raise TeamsExportGraphError(
-                f"Graph request failed with HTTP {status}. {text}".strip(),
+                "Graph request failed.",
                 code="http_error",
             )
