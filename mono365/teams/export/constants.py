@@ -1,0 +1,28 @@
+"""Shared constants for Teams chat export."""
+
+from __future__ import annotations
+
+GRAPH_HOST = "graph.microsoft.com"
+GRAPH_V1_BASE = "https://graph.microsoft.com/v1.0"
+GET_ALL_MESSAGES_MAX_TOP = 50
+DEFAULT_ROLLING_DAYS = 30
+ROLLING_DAY_PRESETS = (7, 15, 30, 90, 180, 365)
+# Safety margin on Graph lastModifiedDateTime lower bound (clock skew / indexing).
+MODIFIED_LOWER_BOUND_SLACK = __import__("datetime").timedelta(hours=24)
+MAX_GRAPH_RETRIES = 5
+RETRY_HTTP_STATUSES = frozenset({429, 500, 502, 503, 504})
+
+EXPORT_DISCLAIMER = (
+    "This export is a point-in-time extract from Microsoft Graph. "
+    "It is not guaranteed to be complete, tamper-evident, or suitable "
+    "as a legal or compliance archive."
+)
+
+RAW_JSON_FILENAME = "messages.raw.json"
+MESSAGES_CSV_FILENAME = "messages.csv"
+CHAT_INDEX_CSV_FILENAME = "chat-index.csv"
+INDEX_HTML_FILENAME = "index.html"
+SUMMARY_JSON_FILENAME = "summary.json"
+CHATS_SUBDIR = "chats"
+ORPHANS_SUBDIR = "orphans"
+ORPHAN_TRANSCRIPT_FILENAME = "messages-without-chat.html"
