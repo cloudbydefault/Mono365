@@ -8,10 +8,11 @@ import re
 import shutil
 import stat
 import uuid
+from dataclasses import dataclass
 from pathlib import Path
 
 from mono365.teams.export.constants import TEMP_JSONL_SUBDIR, WINDOWS_RESERVED_NAMES
-from mono365.teams.export.errors import TeamsExportPathError
+from mono365.teams.export.errors import TeamsExportPathError, TeamsExportStagingError
 from mono365.teams.export.models import FrozenExportWindow, VerifiedExportUser
 
 _UNSAFE_SEGMENT = re.compile(r"[^\w.\-@]+", re.ASCII)
@@ -73,10 +74,20 @@ def finalize_staging_dir(staging: Path, exports_parent: Path, *, final_name: str
     destination = exports_parent / final_name
     if destination.exists():
         raise TeamsExportPathError("Export destination already exists.")
-    staging.rename(destination)
+    try:
+        staging.rename(destination)
+    except OSError as error:
+        raise TeamsExportPathError(
+            "Could not move staging export directory into place."
+        ) from error
     apply_restrictive_permissions(destination)
     marker = destination / ".export-complete"
-    marker.write_text("complete\n", encoding="utf-8")
+    try:
+        marker.write_text("complete\n", encoding="utf-8")
+    except OSError as error:
+        raise TeamsExportPathError(
+            "Export was moved but the completion marker could not be written."
+        ) from error
     return destination
 
 
@@ -107,9 +118,46 @@ def mark_staging_failed(staging: Path) -> None:
         apply_restrictive_permissions(staging)
 
 
-def destroy_staging_dir(staging: Path) -> None:
+@dataclass(frozen=True, slots=True)
+class StagingCleanupResult:
+    residual_paths: tuple[str, ...]
+
+
+def destroy_staging_dir(staging: Path) -> StagingCleanupResult:
+    """Remove staging workspace; return residual sensitive paths if cleanup fails."""
+
+    if not staging.exists():
+        return StagingCleanupResult(residual_paths=())
+    residual: list[str] = []
+
+    def _on_error(_func: object, path: str, _exc: object) -> None:
+        residual.append(path)
+
+    shutil.rmtree(staging, onerror=_on_error)
     if staging.exists():
-        shutil.rmtree(staging, ignore_errors=True)
+        residual.append(str(staging.resolve()))
+    return StagingCleanupResult(residual_paths=tuple(dict.fromkeys(residual)))
+
+
+def raise_if_staging_residual(
+    result: StagingCleanupResult,
+    *,
+    prior_error: Exception | None = None,
+) -> None:
+    if not result.residual_paths:
+        return
+    directory = str(Path(result.residual_paths[0]).parent)
+    detail = (
+        "Sensitive export staging files could not be fully removed. "
+        f"Residual files: {', '.join(result.residual_paths)} "
+        f"(directory: {directory})."
+    )
+    if prior_error is not None:
+        raise TeamsExportStagingError(
+            f"{prior_error}. {detail}",
+            residual_paths=result.residual_paths,
+        ) from prior_error
+    raise TeamsExportStagingError(detail, residual_paths=result.residual_paths)
 
 
 def _scope_label(window: FrozenExportWindow) -> str:

@@ -13,6 +13,8 @@ MAX_GRAPH_RETRIES = 5
 MAX_RETRY_WAIT_SECONDS = 30.0
 RETRY_HTTP_STATUSES = frozenset({429, 500, 502, 503, 504})
 MAX_OPEN_CHAT_JSONL = 32
+# Per-conversation safety bound (messages retained in a single chat sink).
+MAX_MESSAGES_PER_CONVERSATION = 2_000_000
 TEMP_JSONL_SUBDIR = "_jsonl"
 WINDOWS_RESERVED_NAMES = frozenset(
     {

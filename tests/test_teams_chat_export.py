@@ -230,7 +230,8 @@ def test_orchestrator_end_to_end_with_formats(tmp_path: Path) -> None:
     ]
     http = _FakeHttp([(200, {"value": messages}, {})])
     orchestrator = TeamsChatExportOrchestrator(
-        TeamsExportGraphClient(_FakeTokenProvider(), http=http)
+        TeamsExportGraphClient(_FakeTokenProvider(), http=http),
+        local_timezone="UTC",
     )
     request = TeamsExportRequest(
         user=_user(),
@@ -267,7 +268,7 @@ def test_cancellation_marks_staging(tmp_path: Path) -> None:
     long_pages = [{"value": [_message(msg_id="m", chat_id="c", created="2026-06-10T10:00:00Z")]}] * 3
     http = _FakeHttp([(200, p, {}) for p in long_pages])
     client = TeamsExportGraphClient(_FakeTokenProvider(), http=http)
-    orchestrator = TeamsChatExportOrchestrator(client)
+    orchestrator = TeamsChatExportOrchestrator(client, local_timezone="UTC")
     request = TeamsExportRequest(
         user=_user(),
         authorization=_auth(),
@@ -290,7 +291,8 @@ def test_cancellation_marks_staging(tmp_path: Path) -> None:
 
 def test_not_authorized_and_tenant_mismatch() -> None:
     orchestrator = TeamsChatExportOrchestrator(
-        TeamsExportGraphClient(_FakeTokenProvider(), http=_FakeHttp([]))
+        TeamsExportGraphClient(_FakeTokenProvider(), http=_FakeHttp([])),
+        local_timezone="UTC",
     )
     with pytest.raises(TeamsExportNotAuthorizedError):
         orchestrator.run(
@@ -363,7 +365,8 @@ def test_invalid_next_link_fails_export(tmp_path: Path) -> None:
     }
     http = _FakeHttp([(200, payload, {})])
     orchestrator = TeamsChatExportOrchestrator(
-        TeamsExportGraphClient(_FakeTokenProvider(), http=http)
+        TeamsExportGraphClient(_FakeTokenProvider(), http=http),
+        local_timezone="UTC",
     )
     result = orchestrator.run(
         TeamsExportRequest(
@@ -383,7 +386,8 @@ def test_http_failure_partial_status(tmp_path: Path) -> None:
             _FakeTokenProvider(),
             http=http,
             max_retries=0,
-        )
+        ),
+        local_timezone="UTC",
     )
     with pytest.raises(TeamsExportGraphError):
         list(

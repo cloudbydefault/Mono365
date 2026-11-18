@@ -30,6 +30,7 @@ from mono365.teams.export.graph_client import TeamsExportGraphClient
 from mono365.teams.export.identity import validate_entra_object_id
 from mono365.teams.export.message_window import MessageSkipReason, classify_message_for_window
 from mono365.teams.export.models import (
+    ExportDateRangeKind,
     ExportOutputFormat,
     FrozenExportWindow,
     TeamsExportAuthorization,
@@ -43,6 +44,7 @@ from mono365.teams.export.paths import (
     build_export_directory_name,
     destroy_staging_dir,
     finalize_staging_dir,
+    raise_if_staging_residual,
     mark_staging_cancelled,
     mark_staging_failed,
     prepare_staging_workspace,
@@ -90,7 +92,11 @@ class TeamsChatExportOrchestrator:
     ) -> TeamsExportResult:
         self._validate_request(request)
         user_id = validate_entra_object_id(request.user.object_id)
-        tz = resolve_operator_timezone(self.local_timezone)
+        calendar_bound = request.date_spec.kind is ExportDateRangeKind.CUSTOM_DATES
+        tz = resolve_operator_timezone(
+            self.local_timezone,
+            require_for_calendar=calendar_bound,
+        )
         window = freeze_export_window(
             request.date_spec,
             frozen_at=frozen_at,
@@ -241,7 +247,20 @@ class TeamsChatExportOrchestrator:
             self._safe_close_writers(raw_writer, csv_writer, chat_pool, orphan_inv)
             mark_staging_cancelled(staging)
             remove_temp_jsonl(staging)
-            destroy_staging_dir(staging)
+            cleanup = destroy_staging_dir(staging)
+            try:
+                raise_if_staging_residual(cleanup, prior_error=error)
+            except TeamsExportError as staging_error:
+                return TeamsExportResult(
+                    status=TeamsExportStatus.CANCELLED,
+                    staging_dir=Path(cleanup.residual_paths[0]).parent
+                    if cleanup.residual_paths
+                    else None,
+                    final_dir=None,
+                    window=window,
+                    progress=progress,
+                    message=staging_error.message,
+                )
             return TeamsExportResult(
                 status=TeamsExportStatus.CANCELLED,
                 staging_dir=None,
@@ -254,7 +273,24 @@ class TeamsChatExportOrchestrator:
             self._safe_close_writers(raw_writer, csv_writer, chat_pool, orphan_inv)
             mark_staging_failed(staging)
             remove_temp_jsonl(staging)
-            destroy_staging_dir(staging)
+            cleanup = destroy_staging_dir(staging)
+            try:
+                raise_if_staging_residual(cleanup, prior_error=error)
+            except TeamsExportError as staging_error:
+                if isinstance(error, TeamsExportError):
+                    reason = f"{error.message} {staging_error.message}"
+                else:
+                    reason = staging_error.message
+                return TeamsExportResult(
+                    status=TeamsExportStatus.FAILED,
+                    staging_dir=Path(cleanup.residual_paths[0]).parent
+                    if cleanup.residual_paths
+                    else None,
+                    final_dir=None,
+                    window=window,
+                    progress=progress,
+                    message=reason,
+                )
             if isinstance(error, TeamsExportError):
                 reason = error.message
             else:

@@ -107,7 +107,8 @@ def test_csv_exports_full_body_not_truncated(tmp_path: Path) -> None:
         ]
     )
     orchestrator = TeamsChatExportOrchestrator(
-        TeamsExportGraphClient(_FakeTokenProvider(), http=http)
+        TeamsExportGraphClient(_FakeTokenProvider(), http=http),
+        local_timezone="UTC",
     )
     result = orchestrator.run(
         TeamsExportRequest(
@@ -270,7 +271,8 @@ def test_cancellation_during_retry_backoff() -> None:
 def test_writer_close_failure_not_complete(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     http = _FakeHttp([(200, {"value": [_message()]}, {})])
     orchestrator = TeamsChatExportOrchestrator(
-        TeamsExportGraphClient(_FakeTokenProvider(), http=http)
+        TeamsExportGraphClient(_FakeTokenProvider(), http=http),
+        local_timezone="UTC",
     )
 
     from mono365.teams.export.writers import json_writer
@@ -297,7 +299,8 @@ def test_writer_close_failure_not_complete(tmp_path: Path, monkeypatch: pytest.M
 def test_html_only_export_without_raw_jsonl(tmp_path: Path) -> None:
     http = _FakeHttp([(200, {"value": [_message()]}, {})])
     orchestrator = TeamsChatExportOrchestrator(
-        TeamsExportGraphClient(_FakeTokenProvider(), http=http)
+        TeamsExportGraphClient(_FakeTokenProvider(), http=http),
+        local_timezone="UTC",
     )
     result = orchestrator.run(
         TeamsExportRequest(

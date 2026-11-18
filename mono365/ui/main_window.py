@@ -177,6 +177,11 @@ class MainWindow(QMainWindow):
         self._deployment_store = deployment_store or DeploymentConfigStore(
             self._paths.deployment_file
         )
+        from mono365.core.teams_export_deployment import TeamsExportDeploymentConfigStore
+
+        self._teams_export_store = TeamsExportDeploymentConfigStore(
+            self._paths.teams_export_deployment_file
+        )
         self._settings = settings or self._load_settings()
         self._deployment = self._load_deployment()
         self._targets = TargetSelectionStore()
@@ -1080,9 +1085,14 @@ class MainWindow(QMainWindow):
 
     def _open_deployment_setup(self, _checked: bool = False) -> None:
         connected = self._graph_controller.service.connection.session is not None
+        try:
+            teams_export_config = self._teams_export_store.load()
+        except RuntimeError:
+            teams_export_config = None
         dialog = DeploymentSetupDialog(
             self._deployment,
             self,
+            teams_export_config=teams_export_config,
             graph_connected=connected,
         )
         dialog.reconnect_requested.connect(self._handle_deployment_reconnect)
@@ -1098,6 +1108,15 @@ class MainWindow(QMainWindow):
                 f"Could not save deployment configuration: {error}"
             )
             return
+        export_config = dialog.teams_export_config
+        if export_config is not None:
+            try:
+                self._teams_export_store.save(export_config)
+            except OSError as error:
+                self._settings_view.graph_status.setText(
+                    f"Could not save Teams export configuration: {error}"
+                )
+                return
         self._apply_deployment(deployment)
         self._exchange_controller.disconnect_exchange()
 

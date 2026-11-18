@@ -116,7 +116,15 @@ class TeamsExportGraphClient:
                 "Graph response value collection is invalid.",
                 code="malformed_response",
             )
-        return tuple(item for item in values if isinstance(item, dict))
+        items: list[dict[str, Any]] = []
+        for index, item in enumerate(values):
+            if not isinstance(item, dict):
+                raise TeamsExportGraphError(
+                    f"Graph returned an invalid message entry at index {index}.",
+                    code="malformed_response",
+                )
+            items.append(item)
+        return tuple(items)
 
     def _get_json(
         self,

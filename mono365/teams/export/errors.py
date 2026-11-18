@@ -37,3 +37,20 @@ class TeamsExportPathError(TeamsExportError):
 class TeamsExportGraphError(TeamsExportError):
     def __init__(self, message: str, *, code: str = "graph_error") -> None:
         super().__init__(message, code=code)
+
+
+class TeamsExportAuthError(TeamsExportError):
+    def __init__(self, message: str, *, code: str = "auth_failed") -> None:
+        super().__init__(message, code=code)
+
+
+class TeamsExportStagingError(TeamsExportError):
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str = "staging_cleanup_failed",
+        residual_paths: tuple[str, ...] = (),
+    ) -> None:
+        super().__init__(message, code=code)
+        self.residual_paths = residual_paths

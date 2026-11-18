@@ -6,6 +6,7 @@ from collections.abc import Callable
 
 from PyQt6.QtCore import QObject, QRunnable, Qt, QThreadPool, pyqtSignal
 from PyQt6.QtWidgets import (
+    QCheckBox,
     QDialog,
     QDialogButtonBox,
     QHBoxLayout,
@@ -18,9 +19,12 @@ from PyQt6.QtWidgets import (
 )
 
 from mono365.core.deployment import DeploymentConfig
+from mono365.core.teams_export_deployment import TeamsExportDeploymentConfig
 from mono365.deployment.errors import DeploymentError
 from mono365.deployment.models import DeploymentReadiness, ReadinessState
 from mono365.deployment.permission_catalog import LOCALHOST_REDIRECT_URI
+from mono365.deployment.application_permissions import TEAMS_EXPORT_APPLICATION_ACCESS_NOTE
+from mono365.deployment.models import TeamsExportReadiness
 from mono365.deployment.service import (
     ADMIN_CONSENT_ALREADY_COMPLETE,
     ADMIN_CONSENT_VERIFIED,
@@ -29,10 +33,15 @@ from mono365.deployment.service import (
     DeploymentAssistantService,
     readiness_from_inspect,
 )
+from mono365.teams.export.auth.probe import probe_client_credentials
+from mono365.teams.export.deployment_service import TeamsExportAssistantService
 from mono365.ui.deployment_review import DeploymentReviewDialog
+from mono365.ui.teams_export_client_secret_dialog import TeamsExportClientSecretDialog
 
 CONFIGURE_CONFIRMATION = "CONFIGURE APP"
 CONSENT_CONFIRMATION = "GRANT CONSENT"
+EXPORT_CONFIGURE_CONFIRMATION = "CONFIGURE EXPORT APP"
+EXPORT_CONSENT_CONFIRMATION = "GRANT APPLICATION CONSENT"
 
 
 class _AssistantSignals(QObject):
@@ -64,6 +73,8 @@ class DeploymentSetupDialog(QDialog):
         parent=None,
         *,
         assistant: DeploymentAssistantService | None = None,
+        teams_export_assistant: TeamsExportAssistantService | None = None,
+        teams_export_config: TeamsExportDeploymentConfig | None = None,
         synchronous: bool = False,
         thread_pool: QThreadPool | None = None,
         graph_connected: bool = False,
@@ -72,6 +83,10 @@ class DeploymentSetupDialog(QDialog):
         self.setWindowTitle("Deployment Setup")
         self.resize(560, 720)
         self._assistant = assistant or DeploymentAssistantService()
+        self._teams_export_assistant = (
+            teams_export_assistant or TeamsExportAssistantService()
+        )
+        self._teams_export_readiness: TeamsExportReadiness | None = None
         self._synchronous = synchronous
         self._thread_pool = thread_pool or QThreadPool.globalInstance()
         self._workers: set[_AssistantWorker] = set()
@@ -157,8 +172,57 @@ class DeploymentSetupDialog(QDialog):
         layout.addLayout(actions)
         layout.addWidget(self.reconnect_button)
         layout.addWidget(self.details, 1)
+
+        export_title = QLabel("Teams Chat Export (optional)")
+        export_title.setObjectName("PanelTitle")
+        export_hint = QLabel(
+            "Separate confidential application with Chat.Read.All application permission. "
+            "Tenant is inherited from deployment above. Client secrets are never stored."
+        )
+        export_hint.setWordWrap(True)
+        export_hint.setObjectName("Muted")
+        self.export_enabled = QCheckBox("Enable Teams Chat Export capability")
+        self.export_client_id = QLineEdit()
+        self.export_client_id.setPlaceholderText("Teams Export application client ID (GUID)")
+        self.export_status = QLabel("Teams export — disabled")
+        self.export_status.setWordWrap(True)
+        self.export_app_status = QLabel("Application registration")
+        self.export_tenant_status = QLabel("Tenant inheritance")
+        self.export_permission_status = QLabel("Chat.Read.All (application)")
+        self.export_consent_status = QLabel("Admin consent (application)")
+        self.export_auth_status = QLabel("Authentication test")
+        self.export_details = QPlainTextEdit()
+        self.export_details.setReadOnly(True)
+        self.export_details.setMaximumHeight(96)
+        self.export_details.setPlaceholderText(TEAMS_EXPORT_APPLICATION_ACCESS_NOTE)
+        export_actions = QHBoxLayout()
+        self.export_check_button = QPushButton("Check Teams export…")
+        self.export_configure_button = QPushButton("Configure Chat.Read.All…")
+        self.export_consent_button = QPushButton("Grant application consent…")
+        self.export_auth_button = QPushButton("Test authentication…")
+        export_actions.addWidget(self.export_check_button)
+        export_actions.addWidget(self.export_configure_button)
+        export_actions.addWidget(self.export_consent_button)
+        export_actions.addWidget(self.export_auth_button)
+        layout.addWidget(export_title)
+        layout.addWidget(export_hint)
+        layout.addWidget(self.export_enabled)
+        layout.addWidget(self.export_client_id)
+        layout.addWidget(self.export_status)
+        layout.addWidget(self.export_app_status)
+        layout.addWidget(self.export_tenant_status)
+        layout.addWidget(self.export_permission_status)
+        layout.addWidget(self.export_consent_status)
+        layout.addWidget(self.export_auth_status)
+        layout.addLayout(export_actions)
+        layout.addWidget(self.export_details)
         layout.addWidget(buttons)
         self._result: DeploymentConfig | None = None
+        self._teams_export_result: TeamsExportDeploymentConfig | None = None
+        if teams_export_config is not None:
+            self.export_enabled.setChecked(teams_export_config.enabled)
+            if teams_export_config.application_client_id:
+                self.export_client_id.setText(teams_export_config.application_client_id)
         self.check_button.clicked.connect(self._on_check)
         self.configure_button.clicked.connect(self._on_configure)
         self.consent_button.clicked.connect(self._on_consent)
@@ -166,11 +230,25 @@ class DeploymentSetupDialog(QDialog):
         self._review_handler: Callable[..., bool] | None = None
         self.tenant_id.textChanged.connect(self._refresh_action_enabled)
         self.client_id.textChanged.connect(self._refresh_action_enabled)
+        self.export_enabled.toggled.connect(self._refresh_action_enabled)
+        self.export_client_id.textChanged.connect(self._refresh_action_enabled)
+        self.export_check_button.clicked.connect(self._on_export_check)
+        self.export_configure_button.clicked.connect(self._on_export_configure)
+        self.export_consent_button.clicked.connect(self._on_export_consent)
+        self.export_auth_button.clicked.connect(self._on_export_auth_test)
         self._refresh_action_enabled()
 
     @property
     def deployment(self) -> DeploymentConfig | None:
         return self._result
+
+    @property
+    def teams_export_config(self) -> TeamsExportDeploymentConfig | None:
+        return self._teams_export_result
+
+    @property
+    def teams_export_readiness(self) -> TeamsExportReadiness | None:
+        return self._teams_export_readiness
 
     @property
     def readiness(self) -> DeploymentReadiness | None:
@@ -192,6 +270,25 @@ class DeploymentSetupDialog(QDialog):
         self.check_button.setEnabled(enabled)
         self.configure_button.setEnabled(enabled)
         self.consent_button.setEnabled(enabled)
+        export_on = self.export_enabled.isChecked()
+        export_enabled = configured and not self._busy
+        self.export_check_button.setEnabled(export_enabled and export_on)
+        self.export_configure_button.setEnabled(export_enabled and export_on)
+        self.export_consent_button.setEnabled(export_enabled and export_on)
+        self.export_auth_button.setEnabled(
+            export_enabled and export_on and bool(self.export_client_id.text().strip())
+        )
+        self.export_client_id.setEnabled(export_on)
+
+    def _current_teams_export_config(self) -> TeamsExportDeploymentConfig:
+        client = self.export_client_id.text().strip() or None
+        try:
+            return TeamsExportDeploymentConfig(
+                enabled=self.export_enabled.isChecked(),
+                application_client_id=client,
+            )
+        except ValueError:
+            return TeamsExportDeploymentConfig(enabled=self.export_enabled.isChecked())
 
     def _save(self) -> None:
         try:
@@ -200,6 +297,11 @@ class DeploymentSetupDialog(QDialog):
                 client_id=self.client_id.text().strip(),
                 organization_name=self.organization_name.text().strip() or None,
             )
+        except ValueError as error:
+            self.feedback.setText(str(error))
+            return
+        try:
+            self._teams_export_result = self._current_teams_export_config()
         except ValueError as error:
             self.feedback.setText(str(error))
             return
@@ -394,6 +496,15 @@ class DeploymentSetupDialog(QDialog):
                     self.consent_status.setText(
                         f"Admin consent           {value.consent_count} / {value.consent_total}  ✓ verified"
                     )
+        elif isinstance(value, TeamsExportReadiness):
+            self._render_teams_export_readiness(value)
+            self.export_status.setText(value.operator_message)
+        elif isinstance(value, tuple) and len(value) == 2:
+            readiness, detail = value
+            if isinstance(readiness, TeamsExportReadiness):
+                self._render_teams_export_readiness(readiness)
+                self.export_status.setText(detail)
+                self.export_auth_status.setText(f"Authentication test     {detail}")
         else:
             self.feedback.setText(str(value))
 
@@ -482,3 +593,206 @@ class DeploymentSetupDialog(QDialog):
             self.reconnect_button.setEnabled(True)
             if RECONNECT_MESSAGE not in (self.feedback.text() or ""):
                 self.feedback.setText(readiness.operator_message)
+
+    def _on_export_check(self) -> None:
+        deployment = self._current_deployment()
+        if deployment is None:
+            return
+        export_config = self._current_teams_export_config()
+        self._run(
+            "export_check",
+            lambda: self._teams_export_assistant.inspect(deployment, export_config),
+        )
+
+    def _on_export_configure(self) -> None:
+        deployment = self._current_deployment()
+        if deployment is None:
+            return
+        export_config = self._current_teams_export_config()
+        client_id = export_config.application_client_id
+        if not client_id:
+            self.export_status.setText("Enter the Teams Export application client ID.")
+            return
+        try:
+            inspect_payload = self._teams_export_assistant.runner.inspect(
+                expected_tenant_id=deployment.tenant_id,
+                client_id=client_id,
+            )
+        except DeploymentError as error:
+            self._show_export_error(str(error))
+            return
+        readiness = self._teams_export_assistant.inspect(deployment, export_config)
+        self._render_teams_export_readiness(readiness)
+        plan = self._teams_export_assistant.plan_configure_app_role(
+            readiness, inspect_payload, deployment
+        )
+        if plan.no_changes_required:
+            self.export_status.setText(NO_CHANGES_REQUIRED)
+            return
+        body = "\n".join(
+            [
+                TEAMS_EXPORT_APPLICATION_ACCESS_NOTE,
+                "",
+                f"Application: {readiness.app_display_name or client_id}",
+                "Add Microsoft Graph application permission:",
+                *plan.missing_roles,
+                "",
+                "This does not modify the Mono365 public desktop client.",
+            ]
+        )
+        if not self._confirm_review(
+            title="Configure Teams Export application permission",
+            headline="Review application permission changes before continuing.",
+            body=body,
+            token=EXPORT_CONFIGURE_CONFIRMATION,
+            warning=True,
+        ):
+            return
+        self._run(
+            "export_configure",
+            lambda: self._teams_export_assistant.configure_app_role(
+                deployment,
+                export_config,
+                inspect_payload=inspect_payload,
+            ),
+        )
+
+    def _on_export_consent(self) -> None:
+        deployment = self._current_deployment()
+        if deployment is None:
+            return
+        export_config = self._current_teams_export_config()
+        client_id = export_config.application_client_id
+        if not client_id:
+            self.export_status.setText("Enter the Teams Export application client ID.")
+            return
+        try:
+            inspect_payload = self._teams_export_assistant.runner.inspect(
+                expected_tenant_id=deployment.tenant_id,
+                client_id=client_id,
+            )
+        except DeploymentError as error:
+            self._show_export_error(str(error))
+            return
+        readiness = self._teams_export_assistant.inspect(deployment, export_config)
+        self._render_teams_export_readiness(readiness)
+        plan = self._teams_export_assistant.plan_app_role_consent(readiness, inspect_payload)
+        if plan.already_complete:
+            self.export_status.setText(ADMIN_CONSENT_ALREADY_COMPLETE)
+            return
+        body = "\n".join(
+            [
+                TEAMS_EXPORT_APPLICATION_ACCESS_NOTE,
+                "",
+                "This grants tenant-wide application consent for Chat.Read.All.",
+                *plan.missing_roles,
+                "",
+                "Delegated Mono365 consent is unchanged.",
+            ]
+        )
+        if not self._confirm_review(
+            title="Grant Teams Export application consent",
+            headline="This grants tenant-wide Chat.Read.All application access.",
+            body=body,
+            token=EXPORT_CONSENT_CONFIRMATION,
+            warning=True,
+        ):
+            return
+        self._run(
+            "export_consent",
+            lambda: self._teams_export_assistant.grant_app_role_consent(
+                deployment,
+                export_config,
+                inspect_payload=inspect_payload,
+            ),
+        )
+
+    def _on_export_auth_test(self) -> None:
+        deployment = self._current_deployment()
+        if deployment is None:
+            return
+        export_config = self._current_teams_export_config()
+        client_id = export_config.application_client_id
+        if not client_id:
+            return
+        dialog = TeamsExportClientSecretDialog(parent=self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        secret = dialog.client_secret
+        if not secret:
+            return
+
+        def _probe() -> tuple[TeamsExportReadiness, str]:
+            try:
+                result = probe_client_credentials(
+                    tenant_id=deployment.tenant_id,
+                    client_id=client_id,
+                    client_secret=secret,
+                    expected_tenant_id=deployment.tenant_id,
+                )
+            finally:
+                secret_container = secret
+                del secret_container
+            readiness = self._teams_export_assistant.inspect(deployment, export_config)
+            updated = TeamsExportReadiness(
+                state=readiness.state,
+                enabled=readiness.enabled,
+                expected_tenant_id=readiness.expected_tenant_id,
+                export_client_id=readiness.export_client_id,
+                authenticated_tenant_id=readiness.authenticated_tenant_id,
+                account=readiness.account,
+                app_found=readiness.app_found,
+                app_display_name=readiness.app_display_name,
+                application_object_id=readiness.application_object_id,
+                service_principal_present=readiness.service_principal_present,
+                tenant_matches=readiness.tenant_matches,
+                missing_app_roles=readiness.missing_app_roles,
+                missing_app_role_consent=readiness.missing_app_role_consent,
+                auth_test_status=result.detail,
+                operator_message=result.detail,
+                details=readiness.details,
+            )
+            return updated, result.detail
+
+        self._run("export_auth", _probe)
+
+    def _show_export_error(self, message: str) -> None:
+        self.export_status.setText(message)
+
+    def _render_teams_export_readiness(self, readiness: TeamsExportReadiness) -> None:
+        self._teams_export_readiness = readiness
+        if not readiness.enabled:
+            self.export_status.setText("Teams export — disabled")
+            self.export_app_status.setText("Application registration    —")
+            self.export_tenant_status.setText(
+                f"Tenant inheritance        ✓ {readiness.expected_tenant_id}"
+            )
+            self.export_permission_status.setText("Chat.Read.All             —")
+            self.export_consent_status.setText("Admin consent             —")
+            self.export_auth_status.setText("Authentication test       —")
+            self.export_details.setPlainText("\n".join(readiness.details))
+            return
+        mark = readiness.state.value.title()
+        self.export_status.setText(f"Teams export — {mark}")
+        self.export_app_status.setText(
+            "Application registration  "
+            + (
+                f"✓ {readiness.app_display_name}"
+                if readiness.app_found
+                else "✗ Missing"
+            )
+        )
+        self.export_tenant_status.setText(
+            "Tenant inheritance        ✓ Same as deployment"
+            if readiness.tenant_matches
+            else "Tenant inheritance        ✗ Wrong tenant"
+        )
+        missing_roles = ", ".join(readiness.missing_app_roles) or "✓"
+        missing_consent = ", ".join(readiness.missing_app_role_consent) or "✓"
+        self.export_permission_status.setText(
+            f"Chat.Read.All             {missing_roles}"
+        )
+        self.export_consent_status.setText(f"Admin consent             {missing_consent}")
+        auth_line = readiness.auth_test_status or "Not tested"
+        self.export_auth_status.setText(f"Authentication test       {auth_line}")
+        self.export_details.setPlainText("\n".join(readiness.details))

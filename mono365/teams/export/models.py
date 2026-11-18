@@ -56,6 +56,15 @@ class TeamsExportAuthorization:
 
     tenant_id: str
     authorized: bool = False
+    deployment_client_id: str | None = None
+    export_app_client_id: str | None = None
+    graph_session_generation: int | None = None
+    operator_object_id: str | None = None
+
+    def invalidate_fields(self) -> TeamsExportAuthorization:
+        from dataclasses import replace
+
+        return replace(self, authorized=False)
 
 
 @dataclass(frozen=True, slots=True)

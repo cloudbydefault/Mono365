@@ -21,6 +21,9 @@ BOOTSTRAP_SCOPE_DIRECTORY_READ_ALL = "Directory.Read.All"
 BOOTSTRAP_SCOPE_DELEGATED_PERMISSION_GRANT_READWRITE_ALL = (
     "DelegatedPermissionGrant.ReadWrite.All"
 )
+BOOTSTRAP_SCOPE_APP_ROLE_ASSIGNMENT_READWRITE_ALL = (
+    "AppRoleAssignment.ReadWrite.All"
+)
 BOOTSTRAP_MANAGEMENT_SCOPES = (
     BOOTSTRAP_SCOPE_APPLICATION_READ_ALL,
     BOOTSTRAP_SCOPE_APPLICATION_READWRITE_ALL,
@@ -50,6 +53,14 @@ def bootstrap_scopes_for_operation(
     if operation == "grant_consent":
         scopes = [
             BOOTSTRAP_SCOPE_DELEGATED_PERMISSION_GRANT_READWRITE_ALL,
+            BOOTSTRAP_SCOPE_APPLICATION_READ_ALL,
+        ]
+        if create_service_principal:
+            scopes.append(BOOTSTRAP_SCOPE_APPLICATION_READWRITE_ALL)
+        return tuple(scopes)
+    if operation == "grant_app_role":
+        scopes = [
+            BOOTSTRAP_SCOPE_APP_ROLE_ASSIGNMENT_READWRITE_ALL,
             BOOTSTRAP_SCOPE_APPLICATION_READ_ALL,
         ]
         if create_service_principal:

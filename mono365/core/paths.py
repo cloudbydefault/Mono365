@@ -43,6 +43,10 @@ class AppPaths:
         return self.root / "deployment.json"
 
     @property
+    def teams_export_deployment_file(self) -> Path:
+        return self.config / "teams_export_deployment.json"
+
+    @property
     def activity_audit_file(self) -> Path:
         return self.config / "activity_audit.jsonl"
 

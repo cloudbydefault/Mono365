@@ -8,7 +8,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from mono365.teams.export.constants import MAX_OPEN_CHAT_JSONL
+from mono365.teams.export.constants import MAX_MESSAGES_PER_CONVERSATION, MAX_OPEN_CHAT_JSONL
+from mono365.teams.export.errors import TeamsExportError
 from mono365.teams.export.writers.json_writer import ChatJsonlWriter
 
 
@@ -67,6 +68,11 @@ class BoundedChatSinkPool:
             path = self._jsonl_root / f"{_file_key(chat_id)}.jsonl"
             item = ChatInventory(chat_id=chat_id, jsonl_path=path)
             self._inventory[chat_id] = item
+        if item.message_count >= MAX_MESSAGES_PER_CONVERSATION:
+            raise TeamsExportError(
+                "Conversation exceeded the per-chat message safety limit.",
+                code="conversation_limit",
+            )
         writer = self._open.get(chat_id)
         if writer is None:
             writer = ChatJsonlWriter(item.jsonl_path)
