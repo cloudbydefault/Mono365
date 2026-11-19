@@ -284,6 +284,9 @@ def test_authorization_invalidated_on_session_generation() -> None:
             mail=None,
         ),
     )
+    from mono365.teams.export.date_range import freeze_export_window
+
+    date_spec = TeamsExportDateSpec(kind=ExportDateRangeKind.LAST_30)
     request = TeamsExportRequest(
         user=VerifiedExportUser(
             object_id=USER_ID,
@@ -291,8 +294,9 @@ def test_authorization_invalidated_on_session_generation() -> None:
             tenant_id=TENANT,
         ),
         authorization=TeamsExportAuthorization(tenant_id=TENANT, authorized=False),
-        date_spec=TeamsExportDateSpec(kind=ExportDateRangeKind.LAST_30),
+        date_spec=date_spec,
         output_formats=frozenset({ExportOutputFormat.MESSAGES_CSV}),
+        frozen_window=freeze_export_window(date_spec, local_tz="UTC"),
     )
     provider = TeamsExportProviderIdentity(TENANT, EXPORT_CLIENT)
     snapshot = build_confirmed_snapshot(

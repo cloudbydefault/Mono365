@@ -19,6 +19,7 @@ from mono365.ui.views.resolve_devices import ResolveDevicesView
 from mono365.ui.views.resolve_upns import ResolveUpnsView
 from mono365.ui.views.tap_management import TapManagementView
 from mono365.ui.views.tap_revoke import TapRevokeView
+from mono365.ui.views.teams_chat_export import TeamsChatExportView
 from mono365.ui.widgets import ActionCard, PageHeader
 
 
@@ -29,6 +30,7 @@ class ToolsHubPage(QWidget):
     resolve_devices_requested = pyqtSignal()
     revoke_tap_requested = pyqtSignal()
     tap_management_requested = pyqtSignal()
+    export_teams_chats_requested = pyqtSignal()
 
     def __init__(self) -> None:
         super().__init__()
@@ -83,6 +85,14 @@ class ToolsHubPage(QWidget):
             accent=COLORS["accent"],
         )
         self.tap_management_card.clicked.connect(self.tap_management_requested.emit)
+        self.export_teams_chats_card = ActionCard(
+            "Export Teams Chats",
+            "Export a selected user's available Microsoft Teams conversations "
+            "with configurable date ranges.",
+            icon_name="envelope-simple",
+            accent=COLORS["teal"],
+        )
+        self.export_teams_chats_card.clicked.connect(self.export_teams_chats_requested.emit)
         grid = QGridLayout()
         grid.setSpacing(12)
         grid.setColumnStretch(0, 1)
@@ -93,6 +103,7 @@ class ToolsHubPage(QWidget):
         grid.addWidget(self.compare_roles_card, 1, 1)
         grid.addWidget(self.revoke_tap_card, 2, 1)
         grid.addWidget(self.tap_management_card, 2, 0)
+        grid.addWidget(self.export_teams_chats_card, 3, 0)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 22, 24, 24)
         layout.setSpacing(12)
@@ -118,6 +129,7 @@ class ToolsView(QWidget):
         self.compare_entra_roles_view = CompareEntraRolesView()
         self.tap_revoke_view = TapRevokeView()
         self.tap_management_view = TapManagementView()
+        self.teams_chat_export_view = TeamsChatExportView()
         self._stack.addWidget(self._hub)
         self._stack.addWidget(self.resolve_upns_view)
         self._stack.addWidget(self.resolve_devices_view)
@@ -125,10 +137,12 @@ class ToolsView(QWidget):
         self._stack.addWidget(self.compare_entra_roles_view)
         self._stack.addWidget(self.tap_revoke_view)
         self._stack.addWidget(self.tap_management_view)
+        self._stack.addWidget(self.teams_chat_export_view)
         self._hub.resolve_upns_requested.connect(self.open_resolve_upns)
         self._hub.resolve_devices_requested.connect(self.open_resolve_devices)
         self._hub.revoke_tap_requested.connect(self.open_revoke_tap)
         self._hub.tap_management_requested.connect(self.open_tap_management)
+        self._hub.export_teams_chats_requested.connect(self.open_teams_chat_export)
         self._hub.compare_groups_requested.connect(
             lambda: self._show_page(self.compare_groups_view)
         )
@@ -139,6 +153,7 @@ class ToolsView(QWidget):
         self.compare_entra_roles_view.back_requested.connect(self._show_hub)
         self.tap_revoke_view.back_requested.connect(self._show_hub)
         self.tap_management_view.back_requested.connect(self._show_hub)
+        self.teams_chat_export_view.back_requested.connect(self._show_hub)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self._stack)
@@ -157,6 +172,8 @@ class ToolsView(QWidget):
             return "Revoke TAP"
         if current is self.tap_management_view:
             return "TAP Management"
+        if current is self.teams_chat_export_view:
+            return "Export Teams Chats"
         return ""
 
     def set_leave_resolve_upns_hook(self, hook: Callable[[], None] | None) -> None:
@@ -205,3 +222,6 @@ class ToolsView(QWidget):
 
     def open_tap_management(self) -> None:
         self._show_page(self.tap_management_view)
+
+    def open_teams_chat_export(self) -> None:
+        self._show_page(self.teams_chat_export_view)

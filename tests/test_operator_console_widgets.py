@@ -257,6 +257,7 @@ def test_exchange_and_tools_hubs_use_action_cards(qapp) -> None:
         "Compare Entra Roles",
         "Revoke Temporary Access Pass",
         "TAP Management",
+        "Export Teams Chats",
     ]
     exchange.close()
     tools.close()

@@ -27,6 +27,19 @@ class TeamsExportProviderIdentity:
 AppFactory = Callable[..., Any]
 
 
+class TimeoutRequestsSession(requests.Session):
+    """Requests session that applies a default timeout to every call."""
+
+    def __init__(self, timeout_s: float) -> None:
+        super().__init__()
+        self._default_timeout = timeout_s
+
+    def request(self, method: str, url: str, **kwargs: Any) -> requests.Response:
+        if "timeout" not in kwargs:
+            kwargs["timeout"] = self._default_timeout
+        return super().request(method, url, **kwargs)
+
+
 class TeamsExportClientCredentialsProvider:
     """MSAL client credentials with in-process token cache; never logs secrets."""
 
@@ -45,7 +58,7 @@ class TeamsExportClientCredentialsProvider:
         self._app_factory = app_factory
         self._acquire_timeout_s = acquire_timeout_s
         self._application: Any | None = None
-        self._http_client: requests.Session | None = None
+        self._http_client: TimeoutRequestsSession | None = None
         self._disposed = False
         _disable_msal_pii_logging()
 
@@ -65,14 +78,18 @@ class TeamsExportClientCredentialsProvider:
         self._assert_active()
         configure_native_tls_trust()
         _disable_msal_pii_logging()
-        if force_refresh:
-            self._clear_msal_cache()
         app = self._application_instance()
+        if force_refresh:
+            remover = getattr(app, "remove_tokens_for_client", None)
+            if callable(remover):
+                try:
+                    remover(self._client_id)
+                except Exception:
+                    self._clear_msal_cache()
+            else:
+                self._clear_msal_cache()
         try:
-            result = app.acquire_token_for_client(
-                scopes=[GRAPH_DEFAULT_SCOPE],
-                force_refresh=force_refresh,
-            )
+            result = app.acquire_token_for_client(scopes=[GRAPH_DEFAULT_SCOPE])
         except Exception as error:
             raise TeamsExportAuthError(
                 _sanitize_exception_message(error),
@@ -111,12 +128,13 @@ class TeamsExportClientCredentialsProvider:
             return self._application
         factory = self._app_factory or _default_confidential_factory
         authority = f"https://login.microsoftonline.com/{self._tenant_id}"
-        self._http_client = _timeout_http_client(self._acquire_timeout_s)
+        self._http_client = TimeoutRequestsSession(self._acquire_timeout_s)
         self._application = factory(
             client_id=self._client_id,
             client_credential=self._client_secret,
             authority=authority,
             http_client=self._http_client,
+            enable_pii_log=False,
         )
         return self._application
 
@@ -164,33 +182,8 @@ def _default_confidential_factory(**kwargs: Any) -> Any:
     from msal import ConfidentialClientApplication
 
     _disable_msal_pii_logging()
+    kwargs.setdefault("enable_pii_log", False)
     return ConfidentialClientApplication(**kwargs)
-
-
-def _timeout_http_client(timeout_s: float) -> requests.Session:
-    session = requests.Session()
-
-    def request(
-        method: str,
-        url: str,
-        *,
-        headers: dict[str, str] | None = None,
-        data: object = None,
-        params: object = None,
-        **kwargs: Any,
-    ) -> requests.Response:
-        kwargs.setdefault("timeout", timeout_s)
-        return session.request(
-            method,
-            url,
-            headers=headers,
-            data=data,
-            params=params,
-            **kwargs,
-        )
-
-    session.request = request  # type: ignore[method-assign]
-    return session
 
 
 def _disable_msal_pii_logging() -> None:

@@ -93,16 +93,19 @@ class TeamsChatExportOrchestrator:
     ) -> TeamsExportResult:
         self._validate_request(request)
         user_id = validate_entra_object_id(request.user.object_id)
-        calendar_bound = request.date_spec.kind is ExportDateRangeKind.CUSTOM_DATES
-        tz = resolve_operator_timezone(
-            self.local_timezone,
-            require_for_calendar=calendar_bound,
-        )
-        window = freeze_export_window(
-            request.date_spec,
-            frozen_at=frozen_at,
-            local_tz=tz,
-        )
+        if request.frozen_window is not None:
+            window = request.frozen_window
+        else:
+            calendar_bound = request.date_spec.kind is ExportDateRangeKind.CUSTOM_DATES
+            tz = resolve_operator_timezone(
+                self.local_timezone,
+                require_for_calendar=calendar_bound,
+            )
+            window = freeze_export_window(
+                request.date_spec,
+                frozen_at=frozen_at,
+                local_tz=tz,
+            )
         exports_parent = request.output_root or Path.cwd() / "teams-export"
         final_name = build_export_directory_name(request.user, window)
         staging = prepare_staging_workspace(exports_parent, final_name=final_name)

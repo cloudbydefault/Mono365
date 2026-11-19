@@ -24,9 +24,11 @@ from mono365.teams.export.deployment_service import (
 )
 from mono365.teams.export.errors import TeamsExportAuthError, TeamsExportGraphError
 from mono365.teams.export.graph_client import TeamsExportGraphClient
+from mono365.teams.export.date_range import freeze_export_window
 from mono365.teams.export.live_authorization import (
     LiveExportAuthorizationGrant,
     build_confirmed_snapshot,
+    require_effective_authorization,
     validate_live_export_prerequisites,
 )
 from mono365.teams.export.models import (
@@ -198,6 +200,7 @@ def test_authorization_rejects_modified_destination() -> None:
         date_spec=request.date_spec,
         output_formats=request.output_formats,
         output_root=Path("/other"),
+        frozen_window=request.frozen_window,
     )
     with pytest.raises(Exception):
         grant.consume_for_run(changed, provider_identity=provider, session_generation=2)
@@ -209,7 +212,7 @@ def test_msal_force_refresh_and_provider_disposal() -> None:
         {"access_token": "one"},
         {"access_token": "two"},
     ]
-    app.token_cache = MagicMock()
+    app.remove_tokens_for_client = MagicMock()
     provider = TeamsExportClientCredentialsProvider(
         tenant_id=TENANT,
         client_id=EXPORT_CLIENT,
@@ -220,8 +223,8 @@ def test_msal_force_refresh_and_provider_disposal() -> None:
     assert provider.acquire_token(force_refresh=True) == "two"
     app.acquire_token_for_client.assert_called_with(
         scopes=["https://graph.microsoft.com/.default"],
-        force_refresh=True,
     )
+    app.remove_tokens_for_client.assert_called_with(EXPORT_CLIENT)
     provider.clear()
     assert provider.disposed
     with pytest.raises(TeamsExportAuthError, match="no longer active"):
@@ -292,6 +295,8 @@ def _session() -> GraphSession:
 def _request() -> TeamsExportRequest:
     from mono365.teams.export.models import TeamsExportAuthorization
 
+    date_spec = TeamsExportDateSpec(kind=ExportDateRangeKind.LAST_30)
+    frozen = freeze_export_window(date_spec, local_tz="UTC")
     return TeamsExportRequest(
         user=VerifiedExportUser(
             object_id=USER_ID,
@@ -299,7 +304,55 @@ def _request() -> TeamsExportRequest:
             tenant_id=TENANT,
         ),
         authorization=TeamsExportAuthorization(tenant_id=TENANT, authorized=False),
-        date_spec=TeamsExportDateSpec(kind=ExportDateRangeKind.LAST_30),
+        date_spec=date_spec,
         output_formats=frozenset({ExportOutputFormat.MESSAGES_CSV}),
         output_root=Path("/tmp/out"),
+        frozen_window=frozen,
     )
+
+
+def test_in_flight_authorization_allows_page_checks() -> None:
+    request = _request()
+    provider = TeamsExportProviderIdentity(TENANT, EXPORT_CLIENT)
+    snapshot = build_confirmed_snapshot(
+        request,
+        deployment=_deployment(),
+        export_config=_export_config(),
+        session=_session(),
+        session_generation=5,
+        provider_identity=provider,
+    )
+    grant = LiveExportAuthorizationGrant(snapshot=snapshot)
+    auth = grant.consume_for_run(request, provider_identity=provider, session_generation=5)
+    execution_id = grant.execution_id
+    assert execution_id
+    bound = TeamsExportRequest(
+        user=request.user,
+        authorization=auth,
+        date_spec=request.date_spec,
+        output_formats=request.output_formats,
+        output_root=request.output_root,
+        frozen_window=request.frozen_window,
+    )
+    auth2 = require_effective_authorization(
+        grant,
+        request=bound,
+        deployment=_deployment(),
+        export_config=_export_config(),
+        session=_session(),
+        session_generation=5,
+        provider_identity=provider,
+        execution_id=execution_id,
+    )
+    assert auth2.authorized
+    with pytest.raises(Exception):
+        require_effective_authorization(
+            grant,
+            request=bound,
+            deployment=_deployment(),
+            export_config=_export_config(),
+            session=_session(),
+            session_generation=5,
+            provider_identity=provider,
+            execution_id=None,
+        )

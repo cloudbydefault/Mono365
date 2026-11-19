@@ -95,6 +95,7 @@ class TeamsExportRequest:
         default_factory=ExportOutputFormat.all_formats
     )
     output_root: Path | None = None
+    frozen_window: FrozenExportWindow | None = None
 
 
 @dataclass(frozen=True, slots=True)

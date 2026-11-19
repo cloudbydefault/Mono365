@@ -26,6 +26,7 @@ def validate_export_request(
     grant: LiveExportAuthorizationGrant | None,
     session_generation: int | None,
     provider_identity: TeamsExportProviderIdentity | None,
+    execution_id: str | None = None,
 ) -> TeamsExportAuthorization:
     """Fail-closed boundary used by the export orchestrator before live retrieval."""
 
@@ -37,6 +38,7 @@ def validate_export_request(
         session=session,
         session_generation=session_generation,
         provider_identity=provider_identity,
+        execution_id=execution_id,
     )
     if request.user.tenant_id.casefold() != deployment.tenant_id.casefold() if deployment else False:
         raise TeamsExportTenantMismatchError()

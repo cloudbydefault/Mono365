@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import secrets
 from dataclasses import dataclass, replace
 
 from mono365.core.deployment import DeploymentConfig, deployment_identity
@@ -17,6 +18,7 @@ from mono365.teams.export.errors import (
     TeamsExportNotAuthorizedError,
     TeamsExportTenantMismatchError,
 )
+from mono365.teams.export.frozen_window import frozen_window_fingerprint
 from mono365.teams.export.models import (
     ExportOutputFormat,
     TeamsExportAuthorization,
@@ -30,6 +32,7 @@ class ConfirmedExportSnapshot:
     target_object_id: str
     target_tenant_id: str
     date_spec_fingerprint: str
+    frozen_window_fingerprint: str
     output_formats: frozenset[ExportOutputFormat]
     output_root: str | None
     operator_object_id: str
@@ -45,10 +48,15 @@ class LiveExportAuthorizationGrant:
 
     snapshot: ConfirmedExportSnapshot
     _consumed: bool = False
+    _execution_id: str | None = None
 
     @property
     def consumed(self) -> bool:
         return self._consumed
+
+    @property
+    def execution_id(self) -> str | None:
+        return self._execution_id
 
     def issue_authorization(self) -> TeamsExportAuthorization:
         snapshot = self.snapshot
@@ -81,6 +89,7 @@ class LiveExportAuthorizationGrant:
             session_generation=session_generation,
         )
         self._consumed = True
+        self._execution_id = secrets.token_hex(16)
         return self.issue_authorization()
 
 
@@ -111,6 +120,10 @@ def build_confirmed_snapshot(
         session_generation=session_generation,
         provider_identity=provider_identity,
     )
+    if request.frozen_window is None:
+        raise TeamsExportNotAuthorizedError(
+            "Export time window must be frozen before operator confirmation."
+        )
     operator_id = session.operator.object_id if session.operator else ""
     output_root = (
         str(request.output_root.resolve())
@@ -121,6 +134,7 @@ def build_confirmed_snapshot(
         target_object_id=request.user.object_id,
         target_tenant_id=request.user.tenant_id,
         date_spec_fingerprint=date_spec_fingerprint(request.date_spec),
+        frozen_window_fingerprint=frozen_window_fingerprint(request.frozen_window),
         output_formats=frozenset(request.output_formats),
         output_root=output_root,
         operator_object_id=operator_id,
@@ -181,6 +195,7 @@ def require_effective_authorization(
     session: GraphSession | None,
     session_generation: int | None,
     provider_identity: TeamsExportProviderIdentity | None,
+    execution_id: str | None = None,
 ) -> TeamsExportAuthorization:
     validate_live_export_prerequisites(
         deployment=deployment,
@@ -191,11 +206,30 @@ def require_effective_authorization(
     )
     if grant is None:
         raise TeamsExportNotAuthorizedError("Export is not authorized.")
-    if grant.consumed:
-        raise TeamsExportNotAuthorizedError("Export authorization was already consumed.")
     assert provider_identity is not None
     assert session_generation is not None
-    auth = grant.issue_authorization()
+    if not grant.consumed:
+        if execution_id is not None:
+            raise TeamsExportNotAuthorizedError(
+                "Export authorization is not active for this operation."
+            )
+        auth = grant.consume_for_run(
+            request,
+            provider_identity=provider_identity,
+            session_generation=session_generation,
+        )
+    else:
+        if execution_id is None or grant.execution_id != execution_id:
+            raise TeamsExportNotAuthorizedError(
+                "Export authorization was already consumed."
+            )
+        _assert_snapshot_matches_request(
+            grant.snapshot,
+            request,
+            provider_identity=provider_identity,
+            session_generation=session_generation,
+        )
+        auth = grant.issue_authorization()
     _assert_grant_current(
         grant.snapshot,
         deployment=deployment,
@@ -259,6 +293,14 @@ def _assert_snapshot_matches_request(
     if date_spec_fingerprint(request.date_spec) != snapshot.date_spec_fingerprint:
         raise TeamsExportNotAuthorizedError(
             "Export date range changed after operator confirmation."
+        )
+    if request.frozen_window is None:
+        raise TeamsExportNotAuthorizedError(
+            "Frozen export window is missing from the live request."
+        )
+    if frozen_window_fingerprint(request.frozen_window) != snapshot.frozen_window_fingerprint:
+        raise TeamsExportNotAuthorizedError(
+            "Export time window changed after operator confirmation."
         )
     if frozenset(request.output_formats) != snapshot.output_formats:
         raise TeamsExportNotAuthorizedError(

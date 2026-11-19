@@ -14,7 +14,7 @@ POSIX staging directories use owner-only permissions where supported; Windows AC
 Milestone B.1 hardens dedicated-app enforcement, fail-closed `live_authorization`, MSAL lifecycle, async deployment prepare/execute, pagination/staging safety, and regression tests.
 
 Milestone B: optional Teams Chat Export in Advanced Deployment Setup — dedicated app client ID (non-secret persistence), bootstrap inspect for `Chat.Read.All` application permission and admin consent, explicit configure/consent review, masked client-secret auth test (no message retrieval), MSAL client-credentials provider, tenant/session authorization binding.  
-Milestone C (planned): Assisted user resolution + live user picker (TAP Management pattern) with tenant binding between delegated resolution and app-only export.
+Milestone C: Tools → Export Teams Chats workflow — assisted user resolution, frozen UTC window at review, explicit authorization grant, async export with progress/cancel, results UI, and metadata-only Activity History events.
 
 ## Package layout
 
