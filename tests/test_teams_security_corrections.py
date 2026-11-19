@@ -103,7 +103,9 @@ def test_open_deployment_setup_opens_dialog(qapp) -> None:
     class _FakeDialog:
         DialogCode = type("DC", (), {"Accepted": 1, "Rejected": 0})
 
-        def __init__(self, deployment, parent, graph_connected=False) -> None:
+        def __init__(
+            self, deployment, parent, graph_connected=False, teams_export_config=None, **_: object
+        ) -> None:
             opened.append(self)
             self.deployment = None
             self.reconnect_requested = MagicMock()

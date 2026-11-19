@@ -15,8 +15,10 @@ from uuid import UUID
 
 from mono365.deployment.errors import DeploymentError
 from mono365.deployment.models import (
+    AppRoleAssignment,
     BootstrapInspectPayload,
     BootstrapWritePayload,
+    GraphAppRoleMapping,
     GraphScopeMapping,
     InspectedApplication,
     InspectedServicePrincipal,
@@ -198,6 +200,29 @@ class DeploymentBootstrapRunner:
         )
         return parse_write_payload(payload)
 
+    def grant_app_role(
+        self,
+        *,
+        expected_tenant_id: str,
+        client_id: str,
+        graph_service_principal_id: str,
+        app_role_id: str,
+        create_service_principal: bool = False,
+    ) -> BootstrapWritePayload:
+        payload = self._run(
+            BootstrapRequest(
+                operation="grant_app_role",
+                expected_tenant_id=expected_tenant_id,
+                client_id=client_id,
+                extra={
+                    "graph_service_principal_id": graph_service_principal_id,
+                    "app_role_id": app_role_id,
+                    "create_service_principal": create_service_principal,
+                },
+            )
+        )
+        return parse_write_payload(payload)
+
     def _run(self, request: BootstrapRequest) -> dict[str, Any]:
         prerequisite = self.prerequisites_error()
         if prerequisite is not None:
@@ -310,8 +335,14 @@ def parse_inspect_payload(payload: dict[str, Any]) -> BootstrapInspectPayload:
             payload.get("graph_service_principal")
         ),
         graph_scope_catalog=_parse_catalog(payload.get("graph_scope_catalog")),
+        graph_app_role_catalog=_parse_app_role_catalog(
+            payload.get("graph_app_role_catalog")
+        ),
         service_principal=_parse_service_principal(payload.get("service_principal")),
         permission_grants=_parse_grants(payload.get("permission_grants")),
+        app_role_assignments=_parse_app_role_assignments(
+            payload.get("app_role_assignments")
+        ),
         http_status=_optional_int(payload.get("http_status")),
         error_code=_optional_text(payload.get("error_code")),
         error_message=_optional_text(payload.get("error_message")),
@@ -332,6 +363,9 @@ def parse_write_payload(payload: dict[str, Any]) -> BootstrapWritePayload:
         service_principal=_parse_service_principal(payload.get("service_principal")),
         created_service_principal=bool(payload.get("created_service_principal")),
         permission_grants=_parse_grants(payload.get("permission_grants")),
+        app_role_assignments=_parse_app_role_assignments(
+            payload.get("app_role_assignments")
+        ),
         http_status=_optional_int(payload.get("http_status")),
         error_code=_optional_text(payload.get("error_code")),
         error_message=_optional_text(payload.get("error_message")),
@@ -480,6 +514,49 @@ def _parse_catalog(value: object) -> tuple[GraphScopeMapping, ...]:
         if isinstance(scope_id, str) and isinstance(scope_value, str) and scope_value:
             items.append(GraphScopeMapping(id=scope_id, value=scope_value))
     return tuple(items)
+
+
+def _parse_app_role_catalog(value: object) -> tuple[GraphAppRoleMapping, ...]:
+    if not isinstance(value, list):
+        return ()
+    items: list[GraphAppRoleMapping] = []
+    for entry in value:
+        if not isinstance(entry, dict):
+            continue
+        role_id = entry.get("id")
+        role_value = entry.get("value")
+        if isinstance(role_id, str) and isinstance(role_value, str) and role_value:
+            items.append(GraphAppRoleMapping(id=role_id, value=role_value))
+    return tuple(items)
+
+
+def _parse_app_role_assignments(value: object) -> tuple[AppRoleAssignment, ...]:
+    if not isinstance(value, list):
+        return ()
+    assignments: list[AppRoleAssignment] = []
+    for entry in value:
+        if not isinstance(entry, dict):
+            continue
+        assignments.append(
+            AppRoleAssignment(
+                object_id=_required_text(
+                    entry.get("object_id") or entry.get("id"), "assignment id"
+                ),
+                principal_id=_required_text(
+                    entry.get("principal_id") or entry.get("principalId"),
+                    "assignment principalId",
+                ),
+                resource_id=_required_text(
+                    entry.get("resource_id") or entry.get("resourceId"),
+                    "assignment resourceId",
+                ),
+                app_role_id=_required_text(
+                    entry.get("app_role_id") or entry.get("appRoleId"),
+                    "assignment appRoleId",
+                ),
+            )
+        )
+    return tuple(assignments)
 
 
 def _parse_grants(value: object) -> tuple[PermissionGrant, ...]:

@@ -177,6 +177,11 @@ class MainWindow(QMainWindow):
         self._deployment_store = deployment_store or DeploymentConfigStore(
             self._paths.deployment_file
         )
+        from mono365.core.teams_export_deployment import TeamsExportDeploymentConfigStore
+
+        self._teams_export_store = TeamsExportDeploymentConfigStore(
+            self._paths.teams_export_deployment_file
+        )
         self._settings = settings or self._load_settings()
         self._deployment = self._load_deployment()
         self._targets = TargetSelectionStore()
@@ -276,6 +281,12 @@ class MainWindow(QMainWindow):
             self._graph_controller,
             cleanup_store=self._tap_cleanup_store,
         )
+        self._tools_view.teams_chat_export_view.bind_graph(self._graph_controller)
+        self._tools_view.teams_chat_export_view.set_audit_store(self._audit_store)
+        self._tools_view.teams_chat_export_view.deployment_setup_requested.connect(
+            self._open_deployment_setup
+        )
+        self._apply_teams_chat_export_runtime_context()
         self._tools_view.tap_management_view.open_revoke_tap_requested.connect(
             self._open_revoke_tap_from_dashboard
         )
@@ -530,6 +541,22 @@ class MainWindow(QMainWindow):
                 label="TAP Management dashboard",
                 handler=self._open_tap_management_tool,
                 keywords=("tools", "tap", "management", "dashboard", "cleanup", "teams"),
+            )
+        )
+        self._commands.register(
+            Command(
+                command_id="tools.export_teams_chats",
+                label="Export Teams Chats",
+                handler=self._open_teams_chat_export_tool,
+                keywords=(
+                    "tools",
+                    "teams",
+                    "chat",
+                    "export",
+                    "messages",
+                    "compliance",
+                    "ediscovery",
+                ),
             )
         )
         self._commands.register(
@@ -976,6 +1003,24 @@ class MainWindow(QMainWindow):
         self.navigate_to("tools")
         self._tools_view.open_tap_management()
 
+    def _open_teams_chat_export_tool(self) -> None:
+        self.navigate_to("tools")
+        self._tools_view.open_teams_chat_export()
+        self._apply_teams_chat_export_runtime_context()
+        self._tools_view.teams_chat_export_view.refresh_readiness()
+
+    def _apply_teams_chat_export_runtime_context(self) -> None:
+        try:
+            export_config = self._teams_export_store.load()
+        except RuntimeError:
+            from mono365.core.teams_export_deployment import TeamsExportDeploymentConfig
+
+            export_config = TeamsExportDeploymentConfig()
+        self._tools_view.teams_chat_export_view.set_deployment_context(
+            self._deployment,
+            export_config,
+        )
+
     def navigate_to(self, section: str) -> None:
         if section not in self._view_indexes:
             raise KeyError(f"Unknown section: {section}")
@@ -1080,9 +1125,14 @@ class MainWindow(QMainWindow):
 
     def _open_deployment_setup(self, _checked: bool = False) -> None:
         connected = self._graph_controller.service.connection.session is not None
+        try:
+            teams_export_config = self._teams_export_store.load()
+        except RuntimeError:
+            teams_export_config = None
         dialog = DeploymentSetupDialog(
             self._deployment,
             self,
+            teams_export_config=teams_export_config,
             graph_connected=connected,
         )
         dialog.reconnect_requested.connect(self._handle_deployment_reconnect)
@@ -1098,8 +1148,18 @@ class MainWindow(QMainWindow):
                 f"Could not save deployment configuration: {error}"
             )
             return
+        export_config = dialog.teams_export_config
+        if export_config is not None:
+            try:
+                self._teams_export_store.save(export_config)
+            except OSError as error:
+                self._settings_view.graph_status.setText(
+                    f"Could not save Teams export configuration: {error}"
+                )
+                return
         self._apply_deployment(deployment)
         self._exchange_controller.disconnect_exchange()
+        self._apply_teams_chat_export_runtime_context()
 
     def _open_teams_integration_test(self, _checked: bool = False) -> None:
         service = self._graph_controller.service
@@ -1366,6 +1426,18 @@ class MainWindow(QMainWindow):
                 else None
             ),
         )
+        self._tools_view.teams_chat_export_view.set_graph_policy(
+            connected=connected,
+            users_read=users_read,
+            tenant_id=session.tenant_id if session else None,
+            graph_generation=self._graph_controller.service.generation,
+            operator_object_id=(
+                session.operator.object_id.strip()
+                if session is not None and session.operator is not None
+                else None
+            ),
+        )
+        self._apply_teams_chat_export_runtime_context()
         self._exchange_view.shared_mailbox_permissions_view.set_graph_policy(
             connected=connected,
             users_read=users_read,

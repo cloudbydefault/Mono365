@@ -166,6 +166,45 @@ function Convert-ScopeCatalog {
     return $scopes
 }
 
+function Convert-AppRoleCatalog {
+    param($Principal)
+    $roles = @()
+    if ($null -eq $Principal) { return $roles }
+    $sp = Convert-ToHashtable $Principal
+    foreach ($role in @($sp['appRoles'])) {
+        $item = Convert-ToHashtable $role
+        if ($null -eq $item) { continue }
+        $value = [string]$item['value']
+        if (-not $value) { continue }
+        $roles += @{
+            id    = [string]$item['id']
+            value = $value
+        }
+    }
+    return $roles
+}
+
+function Convert-AppRoleAssignments {
+    param($Payload)
+    $assignments = @()
+    foreach ($row in @(Get-ValueList $Payload)) {
+        $item = Convert-ToHashtable $row
+        $assignments += @{
+            object_id    = [string]$item['id']
+            principal_id = [string]$item['principalId']
+            resource_id  = [string]$item['resourceId']
+            app_role_id  = [string]$item['appRoleId']
+        }
+    }
+    return $assignments
+}
+
+function Get-AppRoleAssignments {
+    param([string]$ServicePrincipalObjectId)
+    $uri = "https://graph.microsoft.com/v1.0/servicePrincipals/$ServicePrincipalObjectId/appRoleAssignedTo"
+    return Invoke-Mono365Graph -Method GET -Uri $uri
+}
+
 function Convert-Grants {
     param($Payload)
     $grants = @()
@@ -252,18 +291,22 @@ try {
 
     if ($operation -eq 'inspect') {
         $application = Get-ApplicationByAppId -AppId $clientId
-        $graphSp = Get-ServicePrincipalByAppId -AppId $GRAPH_APP_ID -Select 'id,appId,displayName,oauth2PermissionScopes'
+        $graphSp = Get-ServicePrincipalByAppId -AppId $GRAPH_APP_ID -Select 'id,appId,displayName,oauth2PermissionScopes,appRoles'
         $appSp = Get-ServicePrincipalByAppId -AppId $clientId -Select 'id,appId,displayName'
         $grants = @()
+        $appRoleAssignments = @()
         if ($null -ne $appSp) {
             $spMap = Convert-ToHashtable $appSp
             $grants = Convert-Grants (Get-PermissionGrants -ClientObjectId ([string]$spMap['id']))
+            $appRoleAssignments = Convert-AppRoleAssignments (Get-AppRoleAssignments -ServicePrincipalObjectId ([string]$spMap['id']))
         }
         $result['application'] = Convert-Application $application
         $result['graph_service_principal'] = Convert-ServicePrincipal $graphSp
         $result['graph_scope_catalog'] = @(Convert-ScopeCatalog $graphSp)
+        $result['graph_app_role_catalog'] = @(Convert-AppRoleCatalog $graphSp)
         $result['service_principal'] = Convert-ServicePrincipal $appSp
         $result['permission_grants'] = $grants
+        $result['app_role_assignments'] = $appRoleAssignments
         $result['ok'] = $true
         return
     }
@@ -336,6 +379,30 @@ try {
         }
         $result['write_acknowledged'] = $true
         $result['permission_grants'] = @(Convert-Grants (Get-PermissionGrants -ClientObjectId $spId))
+        $result['ok'] = $true
+        return
+    }
+
+    if ($operation -eq 'grant_app_role') {
+        $graphSpId = [string]$request['graph_service_principal_id']
+        $appRoleId = [string]$request['app_role_id']
+        $appSp = Get-ServicePrincipalByAppId -AppId $clientId -Select 'id,appId,displayName'
+        if ($null -eq $appSp) {
+            $created = Invoke-Mono365Graph -Method POST -Uri 'https://graph.microsoft.com/v1.0/servicePrincipals' -Body @{ appId = $clientId }
+            $appSp = $created
+            $result['created_service_principal'] = $true
+        }
+        $sp = Convert-ToHashtable $appSp
+        $spId = [string]$sp['id']
+        $result['service_principal'] = Convert-ServicePrincipal $appSp
+        $assignBody = @{
+            principalId = $spId
+            resourceId  = $graphSpId
+            appRoleId   = $appRoleId
+        }
+        Invoke-Mono365Graph -Method POST -Uri "https://graph.microsoft.com/v1.0/servicePrincipals/$graphSpId/appRoleAssignedTo" -Body $assignBody | Out-Null
+        $result['write_acknowledged'] = $true
+        $result['app_role_assignments'] = @(Convert-AppRoleAssignments (Get-AppRoleAssignments -ServicePrincipalObjectId $spId))
         $result['ok'] = $true
         return
     }
