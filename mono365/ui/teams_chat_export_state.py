@@ -3,10 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass, replace
-from datetime import datetime, timezone
-from pathlib import Path
-from typing import Any
+from dataclasses import dataclass
 
 from PyQt6.QtCore import QObject, QRunnable, QThreadPool, pyqtSignal, pyqtSlot
 
@@ -19,16 +16,15 @@ from mono365.graph.errors import GraphNotFoundError, GraphRequestError
 from mono365.graph.models import GraphSession, LiveUser
 from mono365.graph.session import GraphSessionService
 from mono365.graph.users import GraphUsers
-from mono365.teams.export.audit import TeamsExportAuditPayload, append_teams_export_audit
-from mono365.teams.export.auth.client_credentials import (
-    TeamsExportClientCredentialsProvider,
-    TeamsExportProviderIdentity,
-)
-from mono365.teams.export.authorization import validate_export_request
+from mono365.core.teams_export_deployment import export_configuration_fingerprint
 from mono365.teams.export.date_range import freeze_export_window
-from mono365.teams.export.errors import TeamsExportCancelledError, TeamsExportError
-from mono365.teams.export.graph_client import TeamsExportGraphClient
 from mono365.teams.export.live_authorization import LiveExportAuthorizationGrant
+from mono365.teams.export.live_run import (
+    LiveExportRuntimeAccessor,
+    build_operation_context,
+    execute_teams_export_run,
+)
+from mono365.teams.export.operation_context import ExportRuntimeBinding, LiveExportOperationContext
 from mono365.teams.export.models import (
     ExportDateRangeKind,
     FrozenExportWindow,
@@ -39,7 +35,6 @@ from mono365.teams.export.models import (
     TeamsExportStatus,
     VerifiedExportUser,
 )
-from mono365.teams.export.orchestrator import TeamsChatExportOrchestrator
 from mono365.teams.export.deployment_service import TeamsExportAssistantService
 from mono365.teams.export.timezone_resolve import resolve_operator_timezone
 from mono365.deployment.models import TeamsExportReadiness
@@ -80,6 +75,15 @@ class _Worker(QRunnable):
 class TeamsExportReadinessPayload:
     readiness: TeamsExportReadiness
     session_generation: int
+    readiness_token: int
+    config_fingerprint: str
+
+
+@dataclass(frozen=True, slots=True)
+class TeamsExportProgressUpdate:
+    progress: TeamsExportProgress
+    phase: str
+    elapsed_s: float
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,7 +91,10 @@ class TeamsExportRunPayload:
     result: TeamsExportResult
     elapsed_s: float
     session_generation: int
+    run_token: int
     formats_label: str
+    date_scope_label: str
+    audit_warning: str | None = None
 
 
 class TeamsChatExportController(QObject):
@@ -99,10 +106,11 @@ class TeamsChatExportController(QObject):
     resolve_failed = pyqtSignal(str)
     readiness_completed = pyqtSignal(object)
     readiness_failed = pyqtSignal(str)
-    export_progress = pyqtSignal(object, str)
+    export_progress = pyqtSignal(object)
     export_completed = pyqtSignal(object)
     export_failed = pyqtSignal(str)
     export_phase = pyqtSignal(str)
+    export_started = pyqtSignal(int)
 
     def __init__(self, service: GraphSessionService) -> None:
         super().__init__()
@@ -116,6 +124,13 @@ class TeamsChatExportController(QObject):
         self._confirm_token = 0
         self._resolve_token = 0
         self._readiness_token = 0
+        self._export_run_token = 0
+        self._binding = ExportRuntimeBinding()
+        self._active_context: LiveExportOperationContext | None = None
+
+    @property
+    def binding(self) -> ExportRuntimeBinding:
+        return self._binding
 
     @property
     def busy(self) -> bool:
@@ -130,10 +145,27 @@ class TeamsChatExportController(QObject):
         self._confirm_token += 1
         self._resolve_token += 1
         self._readiness_token += 1
-        self.cancel_export()
+        self.invalidate_export_operations(reason="Session or configuration changed.")
+
+    def notify_runtime_configuration(
+        self,
+        deployment: DeploymentConfig | None,
+        export_config: TeamsExportDeploymentConfig,
+    ) -> None:
+        self._binding.update(deployment, export_config)
+        if self._active_context is not None:
+            self._active_context.invalidate(reason="Teams Export configuration changed.")
+
+    def invalidate_export_operations(self, *, reason: str) -> None:
+        self._export_run_token += 1
+        self._cancel_export = True
+        if self._active_context is not None:
+            self._active_context.invalidate(reason=reason)
+        self._active_context = None
 
     def cancel_export(self) -> None:
-        self._cancel_export = True
+        if self._active_context is not None:
+            self._active_context.cancel(reason="Operator cancelled export.")
 
     def reset_export_cancel(self) -> None:
         self._cancel_export = False
@@ -285,7 +317,38 @@ class TeamsChatExportController(QObject):
         generation = self._service.generation
         self._busy = True
 
+        fingerprint = (
+            export_configuration_fingerprint(deployment, export_config)
+            if deployment is not None
+            else f"none:{int(export_config.enabled)}"
+        )
+
         def run() -> TeamsExportReadinessPayload:
+            if not export_config.enabled:
+                from mono365.deployment.models import ReadinessState
+
+                readiness = TeamsExportReadiness(
+                    state=ReadinessState.PARTIAL,
+                    enabled=False,
+                    expected_tenant_id=deployment.tenant_id if deployment else "",
+                    export_client_id=export_config.application_client_id,
+                    authenticated_tenant_id=None,
+                    account=None,
+                    app_found=False,
+                    app_display_name=None,
+                    application_object_id=None,
+                    service_principal_present=False,
+                    tenant_matches=False,
+                    missing_app_roles=(),
+                    missing_app_role_consent=(),
+                    operator_message="Enable Teams Chat Export in Advanced Deployment Setup.",
+                )
+                return TeamsExportReadinessPayload(
+                    readiness=readiness,
+                    session_generation=generation,
+                    readiness_token=token,
+                    config_fingerprint=fingerprint,
+                )
             if deployment is None:
                 from mono365.deployment.models import ReadinessState
 
@@ -310,6 +373,8 @@ class TeamsChatExportController(QObject):
             return TeamsExportReadinessPayload(
                 readiness=readiness,
                 session_generation=generation,
+                readiness_token=token,
+                config_fingerprint=fingerprint,
             )
 
         self._start_worker(
@@ -338,115 +403,95 @@ class TeamsChatExportController(QObject):
         session = self._require_session()
         if session.operator is None:
             raise ValueError("Operator identity is not available.")
+        self._export_run_token += 1
+        run_token = self._export_run_token
         self._export_busy = True
         self.reset_export_cancel()
         generation = self._service.generation
-        started = datetime.now(timezone.utc)
-        tenant_id = session.tenant_id
         operator_id = session.operator.object_id
-        operator_upn = session.operator.user_principal_name
+        self._binding.update(deployment, export_config)
+        context = build_operation_context(
+            run_token=run_token,
+            deployment=deployment,
+            export_config=export_config,
+            session_generation=generation,
+            operator_object_id=operator_id,
+        )
+        self._active_context = context
+        runtime = LiveExportRuntimeAccessor(self._service)
+        self.export_started.emit(run_token)
 
         def run() -> TeamsExportRunPayload:
-            provider = TeamsExportClientCredentialsProvider(
-                tenant_id=deployment.tenant_id,
-                client_id=export_config.application_client_id or "",
+            def phase_callback(phase: str) -> None:
+                label = {
+                    "authenticating": "Authenticating…",
+                    "retrieving": "Retrieving messages…",
+                    "generating_archive": "Generating archive…",
+                }.get(phase, phase)
+                self.export_phase.emit(label)
+
+            def progress_callback(
+                progress: TeamsExportProgress,
+                phase: str,
+                elapsed_s: float,
+            ) -> None:
+                self.export_progress.emit(
+                    TeamsExportProgressUpdate(
+                        progress=progress,
+                        phase=phase,
+                        elapsed_s=elapsed_s,
+                    )
+                )
+
+            outcome = execute_teams_export_run(
+                request=request,
+                grant=grant,
+                binding=self._binding,
                 client_secret=client_secret,
+                local_timezone=local_timezone,
+                context=context,
+                runtime=runtime,
+                audit_store=audit_store,
+                formats_label=formats_label,
+                date_scope_label=date_scope_label,
+                progress_callback=progress_callback,
+                phase_callback=phase_callback,
             )
-            execution_id: str | None = None
-            try:
-                self.export_phase.emit("Authenticating…")
-                provider.acquire_token(force_refresh=True)
-                identity = provider.identity
-                client = TeamsExportGraphClient(provider)
-                orchestrator = TeamsChatExportOrchestrator(
-                    client,
-                    local_timezone=local_timezone,
+            audit_warning = None
+            if outcome.audit_error and outcome.result.status is TeamsExportStatus.COMPLETE:
+                audit_warning = (
+                    "Export finished but Activity History could not be updated. "
+                    "No conversation content was written to the audit store."
                 )
-
-                def authorize() -> TeamsExportRequest:
-                    nonlocal execution_id
-                    auth = validate_export_request(
-                        request,
-                        deployment=deployment,
-                        export_config=export_config,
-                        session=session,
-                        grant=grant,
-                        session_generation=generation,
-                        provider_identity=identity,
-                        execution_id=execution_id,
-                    )
-                    if execution_id is None:
-                        execution_id = grant.execution_id
-                    return replace(request, authorization=auth)
-
-                bound = authorize()
-                self.export_phase.emit("Retrieving messages…")
-
-                def progress_cb(progress: TeamsExportProgress) -> None:
-                    self.export_progress.emit(progress, "retrieving")
-
-                def cancel_check() -> bool:
-                    return self._cancel_export
-
-                def pre_publish() -> None:
-                    authorize()
-
-                result = orchestrator.run(
-                    bound,
-                    progress_callback=progress_cb,
-                    cancel_check=cancel_check,
-                    pre_publish_check=pre_publish,
-                    frozen_at=bound.frozen_window.frozen_at_utc if bound.frozen_window else None,
-                )
-                self.export_phase.emit("Generating archive…")
-                elapsed = (datetime.now(timezone.utc) - started).total_seconds()
-                if audit_store is not None:
-                    outcome = result.status.value
-                    append_teams_export_audit(
-                        audit_store,
-                        TeamsExportAuditPayload(
-                            tenant_id=tenant_id,
-                            operator_object_id=operator_id,
-                            operator_upn=operator_upn,
-                            target_object_id=bound.user.object_id,
-                            target_upn=bound.user.user_principal_name,
-                            target_display_name=bound.user.display_name,
-                            date_scope=date_scope_label,
-                            output_formats=formats_label,
-                            outcome=outcome,
-                            messages_read=result.progress.messages_read,
-                            messages_kept=result.progress.messages_kept,
-                            messages_skipped=(
-                                result.progress.messages_skipped_out_of_range
-                                + result.progress.messages_skipped_missing_timestamp
-                            ),
-                            chat_count=result.chat_count,
-                            export_dir=(
-                                str(result.final_dir) if result.final_dir is not None else None
-                            ),
-                            safe_error=result.message,
-                        ),
-                        started_at=started,
-                    )
-                return TeamsExportRunPayload(
-                    result=result,
-                    elapsed_s=elapsed,
-                    session_generation=generation,
-                    formats_label=formats_label,
-                )
-            finally:
-                provider.clear()
+            return TeamsExportRunPayload(
+                result=outcome.result,
+                elapsed_s=outcome.elapsed_s,
+                session_generation=generation,
+                run_token=run_token,
+                formats_label=formats_label,
+                date_scope_label=date_scope_label,
+                audit_warning=audit_warning,
+            )
 
         def on_done(worker: _Worker, payload: object, gen: int) -> None:
             self._workers.discard(worker)
             self._export_busy = False
+            self._active_context = None
+            if not isinstance(payload, TeamsExportRunPayload):
+                return
+            if payload.run_token != self._export_run_token:
+                return
             if gen != self._service.generation:
+                self.export_failed.emit(
+                    "Graph session changed before the export result could be shown."
+                )
                 return
             self.export_completed.emit(payload)
 
         def on_fail(worker: _Worker, message: str, gen: int) -> None:
             self._workers.discard(worker)
             self._export_busy = False
+            self._active_context = None
             if gen != self._service.generation:
                 return
             self.export_failed.emit(message)
@@ -508,8 +553,8 @@ class TeamsChatExportController(QObject):
             self._busy = False
             if gen != self._service.generation:
                 return
-            if token is not None and isinstance(payload, TeamsExportReadinessPayload):
-                if token != self._readiness_token:
+            if isinstance(payload, TeamsExportReadinessPayload):
+                if payload.readiness_token != self._readiness_token:
                     return
             done_slot(w, payload, gen)
 

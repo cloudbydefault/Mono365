@@ -50,6 +50,28 @@ def test_tools_hub_has_export_card(qtbot) -> None:
     assert hasattr(hub, "export_teams_chats_card")
 
 
+def test_readiness_requires_feature_enabled() -> None:
+    from mono365.deployment.models import ReadinessState, TeamsExportReadiness
+
+    readiness = TeamsExportReadiness(
+        state=ReadinessState.READY,
+        enabled=False,
+        expected_tenant_id="t",
+        export_client_id="c",
+        authenticated_tenant_id="t",
+        account=None,
+        app_found=True,
+        app_display_name=None,
+        application_object_id=None,
+        service_principal_present=True,
+        tenant_matches=True,
+        missing_app_roles=(),
+        missing_app_role_consent=(),
+        operator_message="",
+    )
+    assert not readiness.is_ready
+
+
 def test_command_palette_registers_export_teams_chats() -> None:
     registry = CommandRegistry()
     seen: list[str] = []

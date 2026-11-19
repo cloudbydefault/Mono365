@@ -138,7 +138,7 @@ def build_confirmed_snapshot(
         output_formats=frozenset(request.output_formats),
         output_root=output_root,
         operator_object_id=operator_id,
-        deployment_fingerprint=_deployment_fingerprint(deployment),
+        deployment_fingerprint=deployment_fingerprint(deployment),
         export_app_client_id=export_config.application_client_id or "",
         graph_session_generation=session_generation,
         provider_identity=provider_identity,
@@ -255,7 +255,7 @@ def _assert_grant_current(
 ) -> None:
     if deployment is None:
         raise TeamsExportNotAuthorizedError("Deployment is not configured.")
-    if _deployment_fingerprint(deployment) != snapshot.deployment_fingerprint:
+    if deployment_fingerprint(deployment) != snapshot.deployment_fingerprint:
         raise TeamsExportNotAuthorizedError(
             "Deployment configuration changed since export was authorized."
         )
@@ -325,7 +325,7 @@ def _assert_snapshot_matches_request(
         raise TeamsExportTenantMismatchError()
 
 
-def _deployment_fingerprint(deployment: DeploymentConfig) -> str:
+def deployment_fingerprint(deployment: DeploymentConfig) -> str:
     identity = deployment_identity(deployment)
     if identity is None:
         return ""

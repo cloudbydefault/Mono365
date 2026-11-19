@@ -89,6 +89,7 @@ class TeamsChatExportOrchestrator:
         progress_callback: Callable[[TeamsExportProgress], None] | None = None,
         cancel_check: Callable[[], bool] | None = None,
         pre_publish_check: Callable[[], None] | None = None,
+        phase_callback: Callable[[str], None] | None = None,
         frozen_at: datetime | None = None,
     ) -> TeamsExportResult:
         self._validate_request(request)
@@ -220,6 +221,8 @@ class TeamsChatExportOrchestrator:
                     orphan_inv.writer.flush()
                 orphan_inv.close()
 
+            if phase_callback is not None:
+                phase_callback("generating_archive")
             self._finalize_outputs(
                 staging,
                 request=request,

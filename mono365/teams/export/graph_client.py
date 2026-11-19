@@ -51,6 +51,7 @@ class TeamsExportGraphClient:
         max_retry_wait: float = MAX_RETRY_WAIT_SECONDS,
         sleep: Callable[[float], None] = time.sleep,
         page_top: int = GET_ALL_MESSAGES_MAX_TOP,
+        pre_request_check: Callable[[], None] | None = None,
     ) -> None:
         self._tokens = token_provider
         self._http = http
@@ -60,6 +61,7 @@ class TeamsExportGraphClient:
         self._sleep = sleep
         self._page_top = min(max(1, page_top), GET_ALL_MESSAGES_MAX_TOP)
         self._retry_wait_spent = 0.0
+        self._pre_request_check = pre_request_check
 
     def iter_message_pages(
         self,
@@ -144,6 +146,8 @@ class TeamsExportGraphClient:
             )
         retries = 0
         refreshed = False
+        if self._pre_request_check is not None:
+            self._pre_request_check()
         token = self._tokens.acquire_token()
         while True:
             headers = {
@@ -193,6 +197,8 @@ class TeamsExportGraphClient:
                 )
 
             if status == 401 and not refreshed:
+                if self._pre_request_check is not None:
+                    self._pre_request_check()
                 token = self._tokens.acquire_token(force_refresh=True)
                 refreshed = True
                 continue

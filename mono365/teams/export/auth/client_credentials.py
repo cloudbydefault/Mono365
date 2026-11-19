@@ -80,14 +80,7 @@ class TeamsExportClientCredentialsProvider:
         _disable_msal_pii_logging()
         app = self._application_instance()
         if force_refresh:
-            remover = getattr(app, "remove_tokens_for_client", None)
-            if callable(remover):
-                try:
-                    remover(self._client_id)
-                except Exception:
-                    self._clear_msal_cache()
-            else:
-                self._clear_msal_cache()
+            self._force_clear_client_tokens(app)
         try:
             result = app.acquire_token_for_client(scopes=[GRAPH_DEFAULT_SCOPE])
         except Exception as error:
@@ -137,6 +130,29 @@ class TeamsExportClientCredentialsProvider:
             enable_pii_log=False,
         )
         return self._application
+
+    def _force_clear_client_tokens(self, app: Any) -> None:
+        remover = getattr(app, "remove_tokens_for_client", None)
+        if not callable(remover):
+            raise TeamsExportAuthError(
+                "Token cache cannot be cleared for forced refresh.",
+                code="token_refresh_failed",
+            )
+        try:
+            remover()
+        except TypeError:
+            try:
+                remover(self._client_id)
+            except Exception as error:
+                raise TeamsExportAuthError(
+                    "Token cache could not be cleared for forced refresh.",
+                    code="token_refresh_failed",
+                ) from error
+        except Exception as error:
+            raise TeamsExportAuthError(
+                "Token cache could not be cleared for forced refresh.",
+                code="token_refresh_failed",
+            ) from error
 
     def _clear_msal_cache(self) -> None:
         app = self._application

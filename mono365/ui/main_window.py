@@ -286,7 +286,7 @@ class MainWindow(QMainWindow):
         self._tools_view.teams_chat_export_view.deployment_setup_requested.connect(
             self._open_deployment_setup
         )
-        self._refresh_teams_chat_export_context()
+        self._apply_teams_chat_export_runtime_context()
         self._tools_view.tap_management_view.open_revoke_tap_requested.connect(
             self._open_revoke_tap_from_dashboard
         )
@@ -1006,9 +1006,10 @@ class MainWindow(QMainWindow):
     def _open_teams_chat_export_tool(self) -> None:
         self.navigate_to("tools")
         self._tools_view.open_teams_chat_export()
-        self._refresh_teams_chat_export_context()
+        self._apply_teams_chat_export_runtime_context()
+        self._tools_view.teams_chat_export_view.refresh_readiness()
 
-    def _refresh_teams_chat_export_context(self) -> None:
+    def _apply_teams_chat_export_runtime_context(self) -> None:
         try:
             export_config = self._teams_export_store.load()
         except RuntimeError:
@@ -1158,7 +1159,7 @@ class MainWindow(QMainWindow):
                 return
         self._apply_deployment(deployment)
         self._exchange_controller.disconnect_exchange()
-        self._refresh_teams_chat_export_context()
+        self._apply_teams_chat_export_runtime_context()
 
     def _open_teams_integration_test(self, _checked: bool = False) -> None:
         service = self._graph_controller.service
@@ -1436,7 +1437,7 @@ class MainWindow(QMainWindow):
                 else None
             ),
         )
-        self._refresh_teams_chat_export_context()
+        self._apply_teams_chat_export_runtime_context()
         self._exchange_view.shared_mailbox_permissions_view.set_graph_policy(
             connected=connected,
             users_read=users_read,

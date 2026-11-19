@@ -29,7 +29,10 @@ from PyQt6.QtWidgets import (
 )
 
 from mono365.core.deployment import DeploymentConfig
-from mono365.core.teams_export_deployment import TeamsExportDeploymentConfig
+from mono365.core.teams_export_deployment import (
+    TeamsExportDeploymentConfig,
+    export_configuration_fingerprint,
+)
 from mono365.graph.models import LiveUser
 from mono365.teams.export.auth.client_credentials import TeamsExportProviderIdentity
 from mono365.teams.export.date_range import freeze_export_window
@@ -96,6 +99,10 @@ class TeamsChatExportView(QWidget):
         self._local_tz = datetime.now().astimezone().tzinfo
         self._tz_label = getattr(self._local_tz, "key", str(self._local_tz))
         self._readiness_live_ok = False
+        self._readiness_known = False
+        self._readiness_checking = False
+        self._config_fingerprint = ""
+        self._active_export_run_token: int | None = None
 
         back = QPushButton("← Tools")
         back.setObjectName("SecondaryAction")
@@ -140,7 +147,8 @@ class TeamsChatExportView(QWidget):
         self._controller.resolve_completed.connect(self._on_user_resolved)
         self._controller.resolve_failed.connect(self._set_status)
         self._controller.readiness_completed.connect(self._on_readiness)
-        self._controller.readiness_failed.connect(self._set_status)
+        self._controller.readiness_failed.connect(self._on_readiness_failed)
+        self._controller.export_started.connect(self._on_export_started)
         self._controller.export_phase.connect(self._on_export_phase)
         self._controller.export_progress.connect(self._on_export_progress)
         self._controller.export_completed.connect(self._on_export_completed)
@@ -155,9 +163,40 @@ class TeamsChatExportView(QWidget):
         deployment: DeploymentConfig | None,
         export_config: TeamsExportDeploymentConfig,
     ) -> None:
+        fingerprint = (
+            export_configuration_fingerprint(deployment, export_config)
+            if deployment is not None
+            else f"none:{int(export_config.enabled)}"
+        )
+        if (
+            fingerprint == self._config_fingerprint
+            and export_config == self._export_config
+            and deployment is self._deployment
+        ):
+            return
         self._deployment = deployment
         self._export_config = export_config
-        self._refresh_readiness()
+        self._config_fingerprint = fingerprint
+        self._readiness_live_ok = False
+        self._readiness_known = False
+        self._readiness_checking = False
+        self._grant = None
+        if self._controller is not None:
+            self._controller.notify_runtime_configuration(deployment, export_config)
+        self._sync_buttons()
+
+    def refresh_readiness(self) -> None:
+        if self._controller is None or self._readiness_checking:
+            return
+        self._readiness_checking = True
+        self._readiness_known = False
+        self._readiness_live_ok = False
+        self._sync_buttons()
+        try:
+            self._controller.inspect_readiness(self._deployment, self._export_config)
+        except ValueError as error:
+            self._readiness_checking = False
+            self._set_status(str(error))
 
     def set_graph_policy(
         self,
@@ -183,17 +222,21 @@ class TeamsChatExportView(QWidget):
         if changed:
             self._invalidate_user_selection()
             self._grant = None
+            self._readiness_live_ok = False
+            self._readiness_known = False
+            self._active_export_run_token = None
             if self._controller is not None:
-                self._controller.invalidate_pending()
+                self._controller.invalidate_export_operations(
+                    reason="Graph session or operator changed."
+                )
         self._sync_policy()
         self._sync_buttons()
-        if changed:
-            self._refresh_readiness()
 
     def invalidate_export_state(self) -> None:
         self._grant = None
+        self._active_export_run_token = None
         if self._controller is not None:
-            self._controller.invalidate_pending()
+            self._controller.invalidate_export_operations(reason="Export state invalidated.")
         if self._stack.currentWidget() is self._run_page:
             self._show_setup()
 
@@ -356,11 +399,14 @@ class TeamsChatExportView(QWidget):
         self._run_progress.setRange(0, 0)
         self._run_stats = QLabel()
         self._run_stats.setWordWrap(True)
+        self._run_elapsed = QLabel("Elapsed: 0.0s")
+        self._run_elapsed.setObjectName("Muted")
         self._cancel_button = QPushButton("Cancel export")
         self._cancel_button.clicked.connect(self._cancel_running)
         layout.addWidget(self._phase_label)
         layout.addWidget(self._run_progress)
         layout.addWidget(self._run_stats)
+        layout.addWidget(self._run_elapsed)
         layout.addWidget(self._cancel_button)
         layout.addStretch()
 
@@ -432,26 +478,31 @@ class TeamsChatExportView(QWidget):
         has_dest = self._output_root is not None
         self._user_picker.set_busy(busy)
         self._review_button.setEnabled(
-            live_allowed and self._connected and self._users_read and has_user and has_format and has_dest and not busy
+            live_allowed
+            and self._readiness_known
+            and not self._readiness_checking
+            and self._export_config.enabled
+            and self._connected
+            and self._users_read
+            and has_user
+            and has_format
+            and has_dest
+            and not busy
         )
         self._pick_destination.setEnabled(not busy)
 
     def _live_export_allowed(self) -> bool:
-        return self._readiness_live_ok
-
-    def _refresh_readiness(self) -> None:
-        if self._controller is None:
-            return
-        try:
-            self._controller.inspect_readiness(self._deployment, self._export_config)
-        except ValueError as error:
-            self._set_status(str(error))
+        return self._readiness_live_ok and self._export_config.enabled
 
     def _on_readiness(self, payload: object) -> None:
         from mono365.ui.teams_chat_export_state import TeamsExportReadinessPayload
 
         if not isinstance(payload, TeamsExportReadinessPayload):
             return
+        if payload.config_fingerprint != self._config_fingerprint:
+            return
+        self._readiness_checking = False
+        self._readiness_known = True
         readiness = payload.readiness
         tenant = self._tenant_id or readiness.expected_tenant_id or "—"
         self._chip_tenant.setText(f"Tenant: {tenant[:20]}")
@@ -462,8 +513,12 @@ class TeamsChatExportView(QWidget):
         else:
             self._chip_app.setText("Export app: off")
             self._chip_app.set_tone("idle")
-        self._readiness_live_ok = readiness.is_ready
-        if readiness.is_ready:
+        self._readiness_live_ok = readiness.is_ready and self._export_config.enabled
+        if not self._export_config.enabled:
+            self._readiness_detail.setText(
+                "Teams Chat Export is disabled. Enable it in Advanced Deployment Setup."
+            )
+        elif readiness.is_ready:
             self._chip_perm.setText("Chat.Read.All: ready")
             self._chip_perm.set_tone("ok")
             self._readiness_detail.setText(
@@ -476,6 +531,16 @@ class TeamsChatExportView(QWidget):
             lines = [readiness.operator_message, *readiness.details]
             self._readiness_detail.setText(" ".join(line for line in lines if line))
         self._sync_buttons()
+
+    def _on_readiness_failed(self, message: str) -> None:
+        self._readiness_checking = False
+        self._readiness_known = False
+        self._readiness_live_ok = False
+        self._set_status(message)
+        self._sync_buttons()
+
+    def _on_export_started(self, run_token: int) -> None:
+        self._active_export_run_token = run_token
 
     def _current_date_spec(self) -> TeamsExportDateSpec:
         kind = self._date_kind.currentData()
@@ -743,46 +808,103 @@ class TeamsChatExportView(QWidget):
     def _on_export_phase(self, phase: str) -> None:
         self._phase_label.setText(phase)
 
-    def _on_export_progress(self, progress: object, _kind: str) -> None:
-        from mono365.teams.export.models import TeamsExportProgress
+    def _on_export_progress(self, update: object) -> None:
+        from mono365.ui.teams_chat_export_state import TeamsExportProgressUpdate
 
-        if not isinstance(progress, TeamsExportProgress):
+        if not isinstance(update, TeamsExportProgressUpdate):
             return
+        progress = update.progress
+        skipped = (
+            progress.messages_skipped_out_of_range
+            + progress.messages_skipped_missing_timestamp
+        )
         self._run_stats.setText(
             f"Pages: {progress.pages_fetched} | "
             f"Examined: {progress.messages_read} | "
             f"Selected: {progress.messages_kept} | "
-            f"Skipped: {progress.messages_skipped_out_of_range + progress.messages_skipped_missing_timestamp}"
+            f"Skipped: {skipped}"
         )
+        self._run_elapsed.setText(f"Elapsed: {update.elapsed_s:.1f}s")
+
+    def _format_window_summary(self, window) -> str:
+        if window is None:
+            return "—"
+        start = window.created_start_utc
+        end = window.created_end_exclusive_utc
+        if start and end:
+            return f"{start.isoformat()} → {end.isoformat()} ({window.local_timezone})"
+        if start:
+            return f"From {start.isoformat()} ({window.local_timezone})"
+        return f"All history (frozen {window.frozen_at_utc.isoformat()})"
 
     def _on_export_completed(self, payload: object) -> None:
         if not isinstance(payload, TeamsExportRunPayload):
             return
+        if (
+            self._active_export_run_token is not None
+            and payload.run_token != self._active_export_run_token
+        ):
+            return
         result = payload.result
         self._grant = None
-        if result.status.value != "complete" or result.final_dir is None:
-            self._result_headline.setText("Export did not complete successfully")
-            self._result_body.setText(
-                result.message
-                or "The export was interrupted or left residual staging data. "
-                "Review the output folder manually."
-            )
-            self._open_html.setEnabled(False)
-        else:
+        from mono365.teams.export.models import TeamsExportStatus
+
+        skipped = (
+            result.progress.messages_skipped_out_of_range
+            + result.progress.messages_skipped_missing_timestamp
+        )
+        window_line = self._format_window_summary(result.window)
+        body_common = (
+            f"User: {self._verified_user.user_principal_name if self._verified_user else '—'}\n"
+            f"Date window: {window_line}\n"
+            f"Scope label: {payload.date_scope_label}\n"
+            f"Formats: {payload.formats_label}\n"
+            f"Messages kept: {result.progress.messages_kept}\n"
+            f"Messages skipped: {skipped}\n"
+            f"Chats: {result.chat_count}\n"
+            f"Elapsed: {payload.elapsed_s:.1f}s\n"
+        )
+        if result.status is TeamsExportStatus.COMPLETE and result.final_dir is not None:
             self._result_headline.setText("Export complete")
+            extra = payload.audit_warning or ""
             self._result_body.setText(
-                f"User: {self._verified_user.user_principal_name if self._verified_user else '—'}\n"
-                f"Messages kept: {result.progress.messages_kept}\n"
-                f"Chats: {result.chat_count}\n"
-                f"Elapsed: {payload.elapsed_s:.1f}s\n"
-                f"Location: {result.final_dir}"
+                body_common + f"Location: {result.final_dir}\n{extra}".strip()
             )
             self._last_export_dir = result.final_dir
             index = result.final_dir / "index.html"
             self._last_html = index if index.is_file() else None
             self._open_html.setEnabled(self._last_html is not None)
-        self._last_export_dir = result.final_dir
-        self._open_folder.setEnabled(self._last_export_dir is not None)
+            self._open_folder.setEnabled(True)
+        elif result.status is TeamsExportStatus.CANCELLED:
+            self._result_headline.setText("Export cancelled")
+            residual = ""
+            if result.staging_dir is not None:
+                residual = f"\nResidual path: {result.staging_dir}"
+            self._result_body.setText(
+                body_common
+                + (result.message or "The export was cancelled.")
+                + residual
+            )
+            self._open_folder.setEnabled(result.final_dir is not None)
+            self._open_html.setEnabled(False)
+        elif result.status is TeamsExportStatus.FAILED or result.status is TeamsExportStatus.PARTIAL:
+            self._result_headline.setText(
+                "Export failed" if result.status is TeamsExportStatus.FAILED else "Export incomplete"
+            )
+            residual = ""
+            if result.staging_dir is not None:
+                residual = f"\nResidual sensitive files may remain under: {result.staging_dir}"
+            self._result_body.setText(
+                body_common + (result.message or "The export did not complete.") + residual
+            )
+            self._open_folder.setEnabled(bool(result.final_dir or result.staging_dir))
+            self._open_html.setEnabled(False)
+        else:
+            self._result_headline.setText("Export did not complete successfully")
+            self._result_body.setText(body_common + (result.message or ""))
+            self._open_html.setEnabled(False)
+            self._open_folder.setEnabled(result.final_dir is not None)
+        self._last_export_dir = result.final_dir or result.staging_dir
         self._show_results()
 
     def _on_export_failed(self, message: str) -> None:

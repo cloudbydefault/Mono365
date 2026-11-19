@@ -224,7 +224,7 @@ def test_msal_force_refresh_and_provider_disposal() -> None:
     app.acquire_token_for_client.assert_called_with(
         scopes=["https://graph.microsoft.com/.default"],
     )
-    app.remove_tokens_for_client.assert_called_with(EXPORT_CLIENT)
+    app.remove_tokens_for_client.assert_called_with()
     provider.clear()
     assert provider.disposed
     with pytest.raises(TeamsExportAuthError, match="no longer active"):

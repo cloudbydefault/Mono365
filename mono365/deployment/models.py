@@ -157,7 +157,11 @@ class TeamsExportReadiness:
 
     @property
     def live_export_allowed(self) -> bool:
-        return not self.extra_app_roles and not self.extra_app_role_consent
+        return (
+            self.enabled
+            and not self.extra_app_roles
+            and not self.extra_app_role_consent
+        )
 
 
 @dataclass(frozen=True, slots=True)
